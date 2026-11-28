@@ -6,6 +6,7 @@
  * is safe to use while the adf.ts import cycle loads (#355).
  */
 
+import { codeFenceMask } from '@stackbilt/adf';
 import { preflightBlock } from './preflight-block';
 
 export interface PointerTemplates {
@@ -107,17 +108,20 @@ ${LEGACY_SNAPSHOT_FALLBACK}
 /**
  * The user's own lines in a `## Session Start` section, under that heading, or
  * '' when there are none. The template no longer has the section, so a tidy
- * rewrite would otherwise lose them.
+ * rewrite would otherwise lose them. A line inside a code fence is never a
+ * heading, and is always the user's.
  */
 export function editedSessionStart(content: string): string {
   const generated = new Set(LEGACY_SESSION_START.split('\n').map(l => l.trim()).filter(Boolean));
   const own: string[] = [];
   let inSession = false;
-  for (const line of content.split('\n')) {
+  const lines = content.split('\n');
+  const inCode = codeFenceMask(lines);
+  lines.forEach((line, i) => {
     const trimmed = line.trim();
-    if (trimmed.startsWith('## ')) inSession = trimmed === '## Session Start';
-    else if (inSession && !generated.has(trimmed) && (trimmed !== '' || own.length > 0)) own.push(line);
-  }
+    if (!inCode[i] && trimmed.startsWith('## ')) inSession = trimmed === '## Session Start';
+    else if (inSession && (inCode[i] || !generated.has(trimmed)) && (trimmed !== '' || own.length > 0)) own.push(line);
+  });
   while (own.length > 0 && own[own.length - 1].trim() === '') own.pop();
   return own.length > 0 ? `\n\n## Session Start\n\n${own.join('\n')}\n` : '';
 }

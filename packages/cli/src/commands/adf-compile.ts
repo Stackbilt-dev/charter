@@ -26,6 +26,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { z } from 'zod';
 import {
+  codeFenceMask,
   compileAdf,
   COMPILE_TARGETS,
   TARGET_FILENAMES,
@@ -277,8 +278,10 @@ function retainedSectionKeys(content: string): Array<{ heading: string; key: str
     if (heading) sections.push({ heading, key: sectionKey(heading, body) });
   };
 
-  for (const line of block.split('\n')) {
-    if (line.trim().startsWith('## ')) {
+  const lines = block.split('\n');
+  const inCode = codeFenceMask(lines);
+  for (const [i, line] of lines.entries()) {
+    if (!inCode[i] && line.trim().startsWith('## ')) {
       flush();
       heading = line.trim();
       body = [];

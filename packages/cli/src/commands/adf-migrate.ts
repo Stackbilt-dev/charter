@@ -23,6 +23,7 @@ import type { AdfDocument, PatchOperation, MigrationItem, MigrationPlan, Trigger
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
+import { codeBlockItem, stayItemText, textSectionItem } from './code-block-text';
 import { POINTER_CLAUDE_MD_HYBRID, pointerTemplateFor } from './pointer-templates';
 import { withoutPreflightLines } from './preflight-block';
 import {
@@ -482,7 +483,7 @@ function applyMigrationToModule(
       ops.push({
         op: 'REPLACE_SECTION',
         key: sectionKey,
-        content: { type: 'list', items: existingText ? [existingText, ...newItems] : newItems },
+        content: { type: 'list', items: existingText ? [textSectionItem(existingText), ...newItems] : newItems },
       });
     } else {
       // Add individual bullets to existing list/map section
@@ -535,6 +536,8 @@ function formatItemForAdf(item: MigrationItem): string {
     case 'rule':
       return el.content;
     case 'code-block':
+      // Only plain ``` fences are summarised; the others used to migrate in full as prose.
+      if (el.fence) return codeBlockItem(el);
       // Represent code blocks as a concise description
       if (el.language === 'bash' || el.language === 'sh') {
         return `[Build commands] ${el.content.split('\n').filter(l => l.trim()).slice(0, 3).join('; ')}${el.content.split('\n').filter(l => l.trim()).length > 3 ? ' (...)' : ''}`;
@@ -584,7 +587,7 @@ function writePointerWithRetained(
     );
     if (envItems.length > 0) {
       const envSection = '\n## Environment\n' +
-        envItems.map(i => i.element.content.trimStart().startsWith('#') ? i.element.content : `- ${i.element.content}`).join('\n') + '\n';
+        envItems.map(i => stayItemText(i.element)).join('\n') + '\n';
       pointer = pointer.replace(/## Environment[\s\S]*$/, envSection.trim() + '\n');
     }
 
@@ -620,7 +623,7 @@ function writePointerWithRetained(
     // If pointer already has ## Environment, replace that section
     // Otherwise append
     const envSection = '\n## Environment\n' +
-      envItems.map(i => i.element.content.trimStart().startsWith('#') ? i.element.content : `- ${i.element.content}`).join('\n') + '\n';
+      envItems.map(i => stayItemText(i.element)).join('\n') + '\n';
 
     if (pointer.includes('## Environment')) {
       // Replace from ## Environment to end (or next ##)

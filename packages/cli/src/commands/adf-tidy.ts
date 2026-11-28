@@ -18,6 +18,8 @@ import {
   isDuplicateItem,
   buildMigrationPlan,
   stripCharterSentinels,
+  codeFenceMask,
+  findCodeFences,
   COMPILE_BANNER_MARKER,
 } from '@stackbilt/adf';
 import type { AdfDocument, PatchOperation, MigrationItem, TriggerMap } from '@stackbilt/adf';
@@ -25,8 +27,9 @@ import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag, getFlagValues } from '../flags';
 import { POINTER_MARKERS } from './adf';
+import { codeBlockItem, fencedCodeBlock, stayItemText, textSectionItem } from './code-block-text';
 import { editedSessionStart, pointerTemplateFor } from './pointer-templates';
-import { splitPreflightBlock, withEditedBlocks } from './preflight-block';
+import { splitPreflightBlock, withEditedBlocks, withoutPristineBlocks } from './preflight-block';
 import { discoverAgentConfigFiles, fileIdentity } from './adf-migrate';
 import { isVendorFile, resolveVendorMode } from './adf-vendor';
 import type { ModeSource, VendorFile, VendorMode } from './adf-vendor';
@@ -448,18 +451,20 @@ function isRetainedHeading(trimmedLine: string): boolean {
 /**
  * Read all retained sections (Environment + operational protocol headings) from
  * vendor file content and return them as a verbatim block to re-append after the
- * thin pointer. Used by restorePointer to preserve section structure (#198),
- * and by the compile overwrite guard to detect user notes worth refusing over
- * (#295).
+ * thin pointer, without any unedited preflight block (the pointer has its own,
+ * #448). A `## ` line inside a code fence is not a heading. Used by
+ * restorePointer to preserve section structure (#198), and by the compile
+ * overwrite guard to detect user notes worth refusing over (#295).
  */
 export function readRetainedSections(content: string): string {
-  const lines = content.split('\n');
+  const lines = withoutPristineBlocks(content).split('\n');
+  const inCode = codeFenceMask(lines);
   const out: string[] = [];
   let inRetained = false;
 
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
     const trimmed = line.trim();
-    if (trimmed.startsWith('## ')) {
+    if (!inCode[i] && trimmed.startsWith('## ')) {
       // Session Start was part of the generated CLAUDE.md pointer through 2.x, so it
       // is not carried here. restorePointer keeps any lines the user wrote in it.
       if (trimmed === '## Session Start') {
@@ -489,11 +494,12 @@ function extractBeyondPointer(content: string, fileName: string, aiDir: string):
   // The preflight block goes first (#448): it is never bloat, and one the user
   // edited stays in place (restorePointer keeps it) instead of moving into .ai/.
   const lines = stripCharterSentinels(splitPreflightBlock(content).rest).split('\n');
+  const inCode = codeFenceMask(lines);
   const bloatLines: string[] = [];
   let inEnvironmentSection = false;
   let inPointerHeader = true; // Start true — skip the pointer preamble
 
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
     const trimmed = line.trim();
 
     // Detect pointer header lines — skip them
@@ -524,8 +530,8 @@ function extractBeyondPointer(content: string, fileName: string, aiDir: string):
       }
     }
 
-    // Section detection
-    if (trimmed.startsWith('## ')) {
+    // Section detection: a `## ` line inside a code fence is not a heading
+    if (!inCode[i] && trimmed.startsWith('## ')) {
       // Charter-managed and operational protocol sections retained in the vendor file (#198).
       const retained = isRetainedHeading(trimmed);
       if (retained) {
@@ -602,7 +608,7 @@ function applyMigrationToModule(
       ops.push({
         op: 'REPLACE_SECTION',
         key: sectionKey,
-        content: { type: 'list', items: existingText ? [existingText, ...newItems] : newItems },
+        content: { type: 'list', items: existingText ? [textSectionItem(existingText), ...newItems] : newItems },
       });
     } else {
       for (const item of items) {
@@ -644,8 +650,7 @@ function formatItemForAdf(item: MigrationItem): string {
     case 'code-block': {
       // Preserve the full code block so nothing is lost on round-trip (#198).
       // Wrap in a fenced block so the ADF formatter keeps it as a text body.
-      const lang = el.language || '';
-      return `\`\`\`${lang}\n${el.content}\n\`\`\``;
+      return codeBlockItem(el);
     }
     case 'table-row':
       return el.content;
@@ -662,11 +667,17 @@ function formatItemForAdf(item: MigrationItem): string {
 // ============================================================================
 
 /**
- * Format a STAY item for writing back into the vendor file's ## Environment section.
- * Headings (lines starting with #) are preserved as-is; everything else gets a - prefix.
+ * Put code blocks that stay in the vendor file under its kept ## Environment
+ * heading, or a new one. They go first in it: a fence the user left open runs to
+ * the end of the file, so nothing can be added after it.
  */
-function formatStayItem(content: string): string {
-  return content.trimStart().startsWith('#') ? content : `- ${content}`;
+function withStayCode(retained: string, code: string[]): string {
+  if (code.length === 0) return retained;
+  const lines = retained.split('\n');
+  const inCode = codeFenceMask(lines);
+  const at = lines.findIndex((l, i) => !inCode[i] && l.trim() === '## Environment');
+  if (at === -1) return `\n\n## Environment\n${code.join('\n')}${retained}`;
+  return [...lines.slice(0, at + 1), ...code, ...lines.slice(at + 1)].join('\n');
 }
 
 function restorePointer(filePath: string, stayItems: MigrationItem[], aiDir: string): void {
@@ -684,8 +695,12 @@ function restorePointer(filePath: string, stayItems: MigrationItem[], aiDir: str
   // Read current file before overwriting — used to preserve retained sections.
   const { rest: currentContent, edited } = splitPreflightBlock(fs.readFileSync(fullPath, 'utf-8'));
 
-  // Re-attach any freshly-classified STAY items into ## Environment.
+  // Re-attach any freshly-classified STAY items into ## Environment. A code
+  // block is kept whatever the reason, unless .ai/ already has it.
+  const stayCode = stayItems.filter(i =>
+    i.element.type === 'code-block' && !i.classification.reason.startsWith('Already exists'));
   const envItems = stayItems.filter(i =>
+    stayCode.includes(i) ||
     i.classification.reason.includes('Environment') ||
     i.classification.reason.includes('runtime') ||
     i.classification.reason.includes('STAY')
@@ -693,10 +708,10 @@ function restorePointer(filePath: string, stayItems: MigrationItem[], aiDir: str
 
   if (envItems.length > 0) {
     const envSection = '\n## Environment\n' +
-      envItems.map(i => formatStayItem(i.element.content)).join('\n') + '\n';
+      envItems.map(i => stayItemText(i.element)).join('\n') + '\n';
 
     if (pointer.includes('## Environment')) {
-      pointer = pointer.replace(/## Environment[\s\S]*$/, envSection.trim() + '\n');
+      pointer = pointer.replace(/## Environment[\s\S]*$/, () => envSection.trim() + '\n');
     } else {
       pointer += envSection;
     }
@@ -706,19 +721,22 @@ function restorePointer(filePath: string, stayItems: MigrationItem[], aiDir: str
   // Protocol, etc.) from
   // the current file verbatim so that operational protocol blocks survive the rewrite
   // (#198). readRetainedSections() covers the same heading set as extractBeyondPointer.
+  // The user's own lines in a generated area are kept too (#448). They go last,
+  // unless a fence left open in the retained text would swallow them.
   const retainedBlock = readRetainedSections(currentContent);
+  const session = editedSessionStart(currentContent);
+  const sessionFirst = session !== '' && findCodeFences(retainedBlock.split('\n')).some(f => f.open);
   if (retainedBlock) {
     // Drop any existing ## Environment block already in `pointer` — it will be
     // replaced by the verbatim block from the current file (which is fresher).
     pointer = pointer.replace(/\n## Environment[\s\S]*$/, '');
-    pointer = pointer.trimEnd() + retainedBlock;
+    if (sessionFirst) pointer = pointer.trimEnd() + session.trimEnd();
+    pointer = pointer.trimEnd() + withStayCode(retainedBlock, stayCode.map(i => fencedCodeBlock(i.element)));
   } else if (envItems.length === 0) {
     // Nothing retained and no stay items — pointer is clean, nothing to append.
   }
 
-  // The user's own text in a generated area survives the rewrite (#448).
-  const session = editedSessionStart(currentContent);
-  if (session) pointer = pointer.trimEnd() + session;
+  if (session && !sessionFirst) pointer = pointer.trimEnd() + session;
   fs.writeFileSync(fullPath, withEditedBlocks(pointer, edited));
 }
 

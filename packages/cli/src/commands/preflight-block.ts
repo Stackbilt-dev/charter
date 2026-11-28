@@ -13,6 +13,7 @@
  * the adf.ts import cycle loads (#355).
  */
 
+import { codeFenceMask } from '@stackbilt/adf';
 import packageJson from '../../package.json';
 
 /** First CLI version whose `adf context --files` prints the preflight answer (#447). */
@@ -112,25 +113,51 @@ export interface SplitPreflight {
   edited: string[];
 }
 
-/** Separate the block from the rest of a file. A start marker with no end marker is just a stray line. */
-export function splitPreflightBlock(content: string): SplitPreflight {
+/**
+ * Call `take` with each block and drop it from `content` when that returns
+ * true. A start marker with no end marker is not a block, and a block inside a
+ * closed code fence is the user's quotation, so both stay.
+ */
+function removeBlocks(content: string, take: (block: string, edited: boolean) => boolean): string[] {
   const lines = content.split('\n');
   const rest: string[] = [];
-  const edited: string[] = [];
+  let inCode = codeFenceMask(lines, true);
   for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    if (trimmed === PREFLIGHT_BLOCK_START) {
+    if (!inCode[i] && lines[i].trim() === PREFLIGHT_BLOCK_START) {
       const next = lines.findIndex((l, j) => j > i && (l.trim() === PREFLIGHT_BLOCK_START || l.trim() === PREFLIGHT_BLOCK_END));
       if (next !== -1 && lines[next].trim() === PREFLIGHT_BLOCK_END) {
-        const block = lines.slice(i, next + 1).join('\n');
-        if (!KNOWN_BLOCKS.has(linesOf(block).join('\n'))) edited.push(block.trimEnd());
+        const block = lines.slice(i, next + 1);
+        const text = block.join('\n');
+        if (!take(text, !KNOWN_BLOCKS.has(linesOf(text).join('\n')))) rest.push(...block);
+        // A fence left open inside the block ends with it.
+        inCode = codeFenceMask(lines, true, next + 1);
         i = next;
         continue;
       }
     }
-    if (!GENERATED.has(trimmed)) rest.push(lines[i]);
+    rest.push(lines[i]);
   }
-  return { rest: rest.join('\n'), edited };
+  return rest;
+}
+
+/** Separate the block from the rest of a file. A start marker with no end marker is just a stray line. */
+export function splitPreflightBlock(content: string): SplitPreflight {
+  const edited: string[] = [];
+  const rest = removeBlocks(content, (block, isEdited) => {
+    if (isEdited) edited.push(block.trimEnd());
+    return true;
+  });
+  const inCode = codeFenceMask(rest, true);
+  return { rest: rest.filter((l, i) => inCode[i] || !GENERATED.has(l.trim())).join('\n'), edited };
+}
+
+/**
+ * `content` without its unedited blocks, for text that is carried into a file
+ * that gets its own block. Edited blocks, and everything around a removed one,
+ * stay as they are.
+ */
+export function withoutPristineBlocks(content: string): string {
+  return removeBlocks(content, (_block, isEdited) => !isEdited).join('\n');
 }
 
 /**
