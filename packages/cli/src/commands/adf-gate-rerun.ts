@@ -28,7 +28,7 @@ export interface GateRerun {
 const PATH_FLAGS = new Set(['--ai-dir', '--context-file', '--config']);
 const VALUE_FLAGS = ['--ai-dir', '--task', '--context', '--context-file', '--stale-threshold', '--config'];
 
-function posix(p: string): string {
+export function posix(p: string): string {
   return p.split(path.sep).join('/');
 }
 
@@ -109,12 +109,32 @@ export function cliStart(
   return start(real);
 }
 
-function isRegularFile(p: string): boolean {
+export function isRegularFile(p: string): boolean {
   try {
     return fs.statSync(p).isFile();
   } catch {
     return false;
   }
+}
+
+/**
+ * `args` for the same gate with `--auto-measure`, run from `to` instead of
+ * `from` (both real paths). Relative path flags still name the same files.
+ */
+export function measureArgs(args: string[], from: string, to: string): string[] {
+  const out = [...args];
+  const added = args.includes('--auto-measure') ? [] : ['--auto-measure'];
+  if (from !== to) {
+    const move = (p: string) => (path.isAbsolute(p) ? p : path.relative(to, path.resolve(from, p)) || '.');
+    for (const flag of PATH_FLAGS) {
+      const value = getFlag(args, flag);
+      if (value) out[out.indexOf(flag) + 1] = move(value);
+    }
+    // The default .ai is relative to the directory too.
+    if (!getFlag(args, '--ai-dir')) added.push('--ai-dir', move('.ai'));
+  }
+  // In front, so a trailing flag with no value does not swallow them.
+  return [...added, ...out];
 }
 
 /** `cwd` and `root` are real paths (see `realPath`), so they compare equal through links. */
@@ -123,7 +143,7 @@ export function gateRerun(args: string[], cwd: string, root: string): GateRerun 
   const quoted = words.map(quoteArg);
   const cli = cliStart(cwd, root)?.map(quoteArg) ?? null;
   const notes: string[] = [];
-  if (!cli) notes.push('Charter cannot tell how it was started here. Put your usual way of running it in front of the arguments below.');
+  if (!cli) notes.push('Charter cannot tell how it was started here. Put your usual way of running it in front of the arguments shown.');
   if ([...quoted, ...(cli ?? [])].some(q => q.posixOnly)) notes.push('The command is quoted for a POSIX shell (sh, bash, Git Bash).');
   if (contextFile && !isRegularFile(path.resolve(cwd, contextFile))) {
     notes.push(`--context-file ${contextFile} is not a regular file, so its input must be supplied again.`);

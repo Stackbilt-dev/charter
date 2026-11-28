@@ -19,7 +19,7 @@ import { CLIError, EXIT_CODE } from '../index';
 import { getFlag, readFlagFile, tokenizeTask } from '../flags';
 import { hashContent, loadLockFile } from './adf-sync';
 import { recordAdfConstraintEvents } from '../telemetry';
-import { measureMetricSources } from './adf-ceilings';
+import { measureGateSources } from './adf-ceilings';
 import type { AutoMeasurement } from './adf-ceilings';
 import { buildGateRepair } from './adf-gate-repair';
 
@@ -74,7 +74,7 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
   const autoMeasured: AutoMeasurement[] = [];
   if (autoMeasure && manifest.metrics.length > 0) {
     const measured: Record<string, number> = {};
-    for (const m of measureMetricSources(manifest.metrics)) {
+    for (const m of measureGateSources(manifest.metrics)) {
       autoMeasured.push(m);
       if (m.lines !== null) measured[m.metric] = m.lines;
     }

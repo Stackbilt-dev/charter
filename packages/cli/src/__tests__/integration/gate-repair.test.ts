@@ -58,6 +58,8 @@ function json(cwd: string, ...args: string[]): RepairJson {
 /** From the Repair heading to the end of the output. */
 const block = (out: string): string => out.slice(out.indexOf('  Repair\n  ------\n'));
 const rerunOf = (out: string): string => /^ {2}Rerun: {7}(.+)$/m.exec(out)?.[1] ?? '';
+const measureOf = (out: string): string => /^ {2}Measure: {5}(.+)$/m.exec(out)?.[1] ?? '';
+const measureInOf = (out: string): string => /^ {2}Measure in: {2}(.+)$/m.exec(out)?.[1] ?? '';
 const run = (command: string, cwd: string): Result => {
   const r = spawnSync(command, { cwd, encoding: 'utf-8', shell: true });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
@@ -176,6 +178,16 @@ describe('adf evidence repair block (built CLI)', () => {
     expect(rerunOf(mapped.stdout)).toMatch(/ adf evidence --ci$/);
     // Measured, the same repo passes: the block was right not to ask for an edit.
     expect(evidence(dir, '--auto-measure', '--ci').status).toBe(0);
+    // Rerun keeps the original mode and still fails, so the block says so and prints the command that measures.
+    expect(run(rerunOf(mapped.stdout), dir).status).toBe(1);
+    expect(mapped.stdout).toContain('Rerun repeats this run, which did not measure app_loc.');
+    expect(measureOf(mapped.stdout)).toMatch(/ adf evidence --auto-measure --ci$/);
+    expect(measureInOf(mapped.stdout)).toBe('');
+    expect(run(measureOf(mapped.stdout), dir).status).toBe(0);
+    // A static number with no METRICS file has nothing to measure.
+    const unmapped = evidence(repo({}, { metrics: [], ceilings: ['bundle_kb: 12 / 10 [KB]'] }), '--ci').stdout;
+    expect(unmapped).toContain('  Value:       bundle_kb 12/10 [KB]\n');
+    expect(unmapped).not.toContain('Measure');
   });
 
   it('a missing METRICS file is named as missing, never as the source of the number', TIMEOUT, () => {
@@ -184,9 +196,65 @@ describe('adf evidence repair block (built CLI)', () => {
     expect(out.status).toBe(1);
     expect(out.stdout).toContain('  Source:      no file was measured; app_loc is the number written in .ai/core.adf\n  Value:       app_loc 9/5 [lines]\n');
     expect(out.stdout).toContain('the METRICS file src/app.ts was not found');
+    expect(out.stdout).toContain(`was not found at ${posix(path.join(dir, 'src/app.ts'))}`);
+    expect(out.stdout).toContain('Restore the file so it can be measured. If it moved, ask the owner to update its METRICS path');
     expect(json(dir, '--auto-measure').gateRepair?.items).toMatchObject([
       { source: 'declared', file: null, unmeasuredFile: 'src/app.ts', linesToRemove: null },
     ]);
+    // With --auto-measure, Rerun measures the restored file. Without it, only Measure does.
+    expect(measureOf(out.stdout)).toBe('');
+    const unmeasured = evidence(dir, '--ci').stdout;
+    expect(unmeasured).toContain(`was not found at ${posix(path.join(dir, 'src/app.ts'))}`);
+    expect(unmeasured).toContain('Restore the file so it can be measured');
+    fs.mkdirSync(path.join(dir, 'src'));
+    fs.writeFileSync(path.join(dir, 'src/app.ts'), body(1));
+    expect(run(rerunOf(out.stdout), dir).status).toBe(0);
+    expect(run(rerunOf(unmeasured), dir).status).toBe(1);
+    expect(run(measureOf(unmeasured), dir).status).toBe(0);
+  });
+
+  for (const git of [true, false]) {
+    it(`a METRICS file looked for from the wrong directory is not called missing (${git ? 'git repo' : 'no git'})`, TIMEOUT, () => {
+      const dir = repo({ 'src/app.ts': body(1), 'sub/keep.txt': '', 'ctx.json': '{"other": 1}' }, { ceilings: ['app_loc: 9 / 5 [lines]'], git });
+      const sub = path.join(dir, 'sub');
+      expect(evidence(dir, '--auto-measure', '--ci').status).toBe(0);
+      for (const mode of [['--auto-measure', '--ci'], ['--ci']]) {
+        const out = evidence(sub, ...mode, '--ai-dir', '../.ai', '--context-file', '../ctx.json');
+        expect(out.status).toBe(1);
+        expect(out.stdout).toContain(`src/app.ts was not found at ${posix(path.join(sub, 'src/app.ts'))}`);
+        expect(out.stdout).toContain(`It does exist at ${posix(path.join(dir, 'src/app.ts'))}`);
+        expect(out.stdout).toContain('probably looked from the wrong directory');
+        expect(out.stdout).not.toMatch(/Restore the file|ask the owner to update its METRICS path/);
+        // Rerun repeats the failing directory. Measure runs from the right one, with its own paths adjusted.
+        expect(run(rerunOf(out.stdout), sub).status).toBe(1);
+        expect(out.stdout).toContain('Rerun repeats this run, which did not measure app_loc.');
+        expect(measureInOf(out.stdout)).toBe(posix(dir));
+        expect(measureOf(out.stdout)).toMatch(/ --auto-measure --ci --ai-dir \.ai --context-file ctx\.json$/);
+        const measured = run(measureOf(out.stdout), measureInOf(out.stdout));
+        expect(measured.stdout).toContain('app_loc: 2 / 5 [lines] -- PASS');
+        expect(measured.status).toBe(0);
+      }
+    });
+  }
+
+  it('finds a METRICS file under the repo root, but does not claim it must be the same file', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts': body(1) }, { aiDir: 'sub/.ai', ceilings: ['app_loc: 9 / 5 [lines]'] });
+    const out = evidence(path.join(dir, 'sub'), '--auto-measure', '--ci').stdout;
+    expect(out).toContain('If it is a different file, restore the missing one instead');
+    expect(measureInOf(out)).toBe(posix(dir));
+    expect(measureOf(out)).toMatch(/ --auto-measure --ci --ai-dir sub\/\.ai$/);
+    expect(run(measureOf(out), dir).status).toBe(0);
+  });
+
+  it('does not guess a directory when the METRICS path exists under two', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts': body(1), 'sub/src/app.ts': body(2), 'other/keep.txt': '' }, {
+      aiDir: 'sub/.ai', ceilings: ['app_loc: 9 / 5 [lines]'],
+    });
+    const out = evidence(path.join(dir, 'other'), '--auto-measure', '--ci', '--ai-dir', '../sub/.ai').stdout;
+    expect(out).toContain(`It does exist at ${posix(path.join(dir, 'sub/src/app.ts'))} and ${posix(path.join(dir, 'src/app.ts'))}`);
+    expect(out).toContain('Ask the owner which directory the gate runs from');
+    expect(out).not.toMatch(/Restore the file|update its METRICS path/);
+    expect(measureOf(out)).toBe('');
   });
 
   it('an unreadable METRICS file still exits 2, and the error now names it', TIMEOUT, () => {

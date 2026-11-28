@@ -4,8 +4,9 @@
  * One entry per failing file: where the number came from, the number and
  * ceiling the gate compared, the module that declares the ceiling, the
  * smallest legitimate repair and the first test to run. Then the command that
- * reruns the gate. Raising a ceiling is the owner's decision and is never
- * offered as a repair.
+ * reruns the gate. When that would not measure a failing metric's file, the
+ * entry also has a Measure command that does. Raising a ceiling is the
+ * owner's decision and is never offered as a repair.
  *
  * Nothing is measured here. Values come from the gate's own ConstraintResults
  * and files from its own measurements (METRICS paths against the cwd, as
@@ -20,8 +21,9 @@ import * as path from 'node:path';
 import type { ConstraintResult, MetricSource } from '@stackbilt/adf';
 import { displayFrom } from './adf-ceilings';
 import type { AutoMeasurement } from './adf-ceilings';
-import { gateRerun, realPath } from './adf-gate-rerun';
+import { gateRerun, measureArgs, posix, realPath } from './adf-gate-rerun';
 import type { GateRerun } from './adf-gate-rerun';
+import { unmeasuredAdvice } from './adf-gate-unmeasured';
 import { resolvePathTokenRoot } from './adf-path-tokens';
 import { rankFileTests } from './adf-preflight-parts';
 
@@ -72,6 +74,8 @@ export interface GateRepairItem {
   /** Lines to remove from `file` to meet every failing ceiling on it; null when that cannot fix it. */
   linesToRemove: number | null;
   repair: string;
+  /** The command that measures `unmeasuredFile` when `rerun` would not; null when there is none. */
+  measure: GateRerun | null;
   firstTest: GateRepairTest | null;
   firstTestUnknown: string | null;
 }
@@ -86,7 +90,6 @@ const EMPTY_FILE_LINES = 1;
 
 const CEILING_NOTE = "Changing a ceiling is the owner's decision, not a repair. Do not raise it to pass this gate.";
 
-const posix = (p: string): string => p.split(path.sep).join('/');
 const lineCount = (n: number): string => `${n} line${n === 1 ? '' : 's'}`;
 const unique = (values: string[]): string => [...new Set(values)].join(', ');
 
@@ -107,32 +110,39 @@ function measuredItem(file: string, metrics: GateRepairMetric[]): GateRepairItem
   const repair = n === null
     ? `removing lines cannot meet this ceiling, because the gate counts even an empty file as ${lineCount(EMPTY_FILE_LINES)}. Ask the owner`
     : `remove ${lineCount(n)} or extract ${n === 1 ? 'it' : 'them'} to another module (this file must end up ${lineCount(n)} shorter, counting any import you add)`;
-  return { source: 'measured', file, unmeasuredFile: null, metrics, linesToRemove: n, repair, firstTest: null, firstTestUnknown: null };
+  return { source: 'measured', file, unmeasuredFile: null, metrics, linesToRemove: n, repair, measure: null, firstTest: null, firstTestUnknown: null };
 }
 
 /** A failing number that did not come from measuring a file. */
-function unmeasuredItem(input: GateRepairInput, m: GateRepairMetric, source: 'supplied' | 'declared'): GateRepairItem {
+function unmeasuredItem(input: GateRepairInput, m: GateRepairMetric, source: 'supplied' | 'declared', cwd: string): GateRepairItem {
   const target = `${m.ceiling} [${m.unit}] or less`;
   const module = m.module ?? 'its module';
-  const mapped = input.metrics.filter(ms => ms.key.toLowerCase() === m.metric).pop();
-  const missing = input.autoMeasured.filter(a => a.metric === m.metric && a.lines === null).pop();
+  const paths = input.metrics.filter(ms => ms.key.toLowerCase() === m.metric).map(ms => ms.path);
+  let unmeasuredFile = paths[paths.length - 1] ?? null;
+  let measure: GateRerun | null = null;
   let repair: string;
   if (source === 'supplied') {
     repair = `bring what ${m.metric} measures to ${target}, then supply its new real value`;
-  } else if (missing) {
-    repair = `the METRICS file ${missing.path} was not found, so the gate used the number written in ${module}. Restore the file so it can be measured. If it moved, ask the owner to update its METRICS path`;
-  } else if (mapped) {
-    repair = `nothing was measured, because --auto-measure was not used. Run with --auto-measure to measure ${mapped.path} before changing anything`;
+  } else if (paths.length > 0) {
+    const looked = input.autoMeasured.some(a => a.metric === m.metric);
+    const advice = unmeasuredAdvice(paths, looked, module, input.aiDir, cwd);
+    repair = advice.repair;
+    unmeasuredFile = advice.path;
+    if (advice.measureFrom !== null) {
+      const args = measureArgs(input.args, realPath(cwd), advice.measureFrom);
+      measure = gateRerun(args, advice.measureFrom, realPath(resolvePathTokenRoot('.ai', cwd)));
+    }
   } else {
     repair = `bring what ${m.metric} measures to ${target}, then record its new real value in ${module}. Editing only the number repairs nothing`;
   }
   return {
     source,
     file: null,
-    unmeasuredFile: (missing ?? mapped)?.path ?? null,
+    unmeasuredFile,
     metrics: [m],
     linesToRemove: null,
     repair,
+    measure,
     firstTest: null,
     firstTestUnknown: 'no file was measured',
   };
@@ -158,7 +168,7 @@ export function repairItems(input: GateRepairInput): GateRepairItem[] {
       ? input.autoMeasured.filter(a => a.metric === c.metric && a.lines !== null).pop()
       : undefined;
     if (!hit) {
-      others.push(unmeasuredItem(input, metric, c.source === 'context' ? 'supplied' : 'declared'));
+      others.push(unmeasuredItem(input, metric, c.source === 'context' ? 'supplied' : 'declared', cwd));
       continue;
     }
     const key = fileKey(path.resolve(cwd, hit.path));
@@ -235,6 +245,11 @@ function firstTestLine(item: GateRepairItem, cwd: string, root: string): string 
     : `${test.file} (${test.reason}${from}; use this repo's own test command)`;
 }
 
+/** The command, or its arguments when how to start this CLI is not known. */
+function commandText(run: GateRerun): string {
+  return run.command ?? `unknown; its arguments are: ${run.args}`;
+}
+
 function formatRepair(items: GateRepairItem[], rerun: GateRerun, cwd: string, root: string): string[] {
   const out = ['  Repair', '  ------'];
   for (const item of items) {
@@ -242,13 +257,24 @@ function formatRepair(items: GateRepairItem[], rerun: GateRerun, cwd: string, ro
     out.push(`  ${item.source === 'measured' ? 'Measured:   ' : 'Value:      '} ${numbers(item)}`);
     out.push(`  Declared in: ${unique(item.metrics.map(m => m.module ?? 'unknown'))}`);
     out.push(`  Repair:      ${item.repair}`);
+    if (item.measure) {
+      const from = path.resolve(root, item.measure.cwd);
+      out.push(`  Measure:     ${commandText(item.measure)}`);
+      if (from !== cwd) out.push(`  Measure in:  ${posix(from)}`);
+    }
     out.push(`  Run first:   ${firstTestLine(item, cwd, root)}`);
     out.push('');
   }
   out.push(`  Ceiling:     ${CEILING_NOTE}`);
-  for (const note of rerun.notes) out.push(`  Note:        ${note}`);
+  const toMeasure = items.filter(i => i.measure !== null);
+  const notes = new Set([...rerun.notes, ...toMeasure.flatMap(i => i.measure?.notes ?? [])]);
+  if (toMeasure.length > 0) {
+    const names = unique(toMeasure.flatMap(i => i.metrics.map(m => m.metric)));
+    notes.add(`Rerun repeats this run, which did not measure ${names}. It can fail again even when the file is within its ceiling. To check ${names}, use Measure.`);
+  }
+  for (const note of notes) out.push(`  Note:        ${note}`);
   if (rerun.cwd !== '.') out.push(`  Run from:    ${rerun.cwd}`);
-  out.push(rerun.command ? `  Rerun:       ${rerun.command}` : `  Rerun:       unknown; its arguments are: ${rerun.args}`);
+  out.push(`  Rerun:       ${commandText(rerun)}`);
   out.push('');
   return out;
 }
