@@ -21,6 +21,7 @@ import {
   RETAINED_NOTE,
   RETAINED_START,
 } from '../commands/adf-retained';
+import { preflightBlock } from '../commands/preflight-block';
 
 const TEXT: CLIOptions = { configPath: '.charter', format: 'text', ciMode: false, yes: false };
 const JSON_OPTS: CLIOptions = { ...TEXT, format: 'json' };
@@ -546,7 +547,10 @@ describe('adf vendor restore of a compiled file with a retained block', () => {
 // ============================================================================
 
 describe('regression and structure', () => {
-  it('a repo with no retained content compiles byte-identically to main @ 67f3c28 (INV-P5-1)', async () => {
+  it('a repo with no retained content compiles byte-identically to main @ 67f3c28, plus the preflight block (INV-P5-1, #448)', async () => {
+    // #448 adds the shared block before the first module section; nothing else may differ.
+    const withBlock = (text: string): string => text.startsWith('# GENERATED') || text.startsWith('<!-- GENERATED')
+      ? text.replace('\n\n## ', () => `\n\n${preflightBlock()}\n\n## `) : text;
     for (const [name, scenario] of Object.entries(MAIN_FIXTURE.scenarios)) {
       process.chdir(originalCwd);
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -555,7 +559,7 @@ describe('regression and structure', () => {
       scaffold();
       for (const [file, content] of Object.entries(scenario.setup)) fs.writeFileSync(file, content);
       await run(scenario.args);
-      for (const [file, content] of Object.entries(scenario.files)) expect(read(file), `${name}: ${file}`).toBe(content);
+      for (const [file, content] of Object.entries(scenario.files)) expect(read(file), `${name}: ${file}`).toBe(withBlock(content));
     }
   });
 

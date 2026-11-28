@@ -314,7 +314,9 @@ describe('vendor bloat pipeline (integration)', () => {
     expect(claudeContent).not.toContain('## Frontend Standards');
     // Environment should be preserved
     expect(claudeContent).toContain('## Environment');
-    expect(claudeContent.match(/^## Session Start$/gm)).toHaveLength(1);
+    // #448: the preflight block replaces the generated Session Start section, exactly once.
+    expect(claudeContent.match(/^<!-- charter:preflight:start -->$/gm)).toHaveLength(1);
+    expect(claudeContent).not.toContain('## Session Start');
   });
 
   it('adf tidy preserves Session/Protocol sections verbatim and does not route them to core.adf (#198)', async () => {

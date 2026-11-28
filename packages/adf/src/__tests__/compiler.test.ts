@@ -186,6 +186,21 @@ describe('compileAdf — manifest role', () => {
 // compileAdf — default module content
 // ============================================================================
 
+describe('compileAdf — preamble (#448)', () => {
+  it.each(COMPILE_TARGETS)('%s: writes it verbatim between the role and the first module section', (target) => {
+    const plain = compileAdf(makeOptions(target)).output;
+    const preamble = '<!-- note -->\nUse $& as is.\n<!-- /note -->';
+    const { output } = compileAdf({ ...makeOptions(target), preamble });
+    expect(output).toContain(`> Test project context router\n\n${preamble}\n\n## CONTEXT\n`);
+    expect(output.replace(`${preamble}\n\n`, '')).toBe(plain);
+    expect(compileAdf({ ...makeOptions(target), preamble: '' }).output).toBe(plain);
+  });
+});
+
+// ============================================================================
+// Default module content
+// ============================================================================
+
 describe('compileAdf — default module content', () => {
   it('renders CONTEXT section from core.adf', () => {
     const result = compileAdf(makeOptions('claude'));

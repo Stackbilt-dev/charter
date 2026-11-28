@@ -48,6 +48,7 @@ import { inferVendorMode, legacyKeyFor, MSG as VENDOR_MSG, readVendorRecord, rec
 import type { ModeSource, VendorFile, VendorMode } from './adf-vendor';
 import { composeCompiled, linesConvertWouldDrop, readAiModuleLines, RETAINED_END, RETAINED_MSG, RETAINED_START } from './adf-retained';
 import type { RetainedSource } from './adf-retained';
+import { preflightBlock, withoutPreflightLines } from './preflight-block';
 
 // ============================================================================
 // Zod validation — at the CLI boundary per Zod-core-out architecture
@@ -209,7 +210,7 @@ function runStdoutMode(
   displayAiDir: string,
   readFile: (p: string) => string,
 ): number {
-  const result = compileAdf({ target, aiDir, displayAiDir, readFile });
+  const result = compileAdf({ target, aiDir, displayAiDir, readFile, preamble: preflightBlock() });
 
   if (options.format === 'json') {
     // A pointer or unmanaged target is written only with --mode compiled (#318).
@@ -268,7 +269,7 @@ function sectionKey(heading: string, bodyLines: readonly string[]): string {
  * compares equal to the empty one in the template.
  */
 function retainedSectionKeys(content: string): Array<{ heading: string; key: string }> {
-  const block = readRetainedSections(stripCharterSentinels(content.replace(/\r\n/g, '\n')));
+  const block = readRetainedSections(stripCharterSentinels(withoutPreflightLines(content.replace(/\r\n/g, '\n'))));
   const sections: Array<{ heading: string; key: string }> = [];
   let heading: string | null = null;
   let body: string[] = [];
@@ -446,7 +447,7 @@ function runWriteMode(
     }
 
     // Render first: a compile error then leaves both record and file untouched.
-    const result = compileAdf({ target, aiDir, displayAiDir, readFile });
+    const result = compileAdf({ target, aiDir, displayAiDir, readFile, preamble: preflightBlock() });
 
     // Retained sections (#303) are carried into the output, never deleted, even
     // under --force (W4). Converting a pointer refuses only over content the
@@ -670,7 +671,7 @@ function runCheckMode(
       // Expected bytes are what --write would write: the fresh render plus the
       // file's own retained block, so an edit inside the block is never stale (#303).
       const onDisk = fs.readFileSync(file, 'utf-8');
-      const result = compileAdf({ target, aiDir, displayAiDir, readFile });
+      const result = compileAdf({ target, aiDir, displayAiDir, readFile, preamble: preflightBlock() });
       const composed = composeCompiled(result.output, onDisk, file, { aiLines: readAiModuleLines(aiDir) });
       if (onDisk === composed.output) {
         print(fill(MSG.checkFresh, { file }));

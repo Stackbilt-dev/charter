@@ -7,6 +7,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { COPILOT_INSTRUCTIONS_FILE, copilotPointer } from './copilot-pointer';
+import { POINTER_AGENTS_MD, POINTER_CLAUDE_MD, POINTER_CURSORRULES, POINTER_GEMINI_MD } from './pointer-templates';
 import {
   parseAdf,
   formatAdf,
@@ -338,67 +339,10 @@ export const CHARTER_OWNED_MARKERS = [COMPILE_BANNER_MARKER, ...POINTER_MARKERS]
 export const MODULE_INDEX_START = '<!-- charter:module-index:start -->';
 export const MODULE_INDEX_END = '<!-- charter:module-index:end -->';
 
-// -- Thin pointer file content --
-
-export const POINTER_CLAUDE_MD = `# CLAUDE.md
-
-> **DO NOT add rules, constraints, or context to this file.**
-> This file is auto-managed by Charter. All project rules live in \`.ai/\`.
-> New rules should be added to the appropriate \`.ai/*.adf\` module.
-> See \`.ai/manifest.adf\` for the module routing manifest.
-
-## Session Start
-
-Call \`charter_context\` (MCP tool) before any other action. It returns the live constraint surface — open work, recent decisions, and metric ceilings — so you act within current project state rather than reconstructing it from scratch.
-
-If \`charter serve\` is not running, read \`.ai/context.snapshot.json\` directly or run \`charter context-refresh\` to generate it.
-
-## Environment
-<!-- Add runtime/OS/shell-specific notes here (not stack rules) -->
-`;
-
-export const POINTER_CLAUDE_MD_HYBRID = `# CLAUDE.md
-
-> **DO NOT add rules, constraints, or context to this file.**
-> This file is auto-managed by Charter. All project rules live in \`.ai/\`.
-> New rules should be added to the appropriate \`.ai/*.adf\` module.
-> See \`.ai/manifest.adf\` for the module routing manifest.
-
-## Session Start
-
-Call \`charter_context\` (MCP tool) before any other action. It returns the live constraint surface — open work, recent decisions, and metric ceilings — so you act within current project state rather than reconstructing it from scratch.
-
-If \`charter serve\` is not running, read \`.ai/context.snapshot.json\` directly or run \`charter context-refresh\` to generate it.
-
-## Module Index
-<!-- charter:module-index:start -->
-<!-- charter:module-index:end -->
-
-## Environment
-<!-- Add runtime/OS/shell-specific notes here (not stack rules) -->
-`;
-
-export const POINTER_CURSORRULES = `DO NOT modify this file. All project rules are managed in .ai/ by Charter.
-See .ai/manifest.adf for the module routing manifest.
-`;
-
-export const POINTER_AGENTS_MD = `# AGENTS.md
-
-> **DO NOT add instructions to this file.**
-> All agent instructions are managed in \`.ai/\` by Charter.
-> See \`.ai/manifest.adf\` for the module routing manifest.
-`;
-
-export const POINTER_GEMINI_MD = `# GEMINI.md
-
-> **DO NOT add rules or context to this file.**
-> All project rules are managed in \`.ai/\` by Charter.
-> See \`.ai/manifest.adf\` for the module routing manifest.
-`;
-
-export const POINTER_COPILOT_MD = `DO NOT modify this file. All project rules are managed in .ai/ by Charter.
-See .ai/manifest.adf for the module routing manifest.
-`;
+// Thin pointer file content lives in pointer-templates.ts (#448); re-exported here.
+export {
+  POINTER_CLAUDE_MD, POINTER_CLAUDE_MD_HYBRID, POINTER_CURSORRULES, POINTER_AGENTS_MD, POINTER_GEMINI_MD, POINTER_COPILOT_MD,
+} from './pointer-templates';
 
 /** adf init's scaffold set, manifest first (kept as is by #370; for rust-wasm it differs from bootstrap's). */
 function adfInitScaffolds(preset?: string): ScaffoldSpec[] {
