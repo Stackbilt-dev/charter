@@ -550,6 +550,31 @@ npx charter adf evidence --context-file metrics.json
 
 **CI mode:** exits 1 on any constraint failure. Warnings (at boundary) surface in the report but do not fail the build.
 
+**Repair block** ([#448](https://github.com/Stackbilt-dev/charter/issues/448)): when a constraint fails, with or without `--ci`, text output ends with how to repair it. Passing and warning runs print no block.
+
+```
+  Repair
+  ------
+  Source:      src/app.ts
+  Measured:    app_loc 6/5 [lines]
+  Declared in: .ai/core.adf
+  Repair:      remove 1 line or extract it to another module (this file must end up 1 line shorter, counting any import you add)
+  Run first:   pnpm exec vitest run src/app.test.ts (calls greet (2))
+
+  Ceiling:     Changing a ceiling is the owner's decision, not a repair. Do not raise it to pass this gate.
+  Rerun:       node node_modules/@stackbilt/cli/dist/bin.js adf evidence --auto-measure --ci
+```
+
+- There is one entry per measured file, however many of its ceilings fail, with the number of lines that meets all of them. `Source` and `Measured` are the file and number the gate used, so they match the verdict with any `--ai-dir` or working directory. From a subdirectory, `Source` also gives the path from the repo root.
+- A number that did not come from measuring a file gets its own entry, which says `no file was measured` and why: the number is written in the module, it was supplied by `--context` or `--context-file`, its METRICS file was not found, or `--auto-measure` was not used. No line count is given for it.
+- `Run first` uses the preflight answer's test ranking (see `charter adf context --files` below) and is `unknown (...)` without direct evidence. It gives a command only when the repo root has a `pnpm-lock.yaml` and its `package.json` depends on vitest. Otherwise it names the test file.
+- `Rerun` starts the CLI file that just ran, with `node`, so it needs no global `charter` and no particular package manager. It repeats the flags that decide the verdict (`--format` does not). The path is relative to the current directory when the CLI is inside the repo, and absolute otherwise. Under Yarn Plug'n'Play it is `yarn charter` where `@stackbilt/cli` is a declared dependency. When Charter cannot tell how it was started, it says so and prints only the arguments. `Note` lines cover anything else that affects the rerun, such as a missing `--ci` or shell-specific quoting. `Run from` appears when the command must run in a subdirectory.
+- For a failing metric, the stale-baseline warning in text output no longer recommends a higher ceiling.
+- JSON adds `gateRepair` on failing runs: `items`, `ceilingNote`, `rerun` and `lines` (exactly the text block). Every existing key and value is unchanged. That includes `staleBaselines[].recommendedCeiling` and the `metrics recalibrate` entry in `nextActions`, so for a failing metric `ceilingNote` says that neither is a repair.
+- If the block cannot be built, it says so. The verdict and exit code do not change.
+- A METRICS source that exists but cannot be read (a directory, for example) still stops the command with exit 2 and no verdict. The error now names the metric and the file.
+- The pre-commit hook and the CI workflow print the same block because both run this command. `charter setup` now writes a `verify:adf` script that runs it with `--format text`. An older `verify:adf` with `--format json` has the same lines under `gateRepair.lines`; re-run `charter setup` to update the script.
+
 Output includes constraint results, weight summary (load-bearing / advisory / unweighted), sync status, advisory-only warnings, and a `nextActions` array.
 
 ### charter adf metrics recalibrate

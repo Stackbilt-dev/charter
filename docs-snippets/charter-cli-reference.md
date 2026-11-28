@@ -198,6 +198,8 @@ npx charter adf evidence --context-file metrics.json
 
 **CI mode:** exits 1 on any constraint failure. Warnings (at boundary) surface in the report but do not fail the build.
 
+When a constraint fails, text output ends with a repair block: the measured file, the number against its ceiling, the module that declares the ceiling, the smallest repair, the first test to run (or `unknown`) and the exact command to rerun. Changing a ceiling is the owner's decision, not a repair. JSON carries the same block as `gateRepair`.
+
 Output includes constraint results, weight summary (load-bearing / advisory / unweighted), sync status, advisory-only warnings, and a `nextActions` array.
 When stale baselines are detected, JSON output includes `staleBaselines` entries with `baseline`, `current`, `delta`, `recommendedCeiling`, and `rationaleRequired`.
 

@@ -39,11 +39,20 @@ export function measureLines(filePath: string): number | null {
   return fs.readFileSync(abs, 'utf-8').split('\n').length;
 }
 
-/** Measure every manifest METRICS source. Metric keys are lowercased. */
+/**
+ * Measure every manifest METRICS source. Metric keys are lowercased. A source
+ * that exists but cannot be read throws, naming the metric and its path.
+ */
 export function measureMetricSources(metrics: MetricSource[]): AutoMeasurement[] {
   return metrics.map((ms) => {
     const metric = ms.key.toLowerCase();
-    const lines = measureLines(ms.path);
+    let lines: number | null;
+    try {
+      lines = measureLines(ms.path);
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      throw new Error(`Cannot measure ${metric}: its METRICS source ${ms.path} could not be read (${why})`);
+    }
     return lines === null
       ? { metric, path: ms.path, lines: null, error: 'file not found' }
       : { metric, path: ms.path, lines };

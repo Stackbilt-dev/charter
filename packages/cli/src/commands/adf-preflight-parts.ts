@@ -77,6 +77,20 @@ const FRESH_DIRTY_LIMIT = 20;
 const PAD = '           ';
 
 /**
+ * Each file's own first-test ranking. Shared with the evidence gate's repair
+ * block (#448), so both name the same test. `inputs` are absolute paths.
+ */
+export function rankFileTests(root: string, inputs: string[], labels: string[]): FileTests[] {
+  // One graph scan, shared by each file's ranking; none for YAML, Markdown, ...
+  const graph = inputs.some(isGraphSource) ? buildGraph(root) : undefined;
+  return inputs.map((input, i): FileTests => {
+    const ranking = rankFirstTests(root, [input], graph ? { graph } : {});
+    const direct = ranking.candidates.filter(c => c.tier !== 'transitive');
+    return { label: labels[i], tests: direct.length > 0 ? direct : ranking.candidates, unknown: ranking.unknown };
+  });
+}
+
+/**
  * Contract, first tests and freshness for `files`, resolved against `root`
  * (the repo root) from `cwd`. `labels` are the repo-relative names shown.
  */
@@ -86,13 +100,7 @@ export function computePreflightParts(root: string, files: string[], labels: str
   const inputs = files.map(f => canonicalRepoFile(f, root, cwd) ?? path.resolve(cwd, f));
   const pins = detectContractPins(root, inputs);
   const summary = summarizeContractPins(pins);
-  // One graph scan, shared by each file's ranking; none for YAML, Markdown, ...
-  const graph = inputs.some(isGraphSource) ? buildGraph(root) : undefined;
-  const testsByFile = inputs.map((input, i): FileTests => {
-    const ranking = rankFirstTests(root, [input], graph ? { graph } : {});
-    const direct = ranking.candidates.filter(c => c.tier !== 'transitive');
-    return { label: labels[i], tests: direct.length > 0 ? direct : ranking.candidates, unknown: ranking.unknown };
-  });
+  const testsByFile = rankFileTests(root, inputs, labels);
   const merged = new Map<string, PreflightTest>();
   for (const ft of testsByFile) {
     for (const c of ft.tests) {

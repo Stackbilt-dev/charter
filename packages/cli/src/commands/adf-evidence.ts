@@ -21,6 +21,7 @@ import { hashContent, loadLockFile } from './adf-sync';
 import { recordAdfConstraintEvents } from '../telemetry';
 import { measureMetricSources } from './adf-ceilings';
 import type { AutoMeasurement } from './adf-ceilings';
+import { buildGateRepair } from './adf-gate-repair';
 
 export function adfEvidence(options: CLIOptions, args: string[]): number {
   const task = getFlag(args, '--task');
@@ -66,6 +67,8 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
     }
   }
 
+  const supplied = Object.keys(context ?? {});
+
   // Auto-measure: count lines in files referenced by manifest METRICS
   // Manifest keys are UPPERCASE (parser map disambiguation), metric keys are lowercase.
   const autoMeasured: AutoMeasurement[] = [];
@@ -83,6 +86,18 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
     const bundle = bundleModules(aiDir, modulePaths, readFile, keywords, manifest);
     const report: EvidenceReport = evaluateEvidence(bundle, context, staleThreshold);
     recordAdfConstraintEvents(options.configPath, { results: report.constraints });
+
+    // Built only for a failing run, and never throws (#448). Text output
+    // calls it after the verdict is printed.
+    const gateRepair = () => buildGateRepair({
+      constraints: report.constraints,
+      autoMeasured,
+      supplied,
+      staleMetrics: report.staleBaselines.map(s => s.metric),
+      metrics: manifest.metrics,
+      aiDir,
+      args,
+    });
 
     // Check sync status
     const lockFile = path.join(aiDir, '.adf.lock');
@@ -145,6 +160,9 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
       if (nextActions.length > 0) {
         jsonOut.nextActions = nextActions;
       }
+      if (!report.allPassing) {
+        jsonOut.gateRepair = gateRepair();
+      }
       console.log(JSON.stringify(jsonOut, null, 2));
     } else {
       console.log('');
@@ -176,7 +194,10 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
       if (report.staleBaselines.length > 0) {
         console.log('  Stale baseline warnings:');
         for (const s of report.staleBaselines) {
-          console.log(`    [warn] ${s.metric}: baseline ${s.baseline}, current ${s.current}, delta ${s.delta}, recommended ceiling ${s.recommendedCeiling} (rationale required)`);
+          // A failing metric is repaired, not given a higher ceiling (#448).
+          const failing = report.constraints.some(c => c.metric === s.metric && c.status === 'fail');
+          const advice = failing ? 'over its ceiling (see Repair below)' : `recommended ceiling ${s.recommendedCeiling} (rationale required)`;
+          console.log(`    [warn] ${s.metric}: baseline ${s.baseline}, current ${s.current}, delta ${s.delta}, ${advice}`);
         }
         console.log('');
       }
@@ -228,6 +249,9 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
         console.log(`  (${report.warnCount} warning${report.warnCount === 1 ? '' : 's'} — at ceiling boundary)`);
       }
       console.log('');
+      if (!report.allPassing) {
+        for (const line of gateRepair().lines) console.log(line);
+      }
     }
 
     // CI mode: exit 1 on constraint failures

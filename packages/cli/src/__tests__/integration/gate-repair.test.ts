@@ -1,0 +1,351 @@
+/**
+ * Integration tests: the repair block `adf evidence` ends with on a failing
+ * ceiling (#448), run against the built CLI in temp repos. The hook and CI
+ * side (same block from each) is in precommit-hook.test.ts.
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildGateRepair, repairItems } from '../../commands/adf-gate-repair';
+import type { GateRepairInput, GateRepairItem } from '../../commands/adf-gate-repair';
+import { cliStart, gateRerun, quoteArg } from '../../commands/adf-gate-rerun';
+import * as parts from '../../commands/adf-preflight-parts';
+
+const CLI_BIN = path.resolve(__dirname, '../../../dist/bin.js');
+const posix = (p: string): string => p.split(path.sep).join('/');
+const tempDirs: string[] = [];
+const TIMEOUT = { timeout: 60000 };
+
+interface Result { status: number | null; stdout: string; stderr: string }
+interface RepairJson {
+  allPassing: boolean;
+  nextActions?: string[];
+  staleBaselines?: Array<{ recommendedCeiling: number }>;
+  gateRepair?: { items: GateRepairItem[]; ceilingNote: string; rerun: { command: string; cwd: string; notes: string[] }; lines: string[] };
+}
+
+/** A git repo (unless `git: false`) with the given files; `metrics` and `ceilings` fill `.ai/`. */
+function repo(files: Record<string, string>, opts: { metrics?: string[]; ceilings?: string[]; aiDir?: string; git?: boolean; label?: string } = {}): string {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `charter-${opts.label ?? 'gate-repair'}-`)));
+  tempDirs.push(dir);
+  const ai = opts.aiDir ?? '.ai';
+  const metrics = opts.metrics ?? ['APP_LOC: src/app.ts'];
+  const all: Record<string, string> = {
+    [`${ai}/manifest.adf`]: `ADF: 0.1\n\n📦 DEFAULT_LOAD:\n  - core.adf\n${metrics.length > 0 ? `\n📊 METRICS:\n${metrics.map(m => `  ${m}\n`).join('')}` : ''}`,
+    [`${ai}/core.adf`]: `ADF: 0.1\n\n📊 METRICS:\n${(opts.ceilings ?? ['app_loc: 4 / 5 [lines]']).map(c => `  ${c}\n`).join('')}`,
+    ...files,
+  };
+  for (const [f, text] of Object.entries(all)) {
+    fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+    fs.writeFileSync(path.join(dir, f), text);
+  }
+  if (opts.git !== false) execFileSync('git', ['init', '-q'], { cwd: dir });
+  return dir;
+}
+
+function evidence(cwd: string, ...args: string[]): Result {
+  const r = spawnSync('node', [CLI_BIN, 'adf', 'evidence', ...args], { cwd, encoding: 'utf-8' });
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+function json(cwd: string, ...args: string[]): RepairJson {
+  return JSON.parse(evidence(cwd, ...args, '--format', 'json').stdout) as RepairJson;
+}
+
+/** From the Repair heading to the end of the output. */
+const block = (out: string): string => out.slice(out.indexOf('  Repair\n  ------\n'));
+const rerunOf = (out: string): string => /^ {2}Rerun: {7}(.+)$/m.exec(out)?.[1] ?? '';
+const run = (command: string, cwd: string): Result => {
+  const r = spawnSync(command, { cwd, encoding: 'utf-8', shell: true });
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+};
+const body = (lines: number): string => '// line\n'.repeat(lines);
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('adf evidence repair block (built CLI)', () => {
+  it('baseline 4, ceiling 5, two lines added: names the file, 6/5, the repair and a rerun command that passes after it', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts': body(3), 'src/app.test.ts': "import './app';\n" });
+    const before = evidence(dir, '--auto-measure', '--ci');
+    expect(before.status).toBe(0);
+    expect(before.stdout).not.toContain('Rerun:');
+
+    fs.appendFileSync(path.join(dir, 'src/app.ts'), body(2));
+    const failed = evidence(dir, '--auto-measure', '--ci');
+    expect(failed.status).toBe(1);
+    const rerun = `node ${posix(fs.realpathSync.native(CLI_BIN))} adf evidence --auto-measure --ci`;
+    expect(rerunOf(failed.stdout)).toContain('adf evidence --auto-measure --ci');
+    expect(block(failed.stdout).trimEnd().split('\n').slice(0, -1)).toEqual([
+      '  Repair',
+      '  ------',
+      '  Source:      src/app.ts',
+      '  Measured:    app_loc 6/5 [lines]',
+      '  Declared in: .ai/core.adf',
+      '  Repair:      remove 1 line or extract it to another module (this file must end up 1 line shorter, counting any import you add)',
+      "  Run first:   src/app.test.ts (imports app.ts directly but none of its exported symbols; use this repo's own test command)",
+      '',
+      "  Ceiling:     Changing a ceiling is the owner's decision, not a repair. Do not raise it to pass this gate.",
+    ]);
+    expect(rerunOf(failed.stdout).replace(/"/g, '')).toBe(rerun);
+    // The printed command still fails before the repair and passes after it.
+    expect(run(rerunOf(failed.stdout), dir).status).toBe(1);
+    fs.writeFileSync(path.join(dir, 'src/app.ts'), body(4));
+    const fixed = run(rerunOf(failed.stdout), dir);
+    expect(fixed.status).toBe(0);
+    expect(fixed.stdout).toContain('app_loc: 5 / 5 [lines] -- WARN');
+    expect(fixed.stdout).not.toContain('Rerun:');
+  });
+
+  it('JSON keeps its existing values and adds gateRepair with the same lines as text; passing runs have none', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts': body(5) });
+    const text = evidence(dir, '--auto-measure', '--ci');
+    const out = json(dir, '--auto-measure', '--ci');
+    expect(out.nextActions).toEqual([
+      'Fix failing constraints before merging',
+      'charter adf metrics recalibrate --headroom 15 --reason "<rationale>" --dry-run',
+    ]);
+    expect(out.staleBaselines?.[0].recommendedCeiling).toBe(7);
+    expect(out.gateRepair?.ceilingNote).toContain("For app_loc, recommendedCeiling and the 'metrics recalibrate' entry in nextActions are not repairs either.");
+    expect(out.gateRepair?.lines.join('\n')).toBe(block(text.stdout).trimEnd() + '\n');
+    expect(out.gateRepair?.items).toMatchObject([{
+      source: 'measured', file: 'src/app.ts', linesToRemove: 1, firstTest: null,
+      metrics: [{ metric: 'app_loc', value: 6, ceiling: 5, unit: 'lines', module: '.ai/core.adf' }],
+    }]);
+    // Text output does not offer a higher ceiling for the failing metric.
+    expect(text.stdout).toContain('[warn] app_loc: baseline 4, current 6, delta 2, over its ceiling (see Repair below)');
+    expect(text.stdout).not.toContain('recommended ceiling');
+
+    for (const lines of [3, 4]) {
+      fs.writeFileSync(path.join(dir, 'src/app.ts'), body(lines));
+      expect(json(dir, '--auto-measure', '--ci')).not.toHaveProperty('gateRepair');
+      expect(evidence(dir, '--auto-measure').stdout).not.toContain('  ------');
+    }
+  });
+
+  it('a stale metric that still passes keeps its recommended ceiling while another fails', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts': body(5), 'src/b.ts': body(19) }, {
+      metrics: ['APP_LOC: src/app.ts', 'B_LOC: src/b.ts'],
+      ceilings: ['app_loc: 4 / 5 [lines]', 'b_loc: 10 / 100 [lines]'],
+    });
+    const { stdout } = evidence(dir, '--auto-measure', '--ci');
+    expect(stdout).toContain('[warn] b_loc: baseline 10, current 20, delta 10, recommended ceiling 23 (rationale required)');
+    expect(stdout).toContain('[warn] app_loc: baseline 4, current 6, delta 2, over its ceiling (see Repair below)');
+  });
+
+  it('several failures: one entry per file, with enough lines for all of its ceilings', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts': body(9), 'src/b.ts': body(6) }, {
+      metrics: ['APP_LOC: src/app.ts', 'APP_SIZE: ./src/app.ts', 'B_LOC: src/b.ts'],
+      ceilings: ['app_loc: 4 / 8 [lines]', 'app_size: 4 / 5 [KB]', 'b_loc: 4 / 5.5 [loc]', 'bundle_kb: 12 / 10 [KB]'],
+    });
+    const out = evidence(dir, '--auto-measure', '--ci');
+    expect(out.status).toBe(1);
+    const items = json(dir, '--auto-measure').gateRepair?.items ?? [];
+    expect(items.map(i => [i.source, i.file, i.linesToRemove])).toEqual([
+      ['measured', 'src/app.ts', 5], // 10 lines: 2 over one ceiling, 5 over the other
+      ['measured', 'src/b.ts', 2], // 7 against 5.5
+      ['declared', null, null],
+    ]);
+    expect(out.stdout).toContain('  Measured:    app_loc 10/8 [lines], app_size 10/5 [lines] (declared as [KB], but the gate counts lines)\n');
+    expect(out.stdout).toContain('  Repair:      remove 5 lines or extract them to another module (this file must end up 5 lines shorter');
+    expect(out.stdout).toContain('  Value:       bundle_kb 12/10 [KB]\n');
+    expect(out.stdout).toContain('then record its new real value in .ai/core.adf. Editing only the number repairs nothing');
+    expect(out.stdout.match(/Rerun:/g)).toHaveLength(1);
+
+    fs.writeFileSync(path.join(dir, 'src/app.ts'), body(4));
+    fs.writeFileSync(path.join(dir, 'src/b.ts'), body(4));
+    expect(json(dir, '--auto-measure').gateRepair?.items.map(i => i.metrics[0].metric)).toEqual(['bundle_kb']);
+  });
+
+  it('a static failure is not called measured, with or without a METRICS file', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts': body(1) }, { ceilings: ['app_loc: 9 / 5 [lines]'] });
+    const mapped = evidence(dir, '--ci');
+    expect(mapped.status).toBe(1);
+    expect(mapped.stdout).toContain('  Source:      no file was measured; app_loc is the number written in .ai/core.adf\n');
+    expect(mapped.stdout).toContain('Run with --auto-measure to measure src/app.ts before changing anything');
+    expect(mapped.stdout).toContain('  Run first:   unknown (no file was measured)');
+    expect(mapped.stdout).not.toMatch(/remove \d+ line|Source: {6}src/);
+    expect(rerunOf(mapped.stdout)).toMatch(/ adf evidence --ci$/);
+    // Measured, the same repo passes: the block was right not to ask for an edit.
+    expect(evidence(dir, '--auto-measure', '--ci').status).toBe(0);
+  });
+
+  it('a missing METRICS file is named as missing, never as the source of the number', TIMEOUT, () => {
+    const dir = repo({}, { ceilings: ['app_loc: 9 / 5 [lines]'] });
+    const out = evidence(dir, '--auto-measure', '--ci');
+    expect(out.status).toBe(1);
+    expect(out.stdout).toContain('  Source:      no file was measured; app_loc is the number written in .ai/core.adf\n  Value:       app_loc 9/5 [lines]\n');
+    expect(out.stdout).toContain('the METRICS file src/app.ts was not found');
+    expect(json(dir, '--auto-measure').gateRepair?.items).toMatchObject([
+      { source: 'declared', file: null, unmeasuredFile: 'src/app.ts', linesToRemove: null },
+    ]);
+  });
+
+  it('an unreadable METRICS file still exits 2, and the error now names it', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts/keep.txt': 'a directory where a file should be' });
+    const out = evidence(dir, '--auto-measure', '--ci');
+    expect(out.status).toBe(2);
+    expect(out.stderr).toMatch(/Cannot measure app_loc: its METRICS source src\/app\.ts could not be read \(EISDIR/);
+  });
+
+  it('a value from --context wins over the file, so the block does not blame the file', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts': body(1) });
+    const out = evidence(dir, '--auto-measure', '--ci', '--context', '{"app_loc": 7}');
+    expect(out.status).toBe(1);
+    expect(out.stdout).toContain('  Source:      no file was measured; app_loc was supplied by --context or --context-file\n  Value:       app_loc 7/5 [lines]\n');
+    expect(out.stdout).toContain('then supply its new real value');
+    expect(out.stdout).not.toMatch(/remove \d+ line/);
+    expect(rerunOf(out.stdout)).toMatch(/ --context '\{"app_loc":7\}'$/);
+    expect(out.stdout).toContain('The command is quoted for a POSIX shell');
+  });
+
+  it('--ai-dir sub/.ai: shows the file the gate measured (from the cwd), not the one beside the .ai dir', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts': body(7), 'sub/src/app.ts': body(20) }, { aiDir: 'sub/.ai' });
+    const args = ['--auto-measure', '--ci', '--ai-dir', process.platform === 'win32' ? 'sub\\.ai' : 'sub/.ai'];
+    const out = evidence(dir, ...args);
+    expect(out.status).toBe(1);
+    expect(out.stdout).toContain('  Source:      src/app.ts\n  Measured:    app_loc 8/5 [lines]\n  Declared in: sub/.ai/core.adf\n');
+    expect(rerunOf(out.stdout)).toMatch(/ --auto-measure --ci --ai-dir sub\/\.ai$/);
+    fs.writeFileSync(path.join(dir, 'src/app.ts'), body(4));
+    expect(run(rerunOf(out.stdout), dir).status).toBe(0);
+  });
+
+  it('run from a subdirectory: says which file, and where to run the command', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts': body(20), 'sub/src/app.ts': body(5) }, { aiDir: 'sub/.ai' });
+    const out = evidence(path.join(dir, 'sub'), '--auto-measure', '--ci');
+    expect(out.stdout).toContain('  Source:      src/app.ts (from the repo root: sub/src/app.ts)\n  Measured:    app_loc 6/5 [lines]\n');
+    expect(out.stdout).toContain('  Run from:    sub\n');
+    fs.writeFileSync(path.join(dir, 'sub/src/app.ts'), body(4));
+    expect(run(rerunOf(out.stdout), path.join(dir, 'sub')).status).toBe(0);
+  });
+
+  it('without --ci it prints the block, exits 0 as before, and says the rerun does too', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts': body(5) }, { git: false });
+    const out = evidence(dir, '--auto-measure');
+    expect(out.status).toBe(0);
+    expect(out.stdout).toContain('Without --ci the command exits 0 even when a ceiling fails');
+    expect(rerunOf(out.stdout)).toMatch(/ adf evidence --auto-measure$/);
+  });
+
+  it('gives a test command only where the repo shows it runs vitest with pnpm', TIMEOUT, () => {
+    const files = { 'src/app.ts': 'export const a = 1;\n' + body(5), 'src/app.test.ts': "import { a } from './app';\na;\n" };
+    const other = json(repo(files), '--auto-measure').gateRepair?.items[0];
+    expect(other?.firstTest).toEqual({ file: 'src/app.test.ts', command: null, reason: 'references a (2)' });
+    const pnpm = json(repo({ ...files, 'pnpm-lock.yaml': '', 'package.json': '{"devDependencies":{"vitest":"^4"}}' }), '--auto-measure').gateRepair?.items[0];
+    expect(pnpm?.firstTest?.command).toBe('pnpm exec vitest run src/app.test.ts');
+    const none = json(repo({ 'src/app.ts': body(5) }), '--auto-measure').gateRepair?.items[0];
+    expect(none?.firstTest).toBeNull();
+    expect(none?.firstTestUnknown).toContain('evidence ran out');
+  });
+});
+
+describe('repair items and fallbacks', () => {
+  const input = (over: Partial<GateRepairInput> = {}): GateRepairInput => ({
+    constraints: [{
+      section: 'METRICS', metric: 'app_loc', value: 6, ceiling: 5, unit: 'lines', status: 'fail',
+      message: '', source: 'context', module: 'core.adf',
+    }],
+    autoMeasured: [{ metric: 'app_loc', path: 'src/app.ts', lines: 6 }],
+    supplied: [],
+    staleMetrics: [],
+    metrics: [{ key: 'APP_LOC', path: 'src/app.ts' }],
+    aiDir: '.ai',
+    args: ['--auto-measure', '--ci'],
+    ...over,
+  });
+
+  it('a metric listed twice in METRICS names the file whose number the gate kept', () => {
+    const items = repairItems(input({
+      autoMeasured: [
+        { metric: 'app_loc', path: 'src/first.ts', lines: 50 },
+        { metric: 'app_loc', path: 'src/kept.ts', lines: 6 },
+        { metric: 'app_loc', path: 'src/gone.ts', lines: null },
+      ],
+    }));
+    expect(items).toMatchObject([{ file: 'src/kept.ts', linesToRemove: 1 }]);
+  });
+
+  it('does not claim removing lines can meet a ceiling below an empty file', () => {
+    const [item] = repairItems(input({ constraints: [{ ...input().constraints[0], ceiling: 0 }] }));
+    expect(item.linesToRemove).toBeNull();
+    expect(item.repair).toContain('removing lines cannot meet this ceiling');
+  });
+
+  it('a failed test search leaves the rest of the block in place', () => {
+    vi.spyOn(parts, 'rankFileTests').mockImplementation(() => { throw new Error('scan broke'); });
+    const out = buildGateRepair(input({ cwd: repo({ 'src/app.ts': body(5) }) })).lines.join('\n');
+    expect(out).toContain('app_loc 6/5 [lines]');
+    expect(out).toContain('Run first:   unknown (the test search failed: scan broke)');
+    expect(out).toContain('adf evidence --auto-measure --ci');
+  });
+
+  it('never throws: a block that cannot be built says so', () => {
+    const broken = input();
+    Object.defineProperty(broken, 'constraints', { get: () => { throw new Error('boom'); } });
+    expect(buildGateRepair(broken)).toEqual({
+      error: 'boom',
+      lines: ['  Repair: unavailable (boom). The failure above still stands.', ''],
+    });
+  });
+});
+
+describe('rerun command', () => {
+  it('quotes arguments so every shell reads them the same, or says it cannot', () => {
+    expect(quoteArg('sub/.ai')).toEqual({ text: 'sub/.ai', posixOnly: false });
+    expect(quoteArg('auth module')).toEqual({ text: '"auth module"', posixOnly: false });
+    expect(quoteArg("it's")).toEqual({ text: `"it's"`, posixOnly: false });
+    expect(quoteArg(`$x 'y'`)).toEqual({ text: `'$x '\\''y'\\'''`, posixOnly: true });
+  });
+
+  it('repeats the flags that decide the verdict in a fixed order, and leaves out --format', () => {
+    const dir = repo({});
+    const args = (...a: string[]): string => gateRerun(a, dir, dir).args;
+    expect(args('--format', 'text', '--ci', '--auto-measure')).toBe('adf evidence --auto-measure --ci');
+    expect(args('--auto-measure', '--ci')).toBe('adf evidence --auto-measure --ci');
+    expect(args('--ci', '--stale-threshold', '1.5', '--task', 'auth\n module', '--config', 'conf'))
+      .toBe('adf evidence --ci --task "auth module" --stale-threshold 1.5 --config conf');
+    // --context-file wins over --context, as in the gate; a pipe cannot be replayed.
+    const piped = gateRerun(['--ci', '--context', '{"a":1}', '--context-file', 'gone.json'], dir, dir);
+    expect(piped.args).toBe('adf evidence --ci --context-file gone.json');
+    expect(piped.notes).toContain('--context-file gone.json is not a regular file, so its input must be supplied again.');
+  });
+
+  it('starts the installed package by its own path, needing no charter on PATH and no package manager', () => {
+    const dir = repo({}, { label: 'rerun space dir' });
+    const store = path.join(dir, 'node_modules', '.pnpm', '@stackbilt+cli@3.0.0', 'node_modules', '@stackbilt', 'cli');
+    fs.mkdirSync(path.join(store, 'dist'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'node_modules', '@stackbilt'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'sub'));
+    fs.writeFileSync(path.join(store, 'dist', 'bin.js'), '');
+    fs.symlinkSync(store, path.join(dir, 'node_modules', '@stackbilt', 'cli'), 'junction');
+    const dist = path.join(store, 'dist');
+    expect(cliStart(dir, dir, dist, false)).toEqual(['node', 'node_modules/@stackbilt/cli/dist/bin.js']);
+    expect(cliStart(path.join(dir, 'sub'), dir, dist, false)).toEqual(['node', '../node_modules/@stackbilt/cli/dist/bin.js']);
+    // From another repo (a global or npx-cache install), the absolute path.
+    const other = repo({});
+    expect(cliStart(other, other, dist, false)).toEqual(['node', posix(path.join(dist, 'bin.js'))]);
+  });
+
+  it("under Yarn Plug'n'Play uses yarn charter only where the dependency is declared", () => {
+    const declared = repo({ '.pnp.cjs': '', 'package.json': '{"devDependencies":{"@stackbilt/cli":"3.0.0"}}' });
+    expect(cliStart(declared, declared, undefined, true)).toEqual(['yarn', 'charter']);
+    const undeclared = repo({ '.pnp.cjs': '', 'package.json': '{}' });
+    expect(cliStart(undeclared, undeclared, undefined, true)).toBeNull();
+  });
+
+  it('says so plainly when it cannot tell how Charter was started', () => {
+    // Imported from src, there is no bin.js next to the running code.
+    const dir = repo({});
+    const rerun = gateRerun(['--auto-measure', '--ci'], dir, dir);
+    expect(rerun.command).toBeNull();
+    expect(rerun.notes[0]).toContain('Charter cannot tell how it was started here');
+  });
+});

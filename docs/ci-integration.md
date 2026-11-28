@@ -88,6 +88,8 @@ This means LOC limits, module size constraints, and any other metrics you define
 - `value === ceiling` — WARN (surfaces in report, does not block)
 - `value > ceiling` — FAIL (exits 1, blocks merge)
 
+A failing run ends with a repair block: the file, the measured number against its ceiling, the module that declares the ceiling, the smallest repair, the first test to run and the command to rerun the gate. Changing a ceiling is the owner's decision, not a repair. The pre-commit hook prints the same block, because both run `charter adf evidence`. See [`charter adf evidence`](./cli-reference.md#charter-adf-evidence).
+
 ### Example Evidence Output
 
 ```
