@@ -1,0 +1,253 @@
+/**
+ * Git fingerprint: a cheap, local, live read of branch, full HEAD SHA and the
+ * dirty-file set, used to decide whether a stored context snapshot still
+ * describes the working tree (#440).
+ *
+ * Charter's own generated files (context snapshot, context.adf, telemetry,
+ * repo-intel cache) are excluded from the dirty set so a refresh never
+ * invalidates itself.
+ */
+
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+
+/** Root-relative paths (or directory prefixes ending in '/') Charter writes itself. */
+export const GENERATED_PATHS: readonly string[] = [
+  '.ai/context.snapshot.json',
+  '.ai/context.adf',
+  '.charter/telemetry/',
+  '.charter/repo-intel/',
+];
+
+const STORED_DIRTY_LIMIT = 50;
+
+export interface GitFingerprint {
+  /** False when cwd is not inside a git work tree (or git is missing). */
+  available: boolean;
+  /** Absolute repo root, forward slashes. */
+  root: string | null;
+  /** Full HEAD SHA; null before the first commit. */
+  head: string | null;
+  /** Branch name, or 'HEAD' when detached. */
+  branch: string | null;
+  dirty: boolean;
+  /** Sorted root-relative dirty paths, generated files excluded. */
+  dirtyFiles: string[];
+  /** Hash over status code, path, size and mtime of each dirty file. */
+  dirtyDigest: string;
+  checkedLive: true;
+}
+
+/** Shape persisted in the snapshot as `gitFingerprint`. */
+export interface StoredGitFingerprint {
+  head: string | null;
+  branch: string | null;
+  dirty: boolean;
+  dirtyCount: number;
+  /** Capped sample of dirty paths, for readable stale reasons. */
+  dirtyFiles: string[];
+  dirtyDigest: string;
+  /** Extra root-relative paths ignored when this fingerprint was taken. */
+  ignored: string[];
+}
+
+export interface SnapshotFreshness {
+  stale: boolean;
+  staleReasons: string[];
+  live: GitFingerprint;
+}
+
+export interface GitFingerprintOptions {
+  /** Extra absolute or root-relative paths to exclude from the dirty set. */
+  ignore?: string[];
+}
+
+function git(cwd: string, args: string[]): string | null {
+  try {
+    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return null;
+  }
+}
+
+function toPosix(p: string): string {
+  return p.replace(/\\/g, '/');
+}
+
+/** Canonical absolute path (resolves symlinks and Windows 8.3 short names); the leaf may not exist yet. */
+function canonical(p: string): string {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    try {
+      return path.join(fs.realpathSync.native(path.dirname(p)), path.basename(p));
+    } catch {
+      return path.resolve(p);
+    }
+  }
+}
+
+/** Map extra ignore paths to root-relative forward-slash form; drop ones outside the repo. */
+export function toRootRelative(root: string, paths: string[]): string[] {
+  const out: string[] = [];
+  const rootAbs = canonical(root);
+  for (const p of paths) {
+    const rel = toPosix(path.isAbsolute(p) ? path.relative(rootAbs, canonical(p)) : p);
+    if (!rel || rel.startsWith('../') || path.isAbsolute(rel)) continue;
+    out.push(rel);
+  }
+  return [...new Set(out)].sort();
+}
+
+export function isIgnoredPath(rel: string, extra: readonly string[] = []): boolean {
+  for (const entry of [...GENERATED_PATHS, ...extra]) {
+    if (entry.endsWith('/') ? rel.startsWith(entry) : rel === entry) return true;
+  }
+  return false;
+}
+
+function unavailable(): GitFingerprint {
+  return {
+    available: false, root: null, head: null, branch: null,
+    dirty: false, dirtyFiles: [], dirtyDigest: '', checkedLive: true,
+  };
+}
+
+/**
+ * Read the live git fingerprint for `cwd`. Two git processes, no network.
+ * Never throws: returns `available: false` outside a work tree.
+ */
+export function readGitFingerprint(cwd: string, opts: GitFingerprintOptions = {}): GitFingerprint {
+  const top = git(cwd, ['rev-parse', '--show-toplevel']);
+  if (!top || !top.trim()) return unavailable();
+  const root = toPosix(top.trim());
+  const status = git(root, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all']);
+  if (status === null) return unavailable();
+
+  const extra = toRootRelative(root, opts.ignore ?? []);
+  let head: string | null = null;
+  let branch: string | null = null;
+  const entries: Array<{ code: string; file: string }> = [];
+
+  const records = status.split('\0');
+  for (let i = 0; i < records.length; i++) {
+    const rec = records[i];
+    if (!rec) continue;
+    if (rec.startsWith('# branch.oid ')) {
+      const oid = rec.slice('# branch.oid '.length).trim();
+      head = oid === '(initial)' ? null : oid;
+    } else if (rec.startsWith('# branch.head ')) {
+      const name = rec.slice('# branch.head '.length).trim();
+      branch = name === '(detached)' ? 'HEAD' : name;
+    } else if (rec.startsWith('1 ') || rec.startsWith('u ')) {
+      const parts = rec.split(' ');
+      const fieldCount = rec.startsWith('1 ') ? 8 : 10;
+      entries.push({ code: parts[1], file: parts.slice(fieldCount).join(' ') });
+    } else if (rec.startsWith('2 ')) {
+      const parts = rec.split(' ');
+      entries.push({ code: parts[1], file: parts.slice(9).join(' ') });
+      i++; // skip the original path record of a rename/copy
+    } else if (rec.startsWith('? ')) {
+      entries.push({ code: '??', file: rec.slice(2) });
+    }
+  }
+
+  const kept = entries
+    .filter((e) => e.file && !isIgnoredPath(e.file, extra))
+    .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+
+  const hash = createHash('sha1');
+  for (const e of kept) {
+    let stat = 'missing';
+    try {
+      const s = fs.statSync(path.join(root, e.file));
+      stat = `${s.size}:${Math.floor(s.mtimeMs)}`;
+    } catch { /* deleted file */ }
+    hash.update(`${e.code} ${e.file} ${stat}\n`);
+  }
+
+  return {
+    available: true,
+    root,
+    head,
+    branch,
+    dirty: kept.length > 0,
+    dirtyFiles: kept.map((e) => e.file),
+    dirtyDigest: hash.digest('hex'),
+    checkedLive: true,
+  };
+}
+
+/** Compact form persisted in the snapshot. */
+export function toStoredFingerprint(fp: GitFingerprint, ignored: string[] = []): StoredGitFingerprint {
+  return {
+    head: fp.head,
+    branch: fp.branch,
+    dirty: fp.dirty,
+    dirtyCount: fp.dirtyFiles.length,
+    dirtyFiles: fp.dirtyFiles.slice(0, STORED_DIRTY_LIMIT),
+    dirtyDigest: fp.dirtyDigest,
+    ignored,
+  };
+}
+
+function short(sha: string | null): string {
+  return sha ? sha.slice(0, 7) : '(none)';
+}
+
+/** Reasons the stored fingerprint no longer matches live; empty when it matches. */
+export function compareGitFingerprint(stored: StoredGitFingerprint, live: GitFingerprint): string[] {
+  if (!live.available) return ['git_unavailable: live repository could not be read'];
+  const reasons: string[] = [];
+  if (stored.branch !== live.branch) {
+    reasons.push(`branch_changed: ${stored.branch ?? '(none)'} -> ${live.branch ?? '(none)'}`);
+  }
+  if (stored.head !== live.head) {
+    reasons.push(`head_changed: ${short(stored.head)} -> ${short(live.head)}`);
+  }
+  if (stored.dirtyDigest !== live.dirtyDigest) {
+    const before = new Set(stored.dirtyFiles);
+    const added = live.dirtyFiles.filter((f) => !before.has(f));
+    const sample = added.slice(0, 3).join(', ');
+    reasons.push(
+      `dirty_files_changed: ${stored.dirtyCount} -> ${live.dirtyFiles.length}`
+      + (sample ? ` (new: ${sample}${added.length > 3 ? ', ...' : ''})` : ''),
+    );
+  }
+  return reasons;
+}
+
+interface SnapshotLike {
+  sourcesUsed?: unknown;
+  expiresAt?: unknown;
+  gitFingerprint?: StoredGitFingerprint | null;
+}
+
+/**
+ * Decide whether a parsed context snapshot is stale against the live repo.
+ * Git-backed snapshots are judged by fingerprint only; snapshots that also used
+ * network sources (github, repo-intel) additionally go stale when their TTL expires.
+ */
+export function assessSnapshotFreshness(snapshot: unknown, cwd: string, now: number = Date.now()): SnapshotFreshness {
+  const snap = (snapshot && typeof snapshot === 'object' ? snapshot : {}) as SnapshotLike;
+  const stored = snap.gitFingerprint ?? null;
+  const live = readGitFingerprint(cwd, { ignore: stored?.ignored ?? [] });
+  const sourcesUsed = Array.isArray(snap.sourcesUsed) ? (snap.sourcesUsed as string[]) : [];
+  const reasons: string[] = [];
+
+  if (stored) {
+    reasons.push(...compareGitFingerprint(stored, live));
+  } else if (sourcesUsed.includes('git')) {
+    reasons.push('no_fingerprint: snapshot predates git fingerprinting; run charter context-refresh');
+  }
+
+  const networkSources = sourcesUsed.filter((s) => s !== 'git');
+  const expiresMs = typeof snap.expiresAt === 'string' ? Date.parse(snap.expiresAt) : NaN;
+  if (networkSources.length > 0 && Number.isFinite(expiresMs) && now > expiresMs) {
+    reasons.push(`ttl_expired: ${networkSources.join(', ')} data older than its TTL`);
+  }
+
+  return { stale: reasons.length > 0, staleReasons: reasons, live };
+}

@@ -14,6 +14,13 @@ import { execFileSync } from 'node:child_process';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
+import {
+  compareGitFingerprint,
+  readGitFingerprint,
+  toRootRelative,
+  toStoredFingerprint,
+  type StoredGitFingerprint,
+} from './git-fingerprint';
 
 type ContextSource = 'git' | 'github' | 'repo-intel';
 
@@ -26,6 +33,8 @@ interface GitCommit {
 interface GitSnapshot {
   available: boolean;
   branch: string | null;
+  /** Full HEAD SHA (#440); null before the first commit or when unavailable. */
+  head?: string | null;
   dirty: boolean;
   dirtyFiles: string[];
   recentCommits: GitCommit[];
@@ -131,6 +140,11 @@ interface ContextSnapshot {
   pendingDecisions: DerivedItem[];
   warnings: string[];
   errors: string[];
+  /** Git state at generation time; `--once` skips only while it matches live (#440). */
+  gitFingerprint: StoredGitFingerprint | null;
+  /** Always false when written; readers (charter_context) recompute against live git. */
+  stale: boolean;
+  staleReasons: string[];
 }
 
 interface ContextConfig {
@@ -215,7 +229,7 @@ export async function contextRefreshCommand(
   const contextAdfPath = path.join(resolved.aiDirAbs, 'context.adf');
 
   if (resolved.once && !resolved.force) {
-    const skipReason = shouldSkipRefresh(snapshotPath, resolved.ttlMinutes);
+    const skipReason = shouldSkipRefresh(snapshotPath, resolved);
     if (skipReason.skip) {
       const existing = skipReason.snapshot;
       const files = {
@@ -236,6 +250,8 @@ export async function contextRefreshCommand(
           files,
           warnings: [],
           errors: [],
+          stale: false,
+          staleReasons: [],
         }, null, 2));
       } else {
         log('');
@@ -428,7 +444,25 @@ function resolveTtlMinutes(ttlFlag: string | undefined, defaultTtl: number): num
   return Math.floor(parsed);
 }
 
-function shouldSkipRefresh(snapshotPath: string, ttlMinutes: number): { skip: boolean; snapshot?: ContextSnapshot } {
+function gitSourceActive(resolved: RefreshOptionsResolved): boolean {
+  return resolved.sourcesRequested.includes('git') && resolved.config.sources.git.enabled;
+}
+
+/** Paths this command writes, excluded from the dirty set so a refresh never invalidates itself. */
+function generatedIgnorePaths(resolved: RefreshOptionsResolved): string[] {
+  const paths = [
+    path.join(resolved.aiDirAbs, 'context.snapshot.json'),
+    path.join(resolved.aiDirAbs, 'context.adf'),
+  ];
+  if (resolved.outputPathAbs) paths.push(resolved.outputPathAbs);
+  return paths;
+}
+
+/**
+ * `--once` skips only when the TTL holds AND, for git-backed refreshes, the stored
+ * git fingerprint (branch, full HEAD, dirty-file set) still matches the live repo (#440).
+ */
+function shouldSkipRefresh(snapshotPath: string, resolved: RefreshOptionsResolved): { skip: boolean; snapshot?: ContextSnapshot } {
   if (!fs.existsSync(snapshotPath)) return { skip: false };
   try {
     const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf8')) as ContextSnapshot;
@@ -436,14 +470,19 @@ function shouldSkipRefresh(snapshotPath: string, ttlMinutes: number): { skip: bo
     const generatedAtMs = Date.parse(snapshot.generatedAt);
     if (!Number.isFinite(generatedAtMs)) return { skip: false };
     const ageMs = Date.now() - generatedAtMs;
-    const ttlMs = ttlMinutes * 60 * 1000;
-    if (ageMs <= ttlMs) {
-      return { skip: true, snapshot };
+    const ttlMs = resolved.ttlMinutes * 60 * 1000;
+    if (ageMs > ttlMs) return { skip: false };
+    if (gitSourceActive(resolved)) {
+      const stored = snapshot.gitFingerprint ?? null;
+      const live = readGitFingerprint(process.cwd(), { ignore: [...generatedIgnorePaths(resolved), ...(stored?.ignored ?? [])] });
+      if (stored ? compareGitFingerprint(stored, live).length > 0 : live.available) {
+        return { skip: false };
+      }
     }
+    return { skip: true, snapshot };
   } catch {
     return { skip: false };
   }
-  return { skip: false };
 }
 
 async function buildSnapshot(cwd: string, resolved: RefreshOptionsResolved): Promise<ContextSnapshot> {
@@ -456,7 +495,7 @@ async function buildSnapshot(cwd: string, resolved: RefreshOptionsResolved): Pro
 
   const git = resolved.sourcesRequested.includes('git') && resolved.config.sources.git.enabled
     ? collectGitSnapshot(cwd, resolved.config.defaults.maxItems.gitCommits, resolved.config.defaults.maxItems.gitDirtyFiles)
-    : { available: false, branch: null, dirty: false, dirtyFiles: [], recentCommits: [], error: 'disabled' };
+    : { available: false, branch: null, head: null, dirty: false, dirtyFiles: [], recentCommits: [], error: 'disabled' };
   if (git.available) {
     sourcesUsed.push('git');
   } else if (resolved.sourcesRequested.includes('git') && git.error && git.error !== 'disabled') {
@@ -492,6 +531,13 @@ async function buildSnapshot(cwd: string, resolved: RefreshOptionsResolved): Pro
 
   const derived = deriveAggregates(git, github, repoIntel);
 
+  let gitFingerprint: StoredGitFingerprint | null = null;
+  if (git.available) {
+    const ignore = generatedIgnorePaths(resolved);
+    const fp = readGitFingerprint(cwd, { ignore });
+    if (fp.available && fp.root) gitFingerprint = toStoredFingerprint(fp, toRootRelative(fp.root, ignore));
+  }
+
   return {
     version: 1,
     generatedAt,
@@ -512,6 +558,9 @@ async function buildSnapshot(cwd: string, resolved: RefreshOptionsResolved): Pro
     pendingDecisions: derived.pendingDecisions,
     warnings,
     errors,
+    gitFingerprint,
+    stale: false,
+    staleReasons: [],
   };
 }
 
@@ -529,6 +578,7 @@ function collectGitSnapshot(cwd: string, commitLimit: number, dirtyLimit: number
   }
 
   const branch = runGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) ?? 'unknown';
+  const headSha = runGit(cwd, ['rev-parse', '--verify', '-q', 'HEAD']);
   const status = runGit(cwd, ['status', '--short']) ?? '';
   const dirtyLines = status
     .split(/\r?\n/)
@@ -552,6 +602,7 @@ function collectGitSnapshot(cwd: string, commitLimit: number, dirtyLimit: number
   return {
     available: true,
     branch,
+    head: headSha && /^[0-9a-f]{40,64}$/.test(headSha) ? headSha : null,
     dirty: dirtyLines.length > 0,
     dirtyFiles,
     recentCommits,
