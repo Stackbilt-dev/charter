@@ -167,6 +167,20 @@ describe('rankFirstTests (this repo)', () => {
     expect(elapsed).toBeLessThan(1000);
   });
 
+  it.runIf(process.platform === 'win32')('finds the same tests for a lowercase drive letter seed (#467)', () => {
+    const seed = path.join(repoRoot, 'packages', 'adf', 'src', 'manifest.ts');
+    const lower = seed.charAt(0).toLowerCase() + seed.slice(1);
+    const upper = seed.charAt(0).toUpperCase() + seed.slice(1);
+    const forward = lower.replace(/\\/g, '/');
+    const expected = rankFirstTests(repoRoot, ['packages/adf/src/manifest.ts'], { graph });
+    for (const spelling of [lower, upper, forward]) {
+      const r = rankFirstTests(repoRoot, [spelling], { graph });
+      expect(r.unknown, spelling).toBeNull();
+      expect(r.seeds, spelling).toEqual(['packages/adf/src/manifest.ts']);
+      expect(r.candidates.map((c) => c.file), spelling).toEqual(expected.candidates.map((c) => c.file));
+    }
+  });
+
   it('gives "calls resolveModules (7)" when asked about that symbol', () => {
     const r = rankFirstTests(repoRoot, ['packages/adf/src/manifest.ts'], { graph, symbols: ['resolveModules'] });
     expect(r.candidates[0]).toMatchObject({

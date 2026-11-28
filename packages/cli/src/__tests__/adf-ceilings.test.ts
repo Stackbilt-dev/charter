@@ -109,7 +109,11 @@ describe('adf context --files ceilings', () => {
   it('gives no entry for files without a metric and keeps existing keys', () => {
     setupRepo();
     const out = runJson(() => adfContextCommand(baseOptions, ['--files', 'src/plain.ts,src/roomy.ts']));
-    expect(Object.keys(out)).toEqual(['keywords', 'resolvedModules', 'triggerMatches', 'ceilings', 'rules', 'unreadable', 'binds']);
+    // Existing keys keep their order; #447's preflight keys are appended after them.
+    expect(Object.keys(out)).toEqual([
+      'keywords', 'resolvedModules', 'triggerMatches', 'ceilings', 'rules', 'unreadable', 'binds',
+      'contract', 'tests', 'testsUnknown', 'fresh', 'nextActions',
+    ]);
     expect(out.ceilings).toEqual([expect.objectContaining({
       file: 'src/roomy.ts', value: 21, ceiling: 50, headroom: 29, status: 'pass',
     })]);

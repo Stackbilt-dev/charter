@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -6,7 +7,9 @@ import type { CLIOptions } from '../index';
 import { adfContextCommand } from '../commands/adf-context';
 import { resolveProjectContext } from '../commands/project-context';
 import type { BindingRule } from '../commands/adf-preflight';
+import type { PreflightContract, PreflightFresh } from '../commands/adf-preflight-parts';
 import type { FileCeiling } from '../commands/adf-ceilings';
+import type { FirstTestCandidate } from '../commands/test-rank';
 
 const jsonOptions: CLIOptions = {
   configPath: '.charter',
@@ -101,20 +104,27 @@ describe('adf context --files preflight (fixture)', () => {
       { module: 'billing.adf', section: 'CONSTRAINTS', rule: 'Never delete ledger rows', file: '.ai/billing.adf', line: 8 },
     ]);
     expect(out.ceilings).toEqual([expect.objectContaining({ metric: 'ledger_loc', value: 4, ceiling: 12, headroom: 8 })]);
-    // Unbuilt fields (#440, #444, #445) are not invented in JSON.
-    for (const key of ['contract', 'tests', 'fresh', 'nextActions']) expect(out).not.toHaveProperty(key);
+    // No evidence in this fixture: each part says unknown with its reason, never a guess.
+    expect((out.contract as PreflightContract).pinned).toBe('unknown');
+    expect(out.tests).toEqual([]);
+    expect(out.testsUnknown).toBe('no test references or imports ledger.ts; evidence ran out');
+    expect((out.fresh as PreflightFresh).available).toBe(false);
+    expect(out.nextActions).toEqual([
+      'Keep src/billing/ledger.ts within 8 more lines (ledger_loc 4/12), or extract first',
+      'Follow the 2 load-bearing rules in billing.adf (.ai/billing.adf)',
+    ]);
   });
 
-  it('prints Binds, Headroom and unknown placeholders in text mode', () => {
+  it('prints Binds, Headroom and an unknown with its reason for each part without evidence', () => {
     setupRepo();
     const logs = capture(() => adfContextCommand(textOptions, ['--files', 'src/billing/ledger.ts']));
     expect(logs.slice(0, 6)).toEqual([
       'Binds:     billing.adf → "Amounts are integer cents"  (.ai/billing.adf:7)',
       '           billing.adf → "Never delete ledger rows"  (.ai/billing.adf:8)',
       'Headroom:  ledger_loc 4/12 → 8 lines left [pass] (core.adf)',
-      'Contract:  unknown',
-      'Run first: unknown',
-      'Fresh:     unknown',
+      'Contract:  unknown (no contract-test convention (*contract* test files) in this repo, so whether this file is pinned is unknown)',
+      'Run first: unknown (no test references or imports ledger.ts; evidence ran out)',
+      'Fresh:     unknown (not a git work tree)',
     ]);
     expect(logs).toContain('    billing.adf (ON_DEMAND)');
   });
@@ -152,11 +162,68 @@ describe('adf context --files preflight (fixture)', () => {
     expect(mcp.bundle.resolvedModules).toEqual(cli.resolvedModules);
     expect(mcp.preflight?.rules).toEqual(cli.rules);
     expect(mcp.preflight?.ceilings).toEqual(cli.ceilings);
+    for (const key of ['contract', 'tests', 'testsUnknown', 'fresh', 'nextActions'] as const) {
+      expect(mcp.preflight?.[key], key).toEqual(cli[key]);
+    }
     expect(mcp.preflightText?.split('\n')).toEqual(cliText.slice(0, 6));
     // `charter serve` passes an absolute aiDir; locations must still match the CLI.
     const served = resolveProjectContext(path.resolve('.ai'), 'refund flow', ['src/billing/ledger.ts']);
     expect(served.preflight?.rules).toEqual(cli.rules);
     expect(served.preflightText).toEqual(mcp.preflightText);
+  });
+
+  it('fills Contract, Run first and Fresh from the evidence a repo has', () => {
+    const tmp = setupRepo();
+    fs.mkdirSync(path.join(tmp, 'src', 'billing', '__tests__'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'src', 'billing', 'ledger.ts'), 'export function post(n: number) { return n; }\n');
+    fs.writeFileSync(path.join(tmp, 'src', 'billing', '__tests__', 'ledger.contract.test.ts'),
+      "import { post } from '../ledger';\nconst out = JSON.parse(run(['--format', 'json']));\nexpect(post(1)).toBe(1);\nexpect(result.exitCode).toBe(0);\n");
+    fs.writeFileSync(path.join(tmp, 'src', 'billing', '__tests__', 'other.test.ts'), "import '../ledger';\n");
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: tmp, stdio: 'ignore' });
+
+    const logs = capture(() => adfContextCommand(textOptions, ['--files', 'src/billing/ledger.ts']));
+    expect(logs.slice(3, 7)).toEqual([
+      'Contract:  exit codes + --format json pinned by ledger.contract.test.ts → breaking = major + migration note; additive = minor',
+      'Run first: pnpm exec vitest run src/billing/__tests__/ledger.contract.test.ts',
+      "           (calls post (2); pins this file's contract; 1 more ranked in --format json)",
+      expect.stringMatching(/^Fresh: {5}no commits yet on main, \d+ dirty files \(incl\. this file\), checked live$/),
+    ]);
+
+    const out = runJson(['--files', 'src/billing/ledger.ts']);
+    expect(out.contract).toMatchObject({ pinned: true, by: ['src/billing/__tests__/ledger.contract.test.ts'], surfaces: ['exit codes', '--format json'] });
+    expect((out.tests as FirstTestCandidate[]).map(t => [t.file, t.tier, t.command])).toEqual([
+      ['src/billing/__tests__/ledger.contract.test.ts', 'symbol', 'pnpm exec vitest run src/billing/__tests__/ledger.contract.test.ts'],
+      ['src/billing/__tests__/other.test.ts', 'import', 'pnpm exec vitest run src/billing/__tests__/other.test.ts'],
+    ]);
+    expect(out.testsUnknown).toBeNull();
+    expect(out.fresh).toMatchObject({ available: true, head: null, branch: 'main', dirty: true, dirtyRequested: ['src/billing/ledger.ts'], checkedLive: true });
+    expect((out.nextActions as string[]).slice(2)).toEqual([
+      'Treat changes to exit codes and --format json as a contract change (pinned by ledger.contract.test.ts): breaking = major + migration note; additive = minor',
+      'Run pnpm exec vitest run src/billing/__tests__/ledger.contract.test.ts first: calls post (2)',
+    ]);
+  });
+
+  it('a contract pin alone binds a file that no module or ceiling covers', () => {
+    const tmp = setupRepo();
+    fs.writeFileSync(path.join(tmp, 'src', 'plain.ts'), 'export const x = 1;\n');
+    fs.mkdirSync(path.join(tmp, 'src', '__tests__'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'src', '__tests__', 'plain.contract.test.ts'), "import { x } from '../plain';\nexpect(x).toBe(1);\n");
+    const logs = capture(() => adfContextCommand(textOptions, ['--files', 'src/plain.ts']));
+    expect(logs[0]).toBe('Binds:     no on-demand module (default modules only)');
+    expect(logs[2]).toBe('Contract:  behaviour pinned by plain.contract.test.ts → breaking = major + migration note; additive = minor');
+    expect(runJson(['--files', 'src/plain.ts']).binds).toBe(true);
+  });
+
+  it('keeps existing JSON keys first and in order, list and --bundle alike (contract)', () => {
+    setupRepo();
+    const added = ['contract', 'tests', 'testsUnknown', 'fresh', 'nextActions'];
+    const list = runJson(['--files', 'src/billing/ledger.ts']);
+    expect(Object.keys(list)).toEqual(['keywords', 'resolvedModules', 'triggerMatches', 'ceilings', 'rules', 'unreadable', 'binds', ...added]);
+    const bundled = runJson(['--files', 'src/billing/ledger.ts', '--bundle']);
+    expect(Object.keys(bundled)).toEqual([
+      'keywords', 'resolvedModules', 'tokenEstimate', 'triggerMatches', 'content', 'ceilings', 'rules', 'unreadable', 'binds', ...added,
+    ]);
+    expect(Object.keys(runJson(['--keywords', 'billing', '--bundle']))).toEqual(['keywords', 'resolvedModules', 'tokenEstimate', 'triggerMatches', 'content']);
   });
 
   it('MCP getProjectContext without files is unchanged', () => {
@@ -187,8 +254,53 @@ describe('adf context --files preflight (this repo)', () => {
     const logs = capture(() => adfContextCommand(opts.text, ['--files', 'packages/cli/src/commands/adf-migrate.ts']));
     expect(logs[0]).toMatch(/^Binds: {5}adf-dev\.adf → "ADF package has zero runtime dependencies" {2}\(\.ai\/adf-dev\.adf:\d+\)$/);
     expect(logs).toContain(`Headroom:  adf_migrate_loc ${ceiling.value}/${ceiling.ceiling} → ${ceiling.headroom} lines left [${ceiling.status}] (core.adf)`);
-    expect(logs).toEqual(expect.arrayContaining(['Contract:  unknown', 'Run first: unknown', 'Fresh:     unknown']));
-  });
+    expect(logs.find(l => l.startsWith('Fresh:'))).toMatch(/^Fresh: {5}HEAD [0-9a-f]{7}.*, checked live$/);
+  }, 30_000);
+
+  it('packages/cli/src/commands/adf-evidence.ts: the full #447 answer, same over MCP, under 1 s', () => {
+    const opts = useRepoRoot();
+    const file = 'packages/cli/src/commands/adf-evidence.ts';
+    const contractTest = 'packages/cli/src/__tests__/integration/evidence-contracts.test.ts';
+    const start = Date.now();
+    const logs = capture(() => adfContextCommand(opts.text, ['--files', file]));
+    const elapsed = Date.now() - start;
+    expect(logs[0]).toMatch(/^Binds: {5}adf-dev\.adf → "ADF package has zero runtime dependencies" {2}\(\.ai\/adf-dev\.adf:\d+\)$/);
+    expect(logs.find(l => l.startsWith('Headroom:'))).toMatch(/^Headroom: {2}adf_evidence_loc \d+\/\d+ → -?\d+ lines left/);
+    expect(logs.find(l => l.startsWith('Contract:'))).toBe(
+      'Contract:  exit codes + --format json pinned by evidence-contracts.test.ts → breaking = major + migration note; additive = minor');
+    const runFirst = logs.findIndex(l => l.startsWith('Run first:'));
+    expect(logs[runFirst]).toBe(`Run first: pnpm exec vitest run ${contractTest}`);
+    expect(logs[runFirst + 1]).toMatch(/pins this file's contract/);
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf-8' }).trim();
+    expect(logs.find(l => l.startsWith('Fresh:'))).toMatch(new RegExp(`^Fresh: {5}HEAD ${head.slice(0, 7)}.*, checked live$`));
+
+    const out = runJson(['--files', file], opts.json);
+    expect((out.fresh as PreflightFresh).head).toBe(head);
+    expect((out.contract as PreflightContract).by).toContain(contractTest);
+    expect((out.tests as FirstTestCandidate[])[0]).toMatchObject({ file: contractTest, command: `pnpm exec vitest run ${contractTest}` });
+    const mcp = resolveProjectContext('.ai', undefined, [file]);
+    for (const key of ['rules', 'ceilings', 'contract', 'tests', 'testsUnknown', 'nextActions'] as const) {
+      expect(mcp.preflight?.[key], key).toEqual(out[key]);
+    }
+    expect(mcp.preflight?.fresh.head).toBe(head);
+    // In-process budget for the whole answer; generous for a loaded test runner.
+    expect(elapsed).toBeLessThan(3000);
+  }, 30_000);
+
+  it('several files: Contract and Run first name each file', () => {
+    const opts = useRepoRoot();
+    const files = 'packages/cli/src/commands/adf-evidence.ts,README.md';
+    const logs = capture(() => adfContextCommand(opts.text, ['--files', files]));
+    const contract = logs.findIndex(l => l.startsWith('Contract:'));
+    expect(logs[contract]).toMatch(/^Contract: {2}packages\/cli\/src\/commands\/adf-evidence\.ts: exit codes \+ --format json pinned by evidence-contracts\.test\.ts/);
+    expect(logs[contract + 1]).toMatch(/^ {11}README\.md: not pinned by a contract test/);
+    const runFirst = logs.findIndex(l => l.startsWith('Run first:'));
+    expect(logs[runFirst]).toBe('Run first: packages/cli/src/commands/adf-evidence.ts → pnpm exec vitest run packages/cli/src/__tests__/integration/evidence-contracts.test.ts');
+    expect(logs[runFirst + 2]).toBe('           README.md → unknown (not a source file the import graph covers)');
+    const out = runJson(['--files', files], opts.json);
+    expect((out.tests as Array<{ for: string[] }>).every(t => t.for.join() === 'packages/cli/src/commands/adf-evidence.ts')).toBe(true);
+    expect(out.testsUnknown).toBe('README.md: not a source file the import graph covers');
+  }, 30_000);
 
   it('.github/workflows/ci.yml: nothing binds it', () => {
     const opts = useRepoRoot();

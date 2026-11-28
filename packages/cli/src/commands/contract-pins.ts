@@ -131,7 +131,13 @@ interface ImportRef {
 /** Static/dynamic imports, re-exports and requires in a source text. */
 export function extractImports(source: string): ImportRef[] {
   const refs: ImportRef[] = [];
-  const fromRe = /\b(import|export)\s+(type\s+)?(?:[^'"`;]*?\s+from\s+)?['"]([^'"]+)['"]/g;
+  // The clause is spelled out (default, `* as ns`, `{ ... }`, or default plus
+  // one of those) so it cannot run past its own statement: in code without
+  // semicolons, `export type Foo = {...}` must not swallow the next import (#467).
+  const named = String.raw`\{[^{}'"\x60;]*\}`;
+  const ns = String.raw`\*(?:\s*as\s+[\w$]+)?`;
+  const clause = String.raw`(?:${named}|${ns}|[\w$]+(?:\s*,\s*(?:${named}|${ns}))?)`;
+  const fromRe = new RegExp(String.raw`\b(import|export)\s+(type\s+)?(?:${clause}\s*from\s*)?['"]([^'"]+)['"]`, 'g');
   for (const m of source.matchAll(fromRe)) {
     refs.push({ specifier: m[3], typeOnly: Boolean(m[2]) });
   }

@@ -171,6 +171,30 @@ describe('contract-pins helpers', () => {
     ]);
   });
 
+  it('does not let a semicolon-free `export type` swallow a later value import (#467)', () => {
+    expect(extractImports("export type Foo = {\n  a: number\n}\nimport { x } from './x'\n"))
+      .toEqual([{ specifier: './x', typeOnly: false }]);
+    expect(extractImports("export type { A }\nimport { x } from './x'\n"))
+      .toEqual([{ specifier: './x', typeOnly: false }]);
+    expect(extractImports("import type Foo from './foo'\nexport * from './all'\nimport D, { e as f } from './d'\nexport type { T } from './t'\n"))
+      .toEqual([
+        { specifier: './foo', typeOnly: true },
+        { specifier: './all', typeOnly: false },
+        { specifier: './d', typeOnly: false },
+        { specifier: './t', typeOnly: true },
+      ]);
+  });
+
+  it('pins a file whose only value import follows a semicolon-free export type (#467)', () => {
+    const root = makeRepo({
+      'src/x.ts': 'export const x = 1\n',
+      'src/__tests__/x.contract.test.ts': "export type Foo = {\n  a: number\n}\nimport { x } from '../x'\nexpect(x).toBe(1)\n",
+    });
+    const [pin] = detectContractPins(root, ['src/x.ts']);
+    expect(pin.pinned).toBe(true);
+    expect(pin.by).toEqual(['src/__tests__/x.contract.test.ts']);
+  });
+
   it('needs JSON.parse before claiming a --format json surface', () => {
     expect(detectSurfaces("const o = { format: 'json' };")).toEqual([]);
     expect(detectSurfaces("const o = { format: 'json' }; JSON.parse(raw); expect(exitCode).toBe(0);"))

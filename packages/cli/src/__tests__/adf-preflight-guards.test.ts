@@ -262,6 +262,12 @@ describe('filePathToKeywords moved to a leaf module', () => {
   });
 });
 
+/** The preflight keys of CLI --files JSON, in their order. */
+function preflightFields(cli: Record<string, unknown>): Record<string, unknown> {
+  const keys = ['rules', 'ceilings', 'unreadable', 'binds', 'contract', 'tests', 'testsUnknown', 'fresh', 'nextActions'];
+  return Object.fromEntries(keys.map(k => [k, cli[k]]));
+}
+
 describe('MCP getProjectContext content array (serve.ts)', () => {
   type Handler = (input: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }>;
 
@@ -289,7 +295,9 @@ describe('MCP getProjectContext content array (serve.ts)', () => {
     expect(res.content).toHaveLength(3);
     expect(res.content[0].text).toMatch(/^ADF: 0\.1/);
     expect(res.content[1].text.split('\n')[0]).toBe('Binds:     billing.adf → "Amounts are integer cents"  (.ai/billing.adf:7)');
-    expect(JSON.parse(res.content[2].text)).toEqual({ rules: cli.rules, ceilings: cli.ceilings, unreadable: [], binds: true });
+    // Same fields, same order, same values as `adf context --files --format json` (#447).
+    expect(Object.entries(JSON.parse(res.content[2].text))).toEqual(Object.entries(preflightFields(cli)));
+    expect(JSON.parse(res.content[2].text)).toMatchObject({ unreadable: [], binds: true });
   });
 
   it('files where nothing binds: the short answer first, and no default bundle', async () => {
@@ -297,7 +305,9 @@ describe('MCP getProjectContext content array (serve.ts)', () => {
     const res = await projectContextHandler(path.join(root, '.ai'))({ files: [path.join(root, 'src', 'plain.yml')] });
     expect(res.content).toHaveLength(2);
     expect(res.content[0].text).toBe('Nothing binds src/plain.yml: no on-demand module or ceiling applies. Default modules only.');
-    expect(JSON.parse(res.content[1].text)).toEqual({ rules: [], ceilings: [], unreadable: [], binds: false });
+    const cli = runJson(['--files', 'src/plain.yml']);
+    expect(JSON.parse(res.content[1].text)).toEqual(preflightFields(cli));
+    expect(JSON.parse(res.content[1].text)).toMatchObject({ rules: [], ceilings: [], unreadable: [], binds: false });
     expect(res.content.some(c => c.text.includes('Default rule applies everywhere'))).toBe(false);
   });
 });
