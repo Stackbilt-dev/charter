@@ -48,6 +48,10 @@ function runScript(...args: string[]) {
   return spawnSync(BASH as string, [SCRIPT, ...args], { cwd: repo, encoding: 'utf-8', env: ENV });
 }
 
+function runScriptWithInput(input: string, ...args: string[]) {
+  return spawnSync(BASH as string, [SCRIPT, ...args], { cwd: repo, encoding: 'utf-8', env: ENV, input });
+}
+
 function lastMessage(): string {
   return git('log', '-1', '--format=%B').replace(/\s+$/, '');
 }
@@ -67,7 +71,13 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
     git('init', '-q', '-b', 'main');
     git('config', 'commit.gpgsign', 'false');
     // The hook records that it ran, so the tests can prove it was not skipped.
-    writeFile('.githooks/pre-commit', '#!/usr/bin/env bash\necho ran >> "$(git rev-parse --git-dir)/hook-ran"\n');
+    writeFile('.githooks/pre-commit', [
+      '#!/usr/bin/env bash',
+      'gd="$(git rev-parse --git-dir)"',
+      'echo ran >> "$gd/hook-ran"',
+      'if [ -e "$gd/fail-hook" ]; then echo "hook: refusing" >&2; exit 1; fi',
+      '',
+    ].join('\n'));
     writeFile('packages/cli/src/a.ts', 'export const a = 1;\n');
     writeFile('README.md', '# fixture\n');
     git('add', '-A');
@@ -140,12 +150,100 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
     expect(subjects).toEqual(['docs(repo): update project documentation', 'feat(cli): apply logical updates']);
   });
 
+  it('keeps a "---" line in the body intact and puts trailers after the whole body', () => {
+    writeFile('README.md', '# fixture\n\nDivider.\n');
+    const r = runScript('-m', 'docs: x', '-m', 'Body\n---\nmore text', '--trailer', 'Refs: #1');
+    expect(r.status, r.stderr).toBe(0);
+    expect(lastMessage()).toBe('docs: x\n\nBody\n---\nmore text\n\nRefs: #1');
+  });
+
+  it('reads the message from stdin with -F -', () => {
+    writeFile('README.md', '# fixture\n\nStdin.\n');
+    const r = runScriptWithInput('fix: from stdin\n\nWhy.\n', '-F', '-', '--trailer', 'Refs: #2');
+    expect(r.status, r.stderr).toBe(0);
+    expect(lastMessage()).toBe('fix: from stdin\n\nWhy.\n\nRefs: #2');
+  });
+
+  it('never commits a message file that lives inside the repo', () => {
+    writeFile('README.md', '# fixture\n\nIn-repo message.\n');
+    writeFile('packages/msg.txt', 'chore: message file in repo\n');
+    const r = runScript('-F', 'packages/msg.txt');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('Not committing the message file: packages/msg.txt');
+    expect(git('show', '--name-only', '--format=', 'HEAD').trim()).toBe('README.md');
+    expect(lastMessage()).toBe('chore: message file in repo');
+  });
+
+  it('commits non-ASCII, space-named, deleted and renamed files', () => {
+    git('mv', 'README.md', 'READ ME.md');
+    git('reset', '-q');
+    writeFile('docs/caf\u00e9.md', 'unicode\n');
+    fs.rmSync(path.join(repo, 'packages/cli/src/a.ts'));
+    const r = runScript('-m', 'chore: mixed file states');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).not.toContain('Ignoring');
+    const names = git('-c', 'core.quotePath=false', 'show', '--name-status', '--format=', 'HEAD').trim();
+    expect(names).toContain('docs/caf\u00e9.md');
+    expect(names).toContain('READ ME.md');
+    expect(names).toMatch(/^D\tpackages\/cli\/src\/a\.ts$/m);
+    expect(git('status', '--porcelain').trim()).toBe('');
+  });
+
+  it('a failing hook blocks the commit, unstages, and the script can be rerun', () => {
+    writeFile('README.md', '# fixture\n\nBlocked.\n');
+    fs.writeFileSync(path.join(repo, '.git', 'fail-hook'), '');
+    const blocked = runScript('-m', 'fix: blocked by the hook');
+    expect(blocked.status).not.toBe(0);
+    expect(blocked.stderr).toContain('changes were unstaged');
+    expect(git('rev-list', '--count', 'HEAD').trim()).toBe('1');
+    expect(git('diff', '--cached', '--name-only').trim()).toBe('');
+
+    fs.rmSync(path.join(repo, '.git', 'fail-hook'));
+    const retried = runScript('-m', 'fix: allowed now');
+    expect(retried.status, retried.stderr).toBe(0);
+    expect(lastMessage()).toBe('fix: allowed now');
+  });
+
+  describe('--merge', () => {
+    const startMerge = () => {
+      git('checkout', '-q', '-b', 'topic');
+      writeFile('topic.txt', 'topic\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'feat: topic', '--no-verify');
+      git('checkout', '-q', 'main');
+      writeFile('main.txt', 'main\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'feat: main', '--no-verify');
+      git('merge', '-q', '--no-ff', '--no-commit', 'topic');
+    };
+
+    it('runs the hook even when core.hooksPath was never set, and uses the message', () => {
+      startMerge();
+      expect(spawnSync('git', ['config', 'core.hooksPath'], { cwd: repo, encoding: 'utf-8', env: ENV }).stdout.trim()).toBe('');
+      const r = runScript('--merge', '-m', 'merge: topic into main', '--trailer', 'Refs: #3');
+      expect(r.status, r.stderr).toBe(0);
+      expect(hookRuns()).toBe(1);
+      expect(lastMessage()).toBe('merge: topic into main\n\nRefs: #3');
+      expect(git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(' ')).toHaveLength(3);
+    });
+
+    it('a failing hook blocks the merge commit', () => {
+      startMerge();
+      fs.writeFileSync(path.join(repo, '.git', 'fail-hook'), '');
+      const before = git('rev-parse', 'HEAD').trim();
+      const r = runScript('--merge');
+      expect(r.status).not.toBe(0);
+      expect(git('rev-parse', 'HEAD').trim()).toBe(before);
+    });
+  });
+
   it.each([
     [['--trailer', 'Refs: #1'], '--trailer needs a message'],
     [['-m', 'x', '-F', 'msg.txt'], 'use -m or -F, not both'],
     [['-m'], '-m requires a value'],
     [['-m', '   '], 'commit message is empty'],
-    [['-m', 'x', '--trailer', 'not a trailer'], "--trailer must look like 'Key: value'"],
+    [['-m', 'x', '--trailer', 'not a trailer'], "--trailer must be one line like 'Key: value'"],
+    [['-m', 'x', '--trailer', 'Refs: #1\nSigned-off-by: Forged <f@x>'], "--trailer must be one line like 'Key: value'"],
     [['-F', 'does-not-exist.txt'], 'message file not found'],
     [['--bogus'], 'Unknown argument: --bogus'],
   ])('rejects %j with exit 2', (args, message) => {
