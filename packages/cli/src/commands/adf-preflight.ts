@@ -1,11 +1,11 @@
 /**
  * Preflight answer for `charter adf context --files` (#447, first slice).
  *
- * Assembles what is real today -- the load-bearing rules of the on-demand
- * modules a file resolves (with source locations) and its live ceiling
- * headroom (#443) -- into one answer an agent reads before editing. Contract
- * (#445), first test (#444) and freshness (#440) are not built yet, so the
- * text output says `unknown` for them and the JSON leaves them out.
+ * Assembles one answer an agent reads before editing: the load-bearing rules
+ * of the on-demand modules a file resolves (with source locations), its live
+ * ceiling headroom (#443), whether a contract test pins it (#445), the first
+ * test to run (#444), a live git fingerprint (#440) and the next actions
+ * these imply. A part with no evidence says `unknown` (see adf-preflight-parts.ts).
  *
  * Shared by the CLI and MCP `getProjectContext` so both give the same answer.
  */
@@ -17,6 +17,8 @@ import type { Manifest, AdfSection } from '@stackbilt/adf';
 import { computeFileCeilings, displayFrom } from './adf-ceilings';
 import type { FileCeiling } from './adf-ceilings';
 import { fileRoutingKeywords, relativizeFilePath, resolvePathTokenRoot } from './adf-path-tokens';
+import { computePreflightParts, formatPreflightParts, preflightNextActions } from './adf-preflight-parts';
+import type { PreflightParts } from './adf-preflight-parts';
 
 export interface BindingRule {
   module: string;
@@ -33,10 +35,16 @@ export interface UnreadableModule {
   reason: string;
 }
 
-export interface Preflight {
+/**
+ * Rules and headroom, plus the evidence parts (adf-preflight-parts.ts):
+ * `contract` (#445), `tests`/`testsUnknown` (#444), `fresh` (#440).
+ */
+export interface Preflight extends PreflightParts {
   rules: BindingRule[];
   ceilings: FileCeiling[];
   unreadable: UnreadableModule[];
+  /** What to do next, from the evidence above; empty when none applies. */
+  nextActions: string[];
 }
 
 /** Split a comma-separated --files value. */
@@ -186,10 +194,14 @@ export function buildPreflight(
   // from any subdirectory and from `charter serve` (absolute aiDir). Rules,
   // ceilings and labels all resolve files against this one root.
   const { rules, unreadable } = readBindingRules(path.resolve(cwd, aiDir), manifest, resolvedModules, root);
+  const ceilings = computeFileCeilings(aiDir, manifest, files, { cwd, root });
+  const parts = computePreflightParts(root, files, fileLabels(aiDir, files, cwd, root), cwd);
   return {
     rules,
-    ceilings: computeFileCeilings(aiDir, manifest, files, { cwd, root }),
+    ceilings,
     unreadable,
+    ...parts,
+    nextActions: preflightNextActions(rules, ceilings, unreadable, parts),
   };
 }
 
@@ -217,10 +229,14 @@ export function moduleFileAttribution(
   return out;
 }
 
-/** True when an on-demand module resolved or a ceiling tracks one of the files. */
+/**
+ * True when an on-demand module resolved, a ceiling tracks one of the files,
+ * or a contract test pins one of them.
+ */
 export function preflightBinds(manifest: Manifest, resolvedModules: string[], p: Preflight): boolean {
   const onDemand = new Set(manifest.onDemand.map(m => m.path));
-  return p.ceilings.length > 0 || resolvedModules.some(m => onDemand.has(m) && !manifest.defaultLoad.includes(m));
+  return p.ceilings.length > 0 || p.contract.pinned === true ||
+    resolvedModules.some(m => onDemand.has(m) && !manifest.defaultLoad.includes(m));
 }
 
 /** Human-readable preflight block. One short line when nothing binds the files. */
@@ -262,9 +278,7 @@ export function formatPreflight(
     : p.ceilings.map(c => `${c.metric} ${c.value}/${c.ceiling} → ${c.headroom} lines left [${c.status}] (${c.module})${many ? ` for ${c.file}` : ''}`);
   head.forEach((h, i) => out.push(`${i === 0 ? 'Headroom:  ' : pad}${h}`));
 
-  out.push('Contract:  unknown');
-  out.push('Run first: unknown');
-  out.push('Fresh:     unknown');
+  out.push(...formatPreflightParts(p, files));
   return out;
 }
 

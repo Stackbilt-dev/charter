@@ -131,6 +131,25 @@ export function relativizeFilePath(filePath: string, root: string, cwd: string =
   return clean(flavor.normalize(filePath));
 }
 
+/**
+ * Absolute path of a file under `root`, spelled from `root` plus the on-disk
+ * casing below it, so `c:/repo/X.ts`, `C:\repo\x.ts` and `x.ts` all map to the
+ * key a directory walk of `root` produced. Null when the path is outside the
+ * root. Uses `relativizeFilePath`, so the same inputs are accepted (#467).
+ */
+export function canonicalRepoFile(filePath: string, root: string, cwd: string = root): string | null {
+  const rel = relativizeFilePath(filePath, root, cwd);
+  if (rel === null) return null;
+  const abs = path.join(root, rel);
+  try {
+    const real = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(abs));
+    if (real && !real.startsWith('..') && !path.isAbsolute(real)) return path.join(root, real);
+  } catch {
+    // Missing file: keep the spelling as given below the root.
+  }
+  return abs;
+}
+
 /** `relativizeFilePath` over a list, null for each path outside the root. */
 export function relativizeFilePaths(filePaths: string[], options: PathTokenOptions = {}): Array<string | null> {
   const cwd = options.cwd ?? process.cwd();

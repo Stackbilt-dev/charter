@@ -62,6 +62,11 @@ export interface SnapshotFreshness {
 export interface GitFingerprintOptions {
   /** Extra absolute or root-relative paths to exclude from the dirty set. */
   ignore?: string[];
+  /**
+   * The work tree's top level when the caller already has it from
+   * `git rev-parse --show-toplevel`; skips that git process.
+   */
+  root?: string;
 }
 
 function git(cwd: string, args: string[]): string | null {
@@ -134,11 +139,11 @@ function unavailable(): GitFingerprint {
 }
 
 /**
- * Read the live git fingerprint for `cwd`. Two git processes, no network.
+ * Read the live git fingerprint for `cwd`. Two git processes (one with `root`), no network.
  * Never throws: returns `available: false` outside a work tree.
  */
 export function readGitFingerprint(cwd: string, opts: GitFingerprintOptions = {}): GitFingerprint {
-  const top = git(cwd, ['rev-parse', '--show-toplevel']);
+  const top = opts.root ?? git(cwd, ['rev-parse', '--show-toplevel']);
   if (!top || !top.trim()) return unavailable();
   const root = toPosix(top.trim());
   const status = git(root, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all']);

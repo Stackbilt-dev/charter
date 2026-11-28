@@ -1,0 +1,240 @@
+/**
+ * The evidence half of the preflight answer (#447): contract pins (#445),
+ * the first test to run (#444) and a live git fingerprint (#440), plus the
+ * next actions they imply. Each part says `unknown` (with the reason) when
+ * the repo gives no evidence, rather than guessing.
+ *
+ * Kept apart from adf-preflight.ts (rules and headroom) so each stays small.
+ * Local only: one `git ls-files`, one `git rev-parse` + `git status`, and a
+ * regex scan of the repo's import graph. No network.
+ */
+
+import * as path from 'node:path';
+import type { FileCeiling } from './adf-ceilings';
+import { canonicalRepoFile } from './adf-path-tokens';
+import { CONTRACT_GUIDANCE, detectContractPins, summarizeContractPins } from './contract-pins';
+import type { ContractPin, PinnedState } from './contract-pins';
+import { readGitFingerprint } from './git-fingerprint';
+import { buildGraph } from '@stackbilt/blast';
+import { isGraphSource, rankFirstTests } from './test-rank';
+import type { FirstTestCandidate } from './test-rank';
+
+export interface PreflightContract {
+  /** true when any file is pinned, false only when every file is known not to be. */
+  pinned: PinnedState;
+  /** Contract test files that pin the files, repo-relative. */
+  by: string[];
+  /** Surfaces those tests assert, e.g. "exit codes", "--format json". */
+  surfaces: string[];
+  guidance: string;
+  /** Per file, in the order given. */
+  files: ContractPin[];
+}
+
+export interface PreflightFresh {
+  /** False outside a git work tree; every other field is then empty. */
+  available: boolean;
+  /** Full HEAD SHA; null before the first commit or when unavailable. */
+  head: string | null;
+  /** Branch name, or 'HEAD' when detached. */
+  branch: string | null;
+  dirty: boolean;
+  dirtyCount: number;
+  /** Repo-relative dirty paths, at most FRESH_DIRTY_LIMIT; Charter's generated files excluded. */
+  dirtyFiles: string[];
+  /** The requested files that are themselves dirty. */
+  dirtyRequested: string[];
+  checkedLive: true;
+}
+
+/** A ranked first test, with the requested files it is evidence for. */
+export interface PreflightTest extends FirstTestCandidate {
+  for: string[];
+}
+
+/** One requested file's own first-test answer (text answer only; not in JSON). */
+export interface FileTests {
+  label: string;
+  tests: FirstTestCandidate[];
+  unknown: string | null;
+}
+
+export interface PreflightParts {
+  contract: PreflightContract;
+  /**
+   * Ranked first tests, each with its evidence (`reason`), `command` and the
+   * files it covers (`for`). Direct evidence only, unless a file has none:
+   * then its transitive candidates, marked `tier: 'transitive'`.
+   */
+  tests: PreflightTest[];
+  /** Why a file has no direct first-test answer (`<file>: <why>` per file when several); null when every file has one. */
+  testsUnknown: string | null;
+  fresh: PreflightFresh;
+  testsByFile: FileTests[];
+}
+
+const FRESH_DIRTY_LIMIT = 20;
+const PAD = '           ';
+
+/**
+ * Contract, first tests and freshness for `files`, resolved against `root`
+ * (the repo root) from `cwd`. `labels` are the repo-relative names shown.
+ */
+export function computePreflightParts(root: string, files: string[], labels: string[], cwd: string = process.cwd()): PreflightParts {
+  // Absolute, on-disk casing under the root where possible, so every part
+  // sees the same file however it was spelled (#467).
+  const inputs = files.map(f => canonicalRepoFile(f, root, cwd) ?? path.resolve(cwd, f));
+  const pins = detectContractPins(root, inputs);
+  const summary = summarizeContractPins(pins);
+  // One graph scan, shared by each file's ranking; none for YAML, Markdown, ...
+  const graph = inputs.some(isGraphSource) ? buildGraph(root) : undefined;
+  const testsByFile = inputs.map((input, i): FileTests => {
+    const ranking = rankFirstTests(root, [input], graph ? { graph } : {});
+    const direct = ranking.candidates.filter(c => c.tier !== 'transitive');
+    return { label: labels[i], tests: direct.length > 0 ? direct : ranking.candidates, unknown: ranking.unknown };
+  });
+  const merged = new Map<string, PreflightTest>();
+  for (const ft of testsByFile) {
+    for (const c of ft.tests) {
+      const seen = merged.get(c.file);
+      if (seen) seen.for.push(ft.label);
+      else merged.set(c.file, { ...c, for: [ft.label] });
+    }
+  }
+  const tests = [...merged.values()].map((t, i) => ({ ...t, rank: i + 1 }));
+  const unknowns = testsByFile.filter(ft => ft.unknown !== null);
+  const testsUnknown = unknowns.length === 0 ? null
+    : testsByFile.length === 1 ? unknowns[0].unknown
+      : unknowns.map(ft => `${ft.label}: ${ft.unknown}`).join('; ');
+  // `root` is already git's top level (or a non-repo dir, where status fails).
+  const fp = readGitFingerprint(root, { root });
+  const dirty = new Set(fp.dirtyFiles);
+  return {
+    contract: { pinned: summary.pinned, by: summary.by, surfaces: summary.surfaces, guidance: summary.guidance, files: pins },
+    tests,
+    testsUnknown,
+    fresh: {
+      available: fp.available,
+      head: fp.head,
+      branch: fp.branch,
+      dirty: fp.dirty,
+      dirtyCount: fp.dirtyFiles.length,
+      dirtyFiles: fp.dirtyFiles.slice(0, FRESH_DIRTY_LIMIT),
+      // Compared by on-disk spelling, so `PACKAGES/x.ts` on Windows still matches git's path.
+      dirtyRequested: labels.filter((_, i) => dirty.has(path.relative(root, inputs[i]).split(path.sep).join('/'))),
+      checkedLive: true,
+    },
+    testsByFile,
+  };
+}
+
+function base(p: string): string {
+  return path.posix.basename(p);
+}
+
+function describePin(pin: Pick<ContractPin, 'pinned' | 'by' | 'surfaces' | 'guidance'>): string {
+  if (pin.pinned === true) {
+    const what = pin.surfaces.length > 0 ? pin.surfaces.join(' + ') : 'behaviour';
+    return `${what} pinned by ${pin.by.map(base).join(', ')} → ${pin.guidance}`;
+  }
+  if (pin.pinned === false) return 'not pinned by a contract test (JSON output and exit codes it affects are still semver-governed)';
+  return `unknown (${pin.guidance})`;
+}
+
+function contractLines(contract: PreflightContract, labels: string[]): string[] {
+  if (labels.length <= 1 || contract.files.every(p => describePin(p) === describePin(contract.files[0]))) {
+    return [describePin(contract.files[0] ?? { pinned: 'unknown', by: [], surfaces: [], guidance: CONTRACT_GUIDANCE.unknown })];
+  }
+  return contract.files.map((p, i) => `${labels[i]}: ${describePin(p)}`);
+}
+
+/** One file's Run first lines; `prefix` names the file when there are several. */
+function fileRunFirst(ft: FileTests, pin: ContractPin | undefined, prefix: string): string[] {
+  if (ft.unknown !== null || ft.tests.length === 0) {
+    const out = [`${prefix}unknown (${ft.unknown ?? 'no test evidence'})`];
+    const nearest = ft.tests[0];
+    if (nearest) out.push(`nearest transitive: ${nearest.command} (depth ${nearest.depth})`);
+    return out;
+  }
+  const [top, ...rest] = ft.tests;
+  const notes = [top.reason];
+  if (pin?.by.includes(top.file)) notes.push("pins this file's contract");
+  if (rest.length > 0) notes.push(`${rest.length} more ranked in --format json`);
+  return [`${prefix}${top.command}`, `(${notes.join('; ')})`];
+}
+
+function runFirstLines(parts: PreflightParts): string[] {
+  const many = parts.testsByFile.length > 1;
+  return parts.testsByFile.flatMap((ft, i) => fileRunFirst(ft, parts.contract.files[i], many ? `${ft.label} → ` : ''));
+}
+
+function freshLine(fresh: PreflightFresh, many: boolean): string {
+  if (!fresh.available) return 'unknown (not a git work tree)';
+  const head = fresh.head ? `HEAD ${fresh.head.slice(0, 7)}` : 'no commits yet';
+  const on = fresh.branch === 'HEAD' ? ' (detached)' : fresh.branch ? ` on ${fresh.branch}` : '';
+  let tree = 'tree clean';
+  if (fresh.dirty) {
+    tree = `${fresh.dirtyCount} dirty file${fresh.dirtyCount === 1 ? '' : 's'}`;
+    if (fresh.dirtyRequested.length > 0) {
+      tree += many ? ` (incl. ${fresh.dirtyRequested.join(', ')})` : ' (incl. this file)';
+    }
+  }
+  return `${head}${on}, ${tree}, checked live`;
+}
+
+/** The Contract, Run first and Fresh lines of the text answer. */
+export function formatPreflightParts(parts: PreflightParts, labels: string[]): string[] {
+  const out: string[] = [];
+  const block = (label: string, lines: string[]) => lines.forEach((l, i) => out.push(`${i === 0 ? label : PAD}${l}`));
+  block('Contract:  ', contractLines(parts.contract, labels));
+  block('Run first: ', runFirstLines(parts));
+  block('Fresh:     ', [freshLine(parts.fresh, labels.length > 1)]);
+  return out;
+}
+
+interface RuleLike {
+  module: string;
+  file: string;
+}
+
+interface UnreadableLike {
+  module: string;
+  reason: string;
+}
+
+/**
+ * What to do next, strongest first: make room before writing into a file
+ * near its ceiling, read the rules that bind it, classify the version bump,
+ * run the first test. Only actions the evidence supports; empty when none.
+ */
+export function preflightNextActions(
+  rules: RuleLike[],
+  ceilings: FileCeiling[],
+  unreadable: UnreadableLike[],
+  parts: PreflightParts,
+): string[] {
+  const out: string[] = [];
+  for (const c of ceilings) {
+    out.push(c.status === 'pass' && c.headroom > 0
+      ? `Keep ${c.file} within ${c.headroom} more lines (${c.metric} ${c.value}/${c.ceiling}), or extract first`
+      : `Extract before writing into ${c.file}: ${c.metric} is at ${c.value}/${c.ceiling} [${c.status}]`);
+  }
+  const byModule = new Map<string, RuleLike[]>();
+  for (const r of rules) byModule.set(r.module, [...(byModule.get(r.module) ?? []), r]);
+  for (const [mod, list] of byModule) {
+    out.push(`Follow the ${list.length} load-bearing rule${list.length === 1 ? '' : 's'} in ${mod} (${list[0].file})`);
+  }
+  for (const u of unreadable) out.push(`Fix ${u.module} so its rules can be read: ${u.reason}`);
+  const { contract, testsByFile } = parts;
+  if (contract.pinned === true) {
+    const what = contract.surfaces.length > 0 ? contract.surfaces.join(' and ') : 'behaviour';
+    out.push(`Treat changes to ${what} as a contract change (pinned by ${contract.by.map(base).join(', ')}): ${contract.guidance}`);
+  }
+  const many = testsByFile.length > 1;
+  for (const ft of testsByFile) {
+    const top = ft.tests[0];
+    if (ft.unknown !== null || !top) continue;
+    out.push(`Run ${top.command} first${many ? ` for ${ft.label}` : ''}: ${top.reason}`);
+  }
+  return out;
+}

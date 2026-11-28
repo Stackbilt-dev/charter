@@ -26,6 +26,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { buildGraph, resolveSpecifier, DEFAULT_MAX_DEPTH } from '@stackbilt/blast';
 import type { DependencyGraph } from '@stackbilt/blast';
+import { canonicalRepoFile } from './adf-path-tokens';
 
 export type FirstTestTier = 'seed' | 'symbol' | 'import' | 'transitive';
 
@@ -79,6 +80,11 @@ const SYMBOL_REACH = 8;
 
 export function isTestFile(file: string): boolean {
   return TEST_FILE.test(file);
+}
+
+/** True for a file the import graph can contain (by extension). */
+export function isGraphSource(file: string): boolean {
+  return EXTENSIONS.includes(path.extname(file));
 }
 
 function stripComments(source: string): string {
@@ -193,15 +199,24 @@ export function firstTestCommand(relFile: string): string {
  */
 export function rankFirstTests(root: string, files: string[], opts: RankFirstTestsOptions = {}): FirstTestRanking {
   const absRoot = path.resolve(root);
-  const graph = opts.graph ?? buildGraph(absRoot);
   const maxDepth = opts.maxDepth ?? DEFAULT_MAX_DEPTH;
   const cap = opts.transitiveCap ?? DEFAULT_TRANSITIVE_CAP;
-  const seeds = files.map((f) => path.resolve(absRoot, f)).filter((f) => fs.existsSync(f));
+  // Seeds must match the graph's keys exactly: `path.resolve` keeps a
+  // lowercase drive letter or other casing, the directory walk does not (#467).
+  const seeds = files
+    .map((f) => canonicalRepoFile(f, absRoot) ?? path.resolve(absRoot, f))
+    .filter((f) => fs.existsSync(f));
   const seedsRel = seeds.map((s) => toRel(absRoot, s));
 
   if (seeds.length === 0) {
     return { seeds: files, symbols: [], candidates: [], collapsed: null, unknown: 'seed file not found' };
   }
+  // A seed the import graph cannot contain (YAML, Markdown, ...) has no
+  // import evidence; say so without paying for the repo scan.
+  if (!seeds.some(isGraphSource)) {
+    return { seeds: seedsRel, symbols: [], candidates: [], collapsed: null, unknown: 'not a source file the import graph covers' };
+  }
+  const graph = opts.graph ?? buildGraph(absRoot);
 
   const exported = new Set<string>();
   for (const seed of seeds) {

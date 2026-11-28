@@ -5,13 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { adfContextCommand } from '../commands/adf-context';
 import { clearPathTokenRootCache, resolvePathTokenRoot } from '../commands/adf-path-tokens';
 
-const { spawned } = vi.hoisted(() => ({ spawned: [] as string[] }));
+const { spawned, gitArgs } = vi.hoisted(() => ({ spawned: [] as string[], gitArgs: [] as string[] }));
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return {
     ...actual,
     execFileSync: ((file: string, ...rest: unknown[]) => {
       spawned.push(file);
+      if (file === 'git' && Array.isArray(rest[0])) gitArgs.push(String(rest[0][0]));
       return (actual.execFileSync as (...a: unknown[]) => unknown)(file, ...rest);
     }) as typeof actual.execFileSync,
   };
@@ -25,6 +26,7 @@ beforeEach(() => {
   fs.mkdirSync(path.join(tmpDir, '.ai'), { recursive: true });
   fs.writeFileSync(path.join(tmpDir, '.ai', 'manifest.adf'), 'ADF: 0.1\n\n📦 DEFAULT_LOAD:\n  - core.adf\n');
   spawned.length = 0;
+  gitArgs.length = 0;
   clearPathTokenRootCache();
   vi.spyOn(console, 'log').mockImplementation(() => {});
 });
@@ -42,11 +44,14 @@ describe('resolvePathTokenRoot memoization', () => {
     expect(spawned.filter(f => f === 'git')).toHaveLength(1);
   });
 
-  it('one adf context invocation with many --files spawns git at most once', () => {
+  it('one adf context invocation with many --files looks the root up at most once', () => {
     const options = { configPath: path.join(tmpDir, '.charter'), format: 'json' as const, ciMode: false, yes: true };
     const files = ['a/one.ts', 'b/two.ts', 'c/three.ts', path.join(tmpDir, 'd', 'four.ts')].join(',');
     expect(adfContextCommand(options, ['--files', files, '--ai-dir', path.join(tmpDir, '.ai')])).toBe(0);
     expect(adfContextCommand(options, ['--files', files, '--ai-dir', path.join(tmpDir, '.ai')])).toBe(0);
-    expect(spawned.filter(f => f === 'git')).toHaveLength(1);
+    expect(gitArgs.filter(a => a === 'rev-parse')).toHaveLength(1);
+    // The preflight's contract (ls-files) and freshness (status) reads are one
+    // git process each per invocation, however many files are given (#447).
+    expect(gitArgs.filter(a => a !== 'rev-parse').sort()).toEqual(['ls-files', 'ls-files', 'status', 'status']);
   });
 });

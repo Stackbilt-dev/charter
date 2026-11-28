@@ -738,21 +738,40 @@ Reports the derived keywords and each resolved module as `DEFAULT` or `ON_DEMAND
 **Preflight answer (`--files`).** Before the module detail, text output starts with what binds the files:
 
 ```
+$ charter adf context --files packages/cli/src/commands/adf-evidence.ts
 Binds:     adf-dev.adf → "ADF package has zero runtime dependencies"  (.ai/adf-dev.adf:18)
-Headroom:  adf_migrate_loc 792/792 → 0 lines left [warn] (core.adf)
-Contract:  unknown
-Run first: unknown
-Fresh:     unknown
+           ...
+Headroom:  adf_evidence_loc 261/313 → 52 lines left [pass] (core.adf)
+Contract:  exit codes + --format json pinned by evidence-contracts.test.ts → breaking = major + migration note; additive = minor
+Run first: pnpm exec vitest run packages/cli/src/__tests__/integration/evidence-contracts.test.ts
+           (references adfEvidence (9); pins this file's contract; 2 more ranked in --format json)
+Fresh:     HEAD fcd73f3 on main, tree clean, checked live
 ```
 
 - `Binds` lists the `[load-bearing]` rules of each resolved ON_DEMAND module with its source line. DEFAULT_LOAD modules apply to every file, so they are not listed. Without `--bundle`, a module the ADF parser rejects is shown as `(unreadable: <reason>)` and the command still exits 0; with `--bundle` (and over MCP) a parse error fails the command as before. With several files, a module that only some of them trigger ends each line with `for <file>, ...` (the files whose own path keywords trigger it), and one that none of them trigger ends with `for the task keywords` (it came from `--keywords` only). A module every file triggers has no suffix.
 - `Headroom` is the live line count of each file a manifest METRICS source points at, against its declared ceiling, measured the way `adf evidence --auto-measure` measures it. With several files, each line names its file. Files are matched to METRICS sources through the same repo-relative resolution as the path tokens, so a repo-relative path passed from a subdirectory still finds its ceiling.
-- `Contract`, `Run first` and `Fresh` say `unknown` until those signals exist.
-- When no on-demand module resolves and no ceiling tracks the files, the whole output (without `--bundle`) is one line: `Nothing binds <files>: no on-demand module or ceiling applies. Default modules only.`
+- `Contract` says whether a contract test pins the file: a test file whose name or directory contains `contract`, which imports the file (a value import) or runs its command through the CLI binary. It names the surfaces those tests assert (exit codes, parsed `--format json` output) and the version rule: `breaking = major + migration note; additive = minor`. A file no contract test pins reads `not pinned by a contract test (...)`; in a repo with no `*contract*` test files it is `unknown (...)`, never a guess.
+- `Run first` is the test to run first, ranked by direct evidence: a test that imports one of the file's exported symbols by name (through any module that reaches the file, or the file's own package name), then one that imports the file directly. The reason says which symbols it calls and how often, and notes when that test also pins the file's contract. When no test references or imports the file directly it says `unknown (...)` and names the nearest transitive test as such; a file the import graph cannot contain (YAML, Markdown, ...) is `unknown (not a source file the import graph covers)`.
+- `Fresh` is read live from git on every call: short HEAD SHA, branch, and `tree clean` or `N dirty files` (Charter's own generated files excluded; `incl. this file` when the file itself is dirty). Outside a git work tree it is `unknown (not a git work tree)`.
+- With several files, `Contract` and `Run first` give one entry per file, prefixed with the file.
+- When no on-demand module resolves, no ceiling tracks the files and no contract test pins them, the whole output (without `--bundle`) is one line: `Nothing binds <files>: no on-demand module or ceiling applies. Default modules only.`
+- Everything is local: one `git rev-parse` (memoized), one `git ls-files`, one `git status`, and a regex scan of the repo's import graph (built once per call, skipped when no file is source code). No network. On this repo the whole `--files <one file>` answer takes well under a second.
 - Locations are relative to the repo root, so the answer is the same from a subdirectory (`--ai-dir ../.ai`), for absolute paths, and over MCP.
 - With `--bundle`, the block goes to stderr so stdout stays a pure ADF document.
 
-With `--format json` and `--files`, four additive keys follow the existing ones (list and `--bundle` output): `ceilings[]` (`file`, `metric`, `value`, `ceiling`, `headroom`, `status`, `module`), `rules[]` (`module`, `section`, `rule`, `file`, `line`), `unreadable[]` (`module`, `file`, `reason`) and `binds` (`false` when nothing binds the files). Without `--files` none of them appear.
+With `--format json` and `--files`, these additive keys follow the existing ones, in this order (list and `--bundle` output):
+
+- `ceilings[]` (`file`, `metric`, `value`, `ceiling`, `headroom`, `status`, `module`)
+- `rules[]` (`module`, `section`, `rule`, `file`, `line`)
+- `unreadable[]` (`module`, `file`, `reason`)
+- `binds`: `false` when nothing binds the files (no on-demand module, no ceiling, no contract pin)
+- `contract`: `pinned` (`true`, `false` or `"unknown"`; `true` when any file is pinned, `false` only when every file is known not to be), `by[]` (contract test files), `surfaces[]`, `guidance`, and `files[]` with the same fields per file plus `evidence[]` (`test`, `kind`: `import` or `cli`, `detail`)
+- `tests[]`: ranked first tests, each with `file`, `rank`, `tier` (`seed`, `symbol`, `import`, or `transitive` when a file has no direct evidence), `reason`, `refs` (symbol tier), `depth`, `command`, and `for[]` (the requested files it is evidence for)
+- `testsUnknown`: why a file has no direct first-test answer (`<file>: <why>` per file when several), or `null`
+- `fresh`: `available`, `head` (full SHA), `branch`, `dirty`, `dirtyCount`, `dirtyFiles[]` (at most 20), `dirtyRequested[]` (the requested files that are dirty), `checkedLive: true`
+- `nextActions[]`: what to do next, in order: stay within a ceiling or extract first, follow the binding rules, treat a pinned surface as a contract change, run the first test
+
+Without `--files` none of them appear. Existing keys, their order and exit codes are unchanged.
 
 ### charter adf suggest
 
@@ -891,7 +910,7 @@ If startup validation fails (missing `.ai/` directory or `manifest.adf`), `chart
 |------|-------------|
 | `charter_brief` | **Call first.** Pre-digested repo brief — routes, hotspots, governance. |
 | `charter_context` | Session continuity snapshot reader/refresher (`.ai/context.snapshot.json`). Use `refresh=true` to run `context-refresh` before reading. |
-| `getProjectContext` | ADF bundle resolved for a given task or trigger keywords. With `files: string[]`, it also returns the `adf context --files` preflight answer: the bundle, the preflight text, then `{ rules, ceilings, unreadable, binds }` JSON. When nothing binds the files and no `task` is given, it returns only the one-line answer and that JSON, without the bundle; with a `task`, the task's bundle comes first as usual. |
+| `getProjectContext` | ADF bundle resolved for a given task or trigger keywords. With `files: string[]`, it also returns the `adf context --files` preflight answer: the bundle, the preflight text, then `{ rules, ceilings, unreadable, binds, contract, tests, testsUnknown, fresh, nextActions }` JSON (the same values as `adf context --files --format json`). When nothing binds the files and no `task` is given, it returns only the one-line answer and that JSON, without the bundle; with a `task`, the task's bundle comes first as usual. |
 | `getProjectState` | Constraint validation results across all loaded modules. |
 | `getArchitecturalDecisions` | Load-bearing constraints from `core.adf`. |
 | `getRecentChanges` | Recent git commits classified by type. |

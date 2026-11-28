@@ -71,7 +71,7 @@ describe('this repo: same Binds and Headroom from the root and from packages/cli
       expect(sub.binds, spelling).toBe(true);
       expect(run('text', ['--files', spelling, '--ai-dir', '../../.ai']).out, spelling).toEqual(rootText);
     }
-  });
+  }, 30_000); // eight real-repo preflight answers (graph scan + git each); slow under parallel load
 
   it('MCP with an absolute aiDir finds the ceiling from any cwd (repo root, packages, temp)', () => {
     const aiDir = path.join(repoRoot, '.ai');
@@ -85,7 +85,7 @@ describe('this repo: same Binds and Headroom from the root and from packages/cli
       expect(r.preflight?.ceilings, cwd).toEqual(atRoot.preflight?.ceilings);
       expect(r.preflightText, cwd).toBe(atRoot.preflightText);
     }
-  });
+  }, 30_000);
 });
 
 describe('locate() with column-0 list items', () => {
@@ -145,7 +145,8 @@ describe('MCP: task and files, nothing binds the files', () => {
     expect(content[0].text).toMatch(/^ADF: 0\.1/);
     expect(content[0].text).toContain('Default rule applies everywhere');
     expect(content[1].text).toBe('Nothing binds src/plain.yml: no on-demand module or ceiling applies. Default modules only.');
-    expect(JSON.parse(content[2].text)).toEqual({ rules: [], ceilings: [], unreadable: [], binds: false });
+    expect(JSON.parse(content[2].text)).toMatchObject({ rules: [], ceilings: [], unreadable: [], binds: false, nextActions: [] });
+    expect(JSON.parse(content[2].text).contract.pinned).toBe('unknown');
   });
 
   it('files only (no task) keeps the short answer without the bundle', () => {

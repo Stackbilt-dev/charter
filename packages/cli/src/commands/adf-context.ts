@@ -145,8 +145,10 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
 /**
  * Preflight fields for `--files` (#447): live ceiling headroom (#443), the
  * load-bearing rules of resolved on-demand modules with source locations,
- * modules that could not be parsed (`unreadable`), and `binds` (false means
- * Charter has nothing file-specific to add). Additive: present only with --files.
+ * modules that could not be parsed (`unreadable`), `binds` (false means
+ * Charter has nothing file-specific to add), then `contract` (#445), `tests`
+ * and `testsUnknown` (#444), `fresh` (#440) and `nextActions`. Additive:
+ * present only with --files; the existing keys keep their order.
  */
 function filesFields(
   aiDir: string,
@@ -158,6 +160,6 @@ function filesFields(
 ): Partial<Preflight> & { binds?: boolean } {
   if (files.length === 0) return {};
   const { preflight, binds } = preflightAnswer(aiDir, manifest, resolvedModules, files, cwd, root);
-  const { rules, ceilings, unreadable } = preflight;
-  return { ceilings, rules, unreadable, binds };
+  const { rules, ceilings, unreadable, contract, tests, testsUnknown, fresh, nextActions } = preflight;
+  return { ceilings, rules, unreadable, binds, contract, tests, testsUnknown, fresh, nextActions };
 }
