@@ -9,6 +9,8 @@
  * rendered output as user-authored content.
  */
 
+import { codeFenceMask } from './code-fence';
+
 /** Regex matching a charter sentinel start tag. */
 const SENTINEL_START = /^<!--\s*charter:[a-z0-9_-]+:start\s*-->$/;
 
@@ -20,23 +22,28 @@ const SENTINEL_END = /^<!--\s*charter:[a-z0-9_-]+:end\s*-->$/;
  *
  * Removes everything between matching `<!-- charter:*:start -->` and
  * `<!-- charter:*:end -->` comment pairs, inclusive of the sentinel lines.
- * Unmatched start sentinels strip to EOF. Handles multiple blocks.
+ * Unmatched start sentinels strip to EOF. Handles multiple blocks. A start
+ * sentinel inside a closed code fence is quoted text, so it is kept.
  */
 export function stripCharterSentinels(content: string): string {
   const lines = content.split('\n');
   const result: string[] = [];
   let inSentinel = false;
+  let fenced = codeFenceMask(lines, true);
 
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     const trimmed = line.trim();
 
-    if (!inSentinel && SENTINEL_START.test(trimmed)) {
+    if (!inSentinel && !fenced[i] && SENTINEL_START.test(trimmed)) {
       inSentinel = true;
       continue;
     }
 
     if (inSentinel && SENTINEL_END.test(trimmed)) {
       inSentinel = false;
+      // A fence left open inside the block ends with it.
+      fenced = codeFenceMask(lines, true, i + 1);
       continue;
     }
 

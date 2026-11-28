@@ -21,6 +21,8 @@ export type {
   ClassifierConfig,
 } from './content-classifier';
 export { stripCharterSentinels, isCharterSentinel } from './sentinels';
+export { findCodeFences, codeFenceMask } from './code-fence';
+export type { CodeFence } from './code-fence';
 export {
   compileAdf,
   buildBanner,

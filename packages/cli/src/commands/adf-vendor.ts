@@ -22,7 +22,7 @@ import * as path from 'node:path';
 import { COPILOT_INSTRUCTIONS_FILE, copilotPointer } from './copilot-pointer';
 import { LEGACY_SESSION_START } from './pointer-templates';
 import { preflightBlock, PREFLIGHT_BLOCK_LINES } from './preflight-block';
-import { compileAdf, parseAdf, parseManifest, COMPILE_BANNER_MARKER, TARGET_FILENAMES } from '@stackbilt/adf';
+import { codeFenceMask, compileAdf, parseAdf, parseManifest, COMPILE_BANNER_MARKER, TARGET_FILENAMES } from '@stackbilt/adf';
 import type { AdfDocument, CompileTarget, ManifestVendorEntry } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
@@ -834,8 +834,10 @@ function restoreTemplate(file: VendorFile, aiDir: string): string {
 function withoutModuleIndexSection(block: string): string {
   const out: string[] = [];
   let skipping = false;
-  for (const line of block.split('\n')) {
-    if (line.trim().startsWith('## ')) skipping = line.trim() === '## Module Index';
+  const lines = block.split('\n');
+  const inCode = codeFenceMask(lines);
+  for (const [i, line] of lines.entries()) {
+    if (!inCode[i] && line.trim().startsWith('## ')) skipping = line.trim() === '## Module Index';
     if (!skipping) out.push(line);
   }
   while (out.length > 0 && out[out.length - 1].trim() === '') out.pop();

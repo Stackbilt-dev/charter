@@ -31,6 +31,7 @@ import {
   splitPreflightBlock,
   withEditedBlocks,
   withoutPreflightLines,
+  withoutPristineBlocks,
 } from '../commands/preflight-block';
 import { scoreCommand } from '../commands/score';
 import OLD_POINTERS from './fixtures/pointers.v2.1.0.json';
@@ -502,7 +503,233 @@ describe('user-edited pointers', () => {
 });
 
 // ============================================================================
-// 6. Helpers
+// 6. Code fences: tidy never splits, loses or repeats the user's text
+// ============================================================================
+
+describe('code fences in pointers', () => {
+  const BLOAT = '\n## Deploys\n\n- Never deploy on a Friday afternoon.\n';
+  const withSession = (text: string): string =>
+    OLD_POINTERS['CLAUDE.md'].replace('## Environment', () => `${text}\n\n## Environment`);
+  const tidyAll = async (): Promise<string> => {
+    expect((await adf(['tidy', '--source', 'CLAUDE.md'])).code).toBe(0);
+    return Object.values(aiSnapshot()).join('\n');
+  };
+  const times = (line: string): number =>
+    [read('CLAUDE.md'), ...Object.values(aiSnapshot())].join('\n').split('\n').filter(l => l.trim() === line).length;
+
+  it.each([
+    ['backticks', '```sh\n## comment in fence\nmake boot\n```'],
+    ['tildes', '~~~\n## comment in fence\nmake boot\n~~~'],
+    ['a longer fence', '````md\n```sh\n## comment in fence\nmake boot\n```\n````'],
+    ['a fence in a list', '- Do:\n\n    ```sh\n    ## comment in fence\n    make boot\n    ```'],
+    ['a fence on a bullet line', '- ```sh\n  ## comment in fence\n  make boot\n  ```'],
+    ['kept headings and generated lines', '```\n## Environment\n## Session Start\n## comment in fence\nmake boot\nCall `charter_context` (MCP tool) before any other action.\n```'],
+  ])('keeps a Session Start section whole: %s', async (_name, fence) => {
+    const mine = `First note.\n\n${fence}\n\nLast note.`;
+    for (const eol of ['\n', '\r\n']) {
+      fs.rmSync('.ai', { recursive: true, force: true });
+      scaffold();
+      fs.writeFileSync('CLAUDE.md', (withSession(mine) + BLOAT).replace(/\n/g, eol));
+      const ai = await tidyAll();
+      const once = read('CLAUDE.md');
+      expect(once.replace(/\r\n/g, '\n')).toContain(`## Session Start\n\n${mine}\n`);
+      expect(times('## comment in fence')).toBe(1);
+      expect(times('make boot')).toBe(1);
+      expect(ai).toContain('Never deploy on a Friday afternoon.');
+      expect(ai).not.toMatch(/make boot|comment in fence|note\./);
+
+      // A real heading after the fence is still a heading, and a second run changes nothing.
+      fs.appendFileSync('CLAUDE.md', '\n## More\n\n- Never merge red builds to main.\n');
+      expect(await tidyAll()).toContain('Never merge red builds to main.');
+      expect(read('CLAUDE.md')).toBe(once);
+    }
+  });
+
+  it('keeps a generated line that the user quoted in a fence', () => {
+    const call = OLD_POINTERS['CLAUDE.md'].split('\n').find(l => l.startsWith('Call `charter_context`'))!;
+    expect(editedSessionStart(`## Session Start\n${call}\n~~~\n${call}\n~~~\n`))
+      .toBe(`\n\n## Session Start\n\n~~~\n${call}\n~~~\n`);
+  });
+
+  it('keeps a kept section whole, in tidy, restore and compile', async () => {
+    const env = '## Environment\n- Use WSL\n\n~~~sh\n## Module Index\n## comment in fence\nmake boot\n~~~\n\n- last';
+    const pointer = `${OLD_POINTERS['CLAUDE.md'].split('## Environment')[0]}${env}\n`;
+    for (const args of [
+      ['tidy', '--source', 'CLAUDE.md'],
+      ['vendor', 'restore', 'CLAUDE.md'],
+      ['compile', '--target', 'claude', '--write', '--mode', 'compiled'],
+    ]) {
+      fs.rmSync('.ai', { recursive: true, force: true });
+      scaffold();
+      fs.writeFileSync('CLAUDE.md', args[0] === 'tidy' ? pointer + BLOAT : pointer);
+      expect((await adf(args)).code, args.join(' ')).toBe(0);
+      expect(read('CLAUDE.md'), args.join(' ')).toContain(env);
+      expect(times('## comment in fence')).toBe(1);
+      expect(Object.values(aiSnapshot()).join('\n')).not.toContain('make boot');
+    }
+  });
+
+  it('a fence that is never closed runs to the end of the file, and nothing after it is lost', async () => {
+    scaffold();
+    const open = '```sh\n## comment in fence\nmake boot\n\n## Environment\n- Use WSL';
+    // In Session Start, before the template's other section.
+    fs.writeFileSync('CLAUDE.md', `${OLD_POINTERS['CLAUDE.md'].split('## Environment')[0].replace('## Session Start\n', () => `## Deploys\n\n- Never deploy on a Friday afternoon.\n\n## Session Start\n`)}My note.\n\n${open}\n`);
+    expect(await tidyAll()).toContain('Friday');
+    expect(read('CLAUDE.md').endsWith(`## Session Start\n\nMy note.\n\n${open}\n`)).toBe(true);
+
+    // In a kept section: the Session Start lines go before it, not into its fence.
+    fs.writeFileSync('CLAUDE.md', `${OLD_POINTERS['CLAUDE.md'].split('## Environment')[0]}My note.\n${BLOAT.replace('Friday', 'Monday')}\n## Environment\n${open}\n`);
+    await tidyAll();
+    const once = read('CLAUDE.md');
+    expect(once.endsWith(`## Session Start\n\nMy note.\n\n## Environment\n${open}\n`)).toBe(true);
+    expect(times('make boot')).toBe(1);
+    await tidyAll();
+    expect(read('CLAUDE.md')).toBe(once);
+  });
+
+  it('moves code out of other sections whole, and later runs leave it alone', async () => {
+    scaffold();
+    const blocks = [
+      '~~~sh title=x\n## one\n- two\nPORT: 3000\n~~~',
+      '````md\n```js\n## three\n```\n````',
+      '```yaml\nHOST: local\n## four\n```',
+    ];
+    fs.writeFileSync('CLAUDE.md', `${OLD_POINTERS['CLAUDE.md']}\n## Deploys\n\nIntro words.\n\n${blocks.join('\n\n')}\n\n## Real heading\n\n- Never deploy on a Friday afternoon.\n`);
+    await tidyAll();
+    const items = blocks.map(b => `  - ${b.replace(/\n/g, '\n    ')}`).join('\n');
+    expect(read('.ai/core.adf') + read('.ai/tools.adf')).toContain(items);
+    expect(read('CLAUDE.md')).not.toMatch(/three|Friday/);
+    for (const rule of ['Always review migrations by hand.', 'Never push straight to main.']) {
+      fs.appendFileSync('CLAUDE.md', `\n## Deploys\n\n- ${rule}\n\nSome ${rule.length} words about the architecture.\n`);
+      expect(await tidyAll()).toContain(rule);
+      expect(read('.ai/core.adf') + read('.ai/tools.adf')).toContain(items);
+    }
+  });
+
+  it.each([
+    ['with an Environment section', OLD_POINTERS['CLAUDE.md'].replace(/<!-- Add runtime[^\n]*/, '- mine'), true],
+    ['with only another kept section', `${OLD_POINTERS['CLAUDE.md'].split('## Environment')[0]}## Boot Protocol\n- mine\n`, true],
+    ['with no kept section', OLD_POINTERS['AGENTS.md'], false],
+  ])('keeps code that must stay in the vendor file, fences included (%s)', async (_name, pointer, hasMine) => {
+    scaffold();
+    const blocks = ['~~~sh\n## windows only\nmake $& win\n~~~', '```sh\n# do not edit this file\nmake gen\n```'];
+    const file = hasMine ? 'CLAUDE.md' : 'AGENTS.md';
+    fs.writeFileSync(file, `${pointer}\n## Deploys\n\n${blocks.join('\n\n')}\n\n- Never deploy on a Friday afternoon.\n`);
+    await adf(['tidy', '--source', file]);
+    const once = read(file);
+    expect(once).toContain(`## Environment\n${blocks.join('\n')}\n`);
+    if (hasMine) expect(once).toContain('- mine');
+    expect(Object.values(aiSnapshot()).join('\n')).not.toMatch(/make (gen|\$& win)/);
+    await adf(['tidy', '--source', file]);
+    expect(read(file)).toBe(once);
+  });
+
+  it('migrate keeps the kinds of fence it used to read as prose in full', async () => {
+    scaffold();
+    const code = '~~~sh\n## a1\nb2\nc3\nd4\nPORT: 3000\n~~~';
+    fs.writeFileSync('CLAUDE.md', `# House rules\n\n## Deploys\n\n${code}\n\n- Never deploy on a Friday afternoon.\n\n~~~\n## windows only\nmake win\n~~~\n`);
+    await adf(['migrate', '--source', 'CLAUDE.md']);
+    expect(Object.values(aiSnapshot()).join('\n')).toContain(`  - ${code.replace(/\n/g, '\n    ')}\n`);
+    expect(read('CLAUDE.md')).toContain('## Environment\n~~~\n## windows only\nmake win\n~~~\n');
+  });
+});
+
+// ============================================================================
+// 7. A moved or pasted block never becomes a second copy
+// ============================================================================
+
+describe('an unedited block under a kept heading', () => {
+  const NOTES = ['- note one', '- note two'];
+  const copies = (text: string): number => text.split(PREFLIGHT_BLOCK_START).length - 1;
+  const under = (file: string, block: string, moved: boolean, heading = '## Environment'): string => {
+    const top = pointerTemplateFor(file)!.split('## Environment')[0].trimEnd();
+    return `${moved ? top.replace(BLOCK, '').trimEnd() : top}\n\n${heading}\n${NOTES[0]}\n\n${block}\n\n${NOTES[1]}\n`;
+  };
+  const commands = COMPILE_TARGETS.flatMap((target): Array<[string, string, string[]]> => [
+    [TARGET_FILENAMES[target], 'restore', ['vendor', 'restore', TARGET_FILENAMES[target]]],
+    [TARGET_FILENAMES[target], 'compile', ['compile', '--target', target, '--write', '--mode', 'compiled']],
+  ]);
+
+  it.each(commands)('%s: %s leaves one block and all the notes, and is then stable', async (file, _name, args) => {
+    const cases = [true, false].flatMap(moved => ['\n', '\r\n'].map(eol => ({ moved, eol })));
+    for (const { moved, eol } of cases) {
+      for (const heading of ['## Environment', '## Boot Protocol']) {
+        fs.rmSync('.ai', { recursive: true, force: true });
+        scaffold();
+        fs.writeFileSync(file, under(file, BLOCK, moved, heading).replace(/\n/g, eol));
+        expect((await adf(args)).code).toBe(0);
+        const once = read(file);
+        expect(copies(once)).toBe(1);
+        expect(once.indexOf(BLOCK)).toBeGreaterThan(-1);
+        expect(once.indexOf(BLOCK)).toBeLessThan(once.indexOf(heading));
+        for (const note of NOTES) expect(once.split(note)).toHaveLength(2);
+        expect((await adf(args)).code).toBe(0);
+        expect(read(file)).toBe(once);
+      }
+    }
+  });
+
+  it.each(commands)('%s: %s keeps an edited block and a quoted one', async (file, _name, args) => {
+    const edited = BLOCK.replace(PREFLIGHT_BLOCK_END, () => `My own line.\n${PREFLIGHT_BLOCK_END}`);
+    for (const kept of [edited, `~~~md\n${BLOCK}\n~~~`]) {
+      fs.rmSync('.ai', { recursive: true, force: true });
+      scaffold();
+      fs.writeFileSync(file, under(file, `${BLOCK}\n\n${kept}`, false));
+      expect((await adf(args)).code).toBe(0);
+      const once = read(file);
+      expect(once).toContain(kept);
+      expect(copies(once)).toBe(2);
+      expect((await adf(args)).code).toBe(0);
+      expect(read(file)).toBe(once);
+    }
+  });
+
+  it.each(COMPILE_TARGETS)('%s: a compiled file that already has two copies gets one, and restores to one', async (target) => {
+    scaffold();
+    const file = TARGET_FILENAMES[target];
+    const section = `## Environment\n${NOTES[0]}\n\n${BLOCK}\n\n${NOTES[1]}\n`;
+    const fresh = compileAdf({ target, aiDir: '.ai', readFile: read, preamble: BLOCK }).output;
+    const retained = `<!-- charter:retained:start -->\n\n${section}<!-- charter:retained:end -->\n`;
+    for (const text of [`${fresh}\n${retained}`, `${fresh}\n${section}`, `${fresh}\n${retained.replace('start -->\n', `start -->\n${BLOCK}\n`)}`]) {
+      for (const args of [['compile', '--target', target, '--write'], ['vendor', 'restore', file]]) {
+        const restore = args[0] === 'vendor';
+        fs.rmSync('.ai', { recursive: true, force: true });
+        scaffold();
+        if (restore) write('.ai/manifest.adf', `${read('.ai/manifest.adf')}\n🧾 VENDORS:\n  - ${file}: pointer\n`);
+        fs.writeFileSync(file, text);
+        expect((await adf(['compile', '--target', target, '--check'])).code).toBe(1);
+        expect((await adf(args)).code, args.join(' ')).toBe(0);
+        const once = read(file);
+        expect(copies(once)).toBe(1);
+        for (const note of NOTES) expect(once.split(note)).toHaveLength(2);
+        expect((await adf(args)).code).toBe(0);
+        expect(read(file)).toBe(once);
+        expect((await adf(['compile', '--target', target, '--check'])).code).toBe(0);
+      }
+    }
+  });
+
+  it('carries sections of a hand-written file without the copy', async () => {
+    scaffold();
+    fs.writeFileSync('CLAUDE.md', `# House rules\n\n## Environment\n${NOTES[0]}\n\n${BLOCK}\n\n${NOTES[1]}\n`);
+    expect((await adf(['compile', '--target', 'claude', '--write', '--mode', 'compiled', '--force'])).code).toBe(0);
+    expect(copies(read('CLAUDE.md'))).toBe(1);
+    for (const note of NOTES) expect(read('CLAUDE.md')).toContain(note);
+  });
+
+  it('an untouched Environment placeholder is still not carried when a copy sits under it', async () => {
+    scaffold();
+    const pointer = pointerTemplateFor('CLAUDE.md')!;
+    fs.writeFileSync('CLAUDE.md', `${pointer}\n${BLOCK}\n\n## Environment\n- note one\n`);
+    expect((await adf(['compile', '--target', 'claude', '--write', '--mode', 'compiled'])).code).toBe(0);
+    expect(copies(read('CLAUDE.md'))).toBe(1);
+    expect(read('CLAUDE.md')).not.toContain('<!-- Add runtime');
+    expect(read('CLAUDE.md').split('## Environment')).toHaveLength(2);
+  });
+});
+
+// ============================================================================
+// 8. Helpers
 // ============================================================================
 
 describe('block helpers', () => {
@@ -514,6 +741,15 @@ describe('block helpers', () => {
     const shorter = `${PREFLIGHT_BLOCK_START}\n${PREFLIGHT_BLOCK_END}`;
     expect(splitPreflightBlock(`${shorter}\nb`)).toEqual({ rest: 'b', edited: [shorter] });
     expect(splitPreflightBlock(`${PREFLIGHT_BLOCK_START}\nmine\n\n## Environment\n- x`)).toEqual({ rest: 'mine\n\n## Environment\n- x', edited: [] });
+  });
+
+  it('splitPreflightBlock and withoutPristineBlocks leave a block quoted in a closed fence alone', () => {
+    const quoted = `\`\`\`md\n${BLOCK}\n\`\`\``;
+    expect(splitPreflightBlock(`${BLOCK}\n${quoted}\nb`)).toEqual({ rest: `${quoted}\nb`, edited: [] });
+    expect(withoutPristineBlocks(`${BLOCK}\n${quoted}\nb`)).toBe(`${quoted}\nb`);
+    const open = BLOCK.replace(PREFLIGHT_BLOCK_END, `\`\`\`\n${PREFLIGHT_BLOCK_END}`);
+    expect(splitPreflightBlock(`${open}\na\n\`\`\`\nb\n\`\`\``)).toEqual({ rest: 'a\n```\nb\n```', edited: [open] });
+    expect(withoutPristineBlocks(`\`\`\`\na\n${BLOCK}\nb`)).toBe('```\na\nb');
   });
 
   it('withEditedBlocks: replaces the generated block, else goes before the first section, else at the end', () => {
