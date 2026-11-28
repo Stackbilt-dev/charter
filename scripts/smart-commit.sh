@@ -3,22 +3,113 @@ set -euo pipefail
 
 DRY_RUN=0
 MERGE=0
+MESSAGE_PARTS=()
+MESSAGE_FILE=''
+TRAILERS=()
 
-for arg in "$@"; do
-  case "$arg" in
+usage() {
+  cat >&2 <<'USAGE'
+Usage: scripts/smart-commit.sh [--dry-run] [--merge]
+                               [-m <message>]... [-F <file>] [--trailer '<Key>: <value>']...
+
+Without a message, changes are grouped and committed with generated
+Conventional Commit subjects. With -m or -F, all substantive changes go
+into one commit with that message (subject, body and trailers as given).
+-m may be repeated (each becomes a paragraph, as with git commit).
+--trailer appends a trailer line, e.g. --trailer 'Refs: #459'.
+Pre-commit hooks always run.
+USAGE
+}
+
+need_value() {
+  if [[ $# -lt 2 || -z "$2" ]]; then
+    echo "Error: $1 requires a value." >&2
+    usage
+    exit 2
+  fi
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --dry-run)
       DRY_RUN=1
       ;;
     --merge)
       MERGE=1
       ;;
+    -m|--message)
+      need_value "$@"
+      MESSAGE_PARTS+=("$2")
+      shift
+      ;;
+    -F|--file)
+      need_value "$@"
+      MESSAGE_FILE="$2"
+      shift
+      ;;
+    --trailer)
+      need_value "$@"
+      if [[ ! "$2" =~ ^[A-Za-z0-9-]+:\ [^[:space:]] ]]; then
+        echo "Error: --trailer must look like 'Key: value' (got: $2)." >&2
+        exit 2
+      fi
+      TRAILERS+=("$2")
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
     *)
-      echo "Unknown argument: $arg" >&2
-      echo "Usage: scripts/smart-commit.sh [--dry-run] [--merge]" >&2
+      echo "Unknown argument: $1" >&2
+      usage
       exit 2
       ;;
   esac
+  shift
 done
+
+if [[ "${#MESSAGE_PARTS[@]}" -gt 0 && -n "$MESSAGE_FILE" ]]; then
+  echo 'Error: use -m or -F, not both.' >&2
+  exit 2
+fi
+
+CUSTOM_MESSAGE=''
+if [[ -n "$MESSAGE_FILE" ]]; then
+  if [[ ! -f "$MESSAGE_FILE" ]]; then
+    echo "Error: message file not found: $MESSAGE_FILE" >&2
+    exit 2
+  fi
+  CUSTOM_MESSAGE="$(cat -- "$MESSAGE_FILE")"
+elif [[ "${#MESSAGE_PARTS[@]}" -gt 0 ]]; then
+  for part in "${MESSAGE_PARTS[@]}"; do
+    if [[ -n "$CUSTOM_MESSAGE" ]]; then
+      CUSTOM_MESSAGE+=$'\n\n'
+    fi
+    CUSTOM_MESSAGE+="$part"
+  done
+fi
+
+if [[ -n "$MESSAGE_FILE" || "${#MESSAGE_PARTS[@]}" -gt 0 ]]; then
+  if [[ -z "$(printf '%s' "$CUSTOM_MESSAGE" | tr -d '[:space:]')" ]]; then
+    echo 'Error: commit message is empty.' >&2
+    exit 2
+  fi
+fi
+
+if [[ "${#TRAILERS[@]}" -gt 0 ]]; then
+  if [[ -z "$CUSTOM_MESSAGE" ]]; then
+    echo 'Error: --trailer needs a message (-m or -F).' >&2
+    exit 2
+  fi
+  # git places trailers correctly: appended to an existing trailer block,
+  # or as a new paragraph after the subject/body.
+  TRAILER_ARGS=()
+  for trailer in "${TRAILERS[@]}"; do
+    TRAILER_ARGS+=(--trailer "$trailer")
+  done
+  CUSTOM_MESSAGE="$(printf '%s\n' "$CUSTOM_MESSAGE" | git interpret-trailers --if-exists addIfDifferent "${TRAILER_ARGS[@]}")"
+fi
 
 if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo 'Error: must run inside a git repository.' >&2
@@ -38,11 +129,19 @@ if [[ "$MERGE" -eq 1 ]]; then
   if [[ "$DRY_RUN" -eq 1 ]]; then
     echo '[DRY-RUN] Complete pending merge with tracked changes only:'
     git diff HEAD --name-only
+    if [[ -n "$CUSTOM_MESSAGE" ]]; then
+      echo '[DRY-RUN] Message:'
+      printf '%s\n' "$CUSTOM_MESSAGE" | sed 's/^/  | /'
+    fi
     exit 0
   fi
   # Include resolved tracked files, leaving unrelated untracked work alone.
   git add -u
-  git commit --no-edit
+  if [[ -n "$CUSTOM_MESSAGE" ]]; then
+    printf '%s\n' "$CUSTOM_MESSAGE" | git commit -F -
+  else
+    git commit --no-edit
+  fi
   exit 0
 fi
 
@@ -232,7 +331,38 @@ if [[ "${#IGNORED_FILES[@]}" -gt 0 ]]; then
   done
 fi
 
-for group in "${GROUP_ORDER[@]}"; do
+if [[ -n "$CUSTOM_MESSAGE" ]]; then
+  # One commit with the caller's message, holding every group's files.
+  ALL_FILES=''
+  for group in "${GROUP_ORDER[@]}"; do
+    ALL_FILES+="${GROUP_FILES[$group]}"
+  done
+  mapfile -t files < <(printf '%s' "$ALL_FILES" | sed '/^$/d')
+  git add -A -- "${files[@]}"
+  if git diff --cached --quiet; then
+    git reset -q -- "${files[@]}"
+    echo 'Nothing to commit after staging.'
+    exit 0
+  fi
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    echo
+    echo '[DRY-RUN] Commit (custom message):'
+    printf '%s\n' "$CUSTOM_MESSAGE" | sed 's/^/  | /'
+    for file in "${files[@]}"; do
+      echo "  - $file"
+    done
+    git reset -q -- "${files[@]}"
+  else
+    echo
+    echo "Creating commit: $(printf '%s\n' "$CUSTOM_MESSAGE" | head -n 1)"
+    printf '%s\n' "$CUSTOM_MESSAGE" | git commit -F -
+  fi
+  GROUP_ORDER_FOR_COMMITS=()
+else
+  GROUP_ORDER_FOR_COMMITS=("${GROUP_ORDER[@]}")
+fi
+
+for group in "${GROUP_ORDER_FOR_COMMITS[@]}"; do
   msg="$(commit_message_for_group "$group")"
   mapfile -t files < <(printf '%s' "${GROUP_FILES[$group]}" | sed '/^$/d')
 
@@ -274,7 +404,11 @@ fi
 HAS_FEAT=0
 STATE_TOUCHED=0
 for group in "${GROUP_ORDER[@]}"; do
-  msg="$(commit_message_for_group "$group")"
+  if [[ -n "$CUSTOM_MESSAGE" ]]; then
+    msg="$CUSTOM_MESSAGE"
+  else
+    msg="$(commit_message_for_group "$group")"
+  fi
   if [[ "$msg" == feat* ]]; then
     HAS_FEAT=1
   fi
