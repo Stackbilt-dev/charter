@@ -19,9 +19,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ConstraintResult, MetricSource } from '@stackbilt/adf';
+import { getFlag } from '../flags';
 import { displayFrom } from './adf-ceilings';
 import type { AutoMeasurement } from './adf-ceilings';
-import { gateRerun, measureArgs, posix, realPath } from './adf-gate-rerun';
+import { gateRerun, isNotAFile, isRegularFile, measureArgs, posix, realPath } from './adf-gate-rerun';
 import type { GateRerun } from './adf-gate-rerun';
 import { unmeasuredAdvice } from './adf-gate-unmeasured';
 import { resolvePathTokenRoot } from './adf-path-tokens';
@@ -113,6 +114,50 @@ function measuredItem(file: string, metrics: GateRepairMetric[]): GateRepairItem
   return { source: 'measured', file, unmeasuredFile: null, metrics, linesToRemove: n, repair, measure: null, firstTest: null, firstTestUnknown: null };
 }
 
+/** Where a METRICS metric's number comes from: the last of its files under `dir`, or null for none. */
+function measuredFrom(input: GateRepairInput, metric: string, dir: string): string | null {
+  const found = input.metrics
+    .filter(ms => ms.key.toLowerCase() === metric)
+    .map(ms => path.resolve(dir, ms.path))
+    .filter(isRegularFile)
+    .pop();
+  return found === undefined ? null : fileKey(found);
+}
+
+/** What can stop a Measure command for `metric`, run from `from`, from passing once `metric` does. */
+function measureNotes(input: GateRepairInput, metric: string, cwd: string, from: string): string[] {
+  const notes: string[] = [];
+  const autoMeasure = input.args.includes('--auto-measure');
+  // Measure gives another metric the same number as this run when its source is the same.
+  const others = input.constraints.some((c) => {
+    if (c.metric === metric) return false;
+    if (c.status === 'fail') return true;
+    if (input.supplied.includes(c.metric)) return false;
+    const now = autoMeasure ? measuredFrom(input, c.metric, cwd) : null;
+    return measuredFrom(input, c.metric, from) !== now;
+  });
+  if (others) {
+    notes.push("Measure is for the metric in its own entry, so read that metric's line under Constraints. Other metrics can still make the command fail (exit 1 with --ci).");
+  }
+  const unreadable = input.metrics.filter(ms => isNotAFile(path.resolve(from, ms.path)));
+  if (unreadable.length > 0) {
+    notes.push(`Measure reads every METRICS path, and ${unique(unreadable.map(ms => ms.path))} is not a regular file where it runs. Until the owner corrects that, Measure can exit 2 without checking any metric.`);
+  }
+  return notes;
+}
+
+/**
+ * Every command in the block repeats inline --context as given, so a failing
+ * value from it has to be replaced by hand. --context-file wins over
+ * --context and is read again, so it needs no such note.
+ */
+function contextNote(items: GateRepairItem[], args: string[]): string | null {
+  const names = unique(items.filter(i => i.source === 'supplied').flatMap(i => i.metrics.map(m => m.metric)));
+  if (!names || getFlag(args, '--context-file')) return null;
+  const where = items.some(i => i.measure !== null) ? 'Rerun and Measure' : 'Rerun';
+  return `The --context in ${where} still has the old value for ${names}, so the command fails again as printed. After the repair, replace the old value with the real new value of ${names} before running it. Never make up a value to pass.`;
+}
+
 /** A failing number that did not come from measuring a file. */
 function unmeasuredItem(input: GateRepairInput, m: GateRepairMetric, source: 'supplied' | 'declared', cwd: string): GateRepairItem {
   const target = `${m.ceiling} [${m.unit}] or less`;
@@ -122,7 +167,9 @@ function unmeasuredItem(input: GateRepairInput, m: GateRepairMetric, source: 'su
   let measure: GateRerun | null = null;
   let repair: string;
   if (source === 'supplied') {
-    repair = `bring what ${m.metric} measures to ${target}, then supply its new real value`;
+    const both = getFlag(input.args, '--context') ? ' (--context is ignored when --context-file is given)' : '';
+    const where = getFlag(input.args, '--context-file') ? ` in the --context-file input${both}` : '';
+    repair = `bring what ${m.metric} measures to ${target}, then supply its new real value${where}`;
   } else if (paths.length > 0) {
     const looked = input.autoMeasured.some(a => a.metric === m.metric);
     const advice = unmeasuredAdvice(paths, looked, module, input.aiDir, cwd);
@@ -131,6 +178,7 @@ function unmeasuredItem(input: GateRepairInput, m: GateRepairMetric, source: 'su
     if (advice.measureFrom !== null) {
       const args = measureArgs(input.args, realPath(cwd), advice.measureFrom);
       measure = gateRerun(args, advice.measureFrom, realPath(resolvePathTokenRoot('.ai', cwd)));
+      measure.notes.push(...measureNotes(input, m.metric, cwd, advice.measureFrom));
     }
   } else {
     repair = `bring what ${m.metric} measures to ${target}, then record its new real value in ${module}. Editing only the number repairs nothing`;
@@ -291,6 +339,8 @@ export function buildGateRepair(input: GateRepairInput): GateRepair {
     const items = repairItems(input);
     addFirstTests(items, cwd, root);
     const rerun = gateRerun(input.args, cwd, root);
+    const oldValue = contextNote(items, input.args);
+    if (oldValue) for (const run of [rerun, ...items.map(i => i.measure)]) run?.notes.push(oldValue);
     const failing = new Set(items.flatMap(i => i.metrics.map(m => m.metric)));
     const stale = unique(input.staleMetrics.filter(m => failing.has(m)));
     // recommendedCeiling and the recalibrate entry in nextActions are existing

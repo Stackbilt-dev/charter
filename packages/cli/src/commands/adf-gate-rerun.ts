@@ -4,8 +4,9 @@
  * It starts the CLI file that is running now (`node <path>/dist/bin.js`), so
  * it needs no global `charter` and no particular package manager, and it is
  * the same text whether the hook, CI or a person started Charter. It repeats
- * every flag that decides the verdict. `--format` does not, so it is left out.
- * What cannot be known or repeated exactly is said in `notes`.
+ * the flags that affect pass or fail, and also `--config` and
+ * `--stale-threshold`, which do not. `--format` is left out. What cannot be
+ * known or repeated exactly is said in `notes`.
  */
 
 import * as fs from 'node:fs';
@@ -115,6 +116,11 @@ export function isRegularFile(p: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** True for a directory, or anything else that exists but is not a regular file. */
+export function isNotAFile(p: string): boolean {
+  return fs.existsSync(p) && !isRegularFile(p);
 }
 
 /**

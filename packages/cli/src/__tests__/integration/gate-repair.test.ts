@@ -64,6 +64,13 @@ const run = (command: string, cwd: string): Result => {
   const r = spawnSync(command, { cwd, encoding: 'utf-8', shell: true });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 };
+/** The same in a POSIX shell, for commands quoted for one. */
+const runSh = (command: string, cwd: string): Result => {
+  const r = spawnSync('sh', ['-c', command], { cwd, encoding: 'utf-8' });
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+};
+const OLD_VALUE = 'still has the old value for';
+const OTHER_METRICS = 'Other metrics can still make the command fail (exit 1 with --ci).';
 const body = (lines: number): string => '// line\n'.repeat(lines);
 
 afterEach(() => {
@@ -275,6 +282,169 @@ describe('adf evidence repair block (built CLI)', () => {
     expect(out.stdout).toContain('The command is quoted for a POSIX shell');
   });
 
+  for (const measured of [false, true]) {
+    it(`a failing value from inline --context must be replaced in Rerun${measured ? ', also when a file was measured' : ''}`, TIMEOUT, () => {
+      const dir = repo({ 'src/app.ts': body(5) }, measured
+        ? { ceilings: ['app_loc: 4 / 5 [lines]', 'bundle_kb: 3 / 5 [KB]'] }
+        : { metrics: [], ceilings: ['bundle_kb: 3 / 5 [KB]'] });
+      const args = [...(measured ? ['--auto-measure'] : []), '--ci', '--context', '{"bundle_kb":7}'];
+      const out = evidence(dir, ...args);
+      expect(out.status).toBe(1);
+      const note = 'The --context in Rerun still has the old value for bundle_kb, so the command fails again as printed. ' +
+        'After the repair, replace the old value with the real new value of bundle_kb before running it. Never make up a value to pass.';
+      expect(out.stdout).toContain(`  Note:        ${note}\n`);
+      const repair = json(dir, ...args).gateRepair;
+      expect(repair?.rerun.notes).toContain(note);
+      expect(repair?.lines).toContain(`  Note:        ${note}`);
+      expect(repair?.lines.join('\n')).toBe(block(out.stdout).trimEnd() + '\n');
+
+      fs.writeFileSync(path.join(dir, 'src/app.ts'), body(1));
+      const rerun = rerunOf(out.stdout);
+      const old = runSh(rerun, dir);
+      expect(old.stdout).toContain('bundle_kb: 7 / 5 [KB] -- FAIL');
+      expect(old.status).toBe(1);
+      const replaced = rerun.replace('"bundle_kb":7', '"bundle_kb":4');
+      expect(replaced).not.toBe(rerun);
+      const fixed = runSh(replaced, dir);
+      expect(fixed.stdout).toContain('bundle_kb: 4 / 5 [KB] -- PASS');
+      expect(fixed.status).toBe(0);
+    });
+  }
+
+  it('the inline --context note also covers Measure', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts': body(1) }, { ceilings: ['app_loc: 9 / 5 [lines]', 'bundle_kb: 3 / 5 [KB]'] });
+    const out = evidence(dir, '--ci', '--context', '{"bundle_kb":7}').stdout;
+    expect(out).toContain(`The --context in Rerun and Measure ${OLD_VALUE} bundle_kb`);
+    expect(out.match(new RegExp(OLD_VALUE, 'g'))).toHaveLength(1);
+    const items = json(dir, '--ci', '--context', '{"bundle_kb":7}').gateRepair?.items ?? [];
+    expect(items.find(i => i.metrics[0].metric === 'app_loc')?.measure?.notes.join('\n')).toContain(OLD_VALUE);
+    expect(runSh(measureOf(out), dir).status).toBe(1);
+    expect(runSh(measureOf(out).replace('"bundle_kb":7', '"bundle_kb":4'), dir).status).toBe(0);
+  });
+
+  it('gives no inline --context note when the failing number did not come from it', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts': body(5) }, { ceilings: ['app_loc: 4 / 5 [lines]', 'bundle_kb: 3 / 5 [KB]'] });
+    const out = evidence(dir, '--auto-measure', '--ci', '--context', '{"bundle_kb":4}');
+    expect(out.status).toBe(1);
+    expect(out.stdout).not.toContain(OLD_VALUE);
+    fs.writeFileSync(path.join(dir, 'src/app.ts'), body(1));
+    expect(runSh(rerunOf(out.stdout), dir).status).toBe(0);
+  });
+
+  it('--context-file: Rerun reads the updated file, and the file wins over --context', TIMEOUT, () => {
+    const dir = repo({ 'ctx.json': '{"bundle_kb":7}' }, { metrics: [], ceilings: ['bundle_kb: 3 / 5 [KB]'] });
+    const where = 'then supply its new real value in the --context-file input';
+    const ignored = ' (--context is ignored when --context-file is given)';
+    const file = evidence(dir, '--ci', '--context-file', 'ctx.json');
+    const both = evidence(dir, '--ci', '--context', '{"bundle_kb":4}', '--context-file', 'ctx.json');
+    expect([file.status, both.status]).toEqual([1, 1]);
+    expect(file.stdout).toContain(`${where}\n`);
+    expect(both.stdout).toContain(`${where}${ignored}\n`);
+    for (const out of [file.stdout, both.stdout]) {
+      expect(out).not.toContain(OLD_VALUE);
+      expect(rerunOf(out)).toMatch(/ adf evidence --ci --context-file ctx\.json$/);
+      expect(run(rerunOf(out), dir).status).toBe(1);
+    }
+    fs.writeFileSync(path.join(dir, 'ctx.json'), '{"bundle_kb":4}');
+    expect(run(rerunOf(file.stdout), dir).status).toBe(0);
+    expect(run(rerunOf(both.stdout), dir).status).toBe(0);
+    expect(evidence(dir, '--ci', '--context', '{"bundle_kb":7}', '--context-file', 'ctx.json').status).toBe(0);
+  });
+
+  it('a METRICS path that is a directory is not called missing, and gets no Measure command', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts/keep.txt': '' }, { ceilings: ['app_loc: 9 / 5 [lines]'] });
+    const out = evidence(dir, '--ci');
+    expect(out.status).toBe(1);
+    expect(out.stdout).toContain(`the METRICS path src/app.ts exists at ${posix(path.join(dir, 'src/app.ts'))} but is not a regular file, so it cannot be measured. Ask the owner which file METRICS should name\n`);
+    expect(out.stdout).not.toMatch(/not found|Restore|restore|Measure/);
+    expect(json(dir, '--ci').gateRepair?.items).toMatchObject([{ unmeasuredFile: 'src/app.ts', measure: null }]);
+  });
+
+  it('a METRICS path that is a directory only where else the gate could look gets no restore advice or Measure command', TIMEOUT, () => {
+    // Under the directory that holds .ai, then under its repo root.
+    for (const [aiDir, from] of [['.ai', 'other'], ['sub/.ai', 'sub']]) {
+      const dir = repo({ 'src/app.ts/keep.txt': '', [`${from}/keep.txt`]: '' }, { aiDir, ceilings: ['app_loc: 9 / 5 [lines]'] });
+      const cwd = path.join(dir, from);
+      const ai = posix(path.relative(cwd, path.join(dir, aiDir)));
+      for (const mode of [['--auto-measure', '--ci'], ['--ci']]) {
+        const out = evidence(cwd, ...mode, '--ai-dir', ai);
+        expect(out.status).toBe(1);
+        expect(out.stdout).toContain(`src/app.ts was not found at ${posix(path.join(cwd, 'src/app.ts'))}`);
+        expect(out.stdout).toContain(`It does exist at ${posix(path.join(dir, 'src/app.ts'))}, but not as a regular file`);
+        expect(out.stdout).toContain('Ask the owner which file METRICS should name and which directory the gate runs from\n');
+        expect(out.stdout).not.toMatch(/Restore|restore|wrong directory|Measure/);
+      }
+    }
+  });
+
+  it('a directory at the METRICS path does not hide the file elsewhere, which Measure can measure', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts': body(1), 'sub/src/app.ts/keep.txt': '' }, { ceilings: ['app_loc: 9 / 5 [lines]'] });
+    const sub = path.join(dir, 'sub');
+    const out = evidence(sub, '--ci', '--ai-dir', '../.ai').stdout;
+    expect(out).toContain(`exists at ${posix(path.join(sub, 'src/app.ts'))} but is not a regular file. A file with that path does exist at ${posix(path.join(dir, 'src/app.ts'))}`);
+    expect(out).not.toMatch(/not found|Restore|restore/);
+    expect(run(measureOf(out), measureInOf(out)).status).toBe(0);
+  });
+
+  it("warns that another metric's directory can stop Measure with exit 2", TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts': body(1), 'src/b.ts/keep.txt': '' }, {
+      metrics: ['APP_LOC: src/app.ts', 'B_LOC: src/b.ts'],
+      ceilings: ['app_loc: 9 / 5 [lines]', 'b_loc: 1 / 5 [lines]'],
+    });
+    const out = evidence(dir, '--ci').stdout;
+    expect(out).toContain('Measure reads every METRICS path, and src/b.ts is not a regular file where it runs. Until the owner corrects that, Measure can exit 2 without checking any metric.');
+    expect(run(measureOf(out), dir).status).toBe(2);
+    fs.rmSync(path.join(dir, 'src/b.ts'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src/b.ts'), body(1));
+    const fixed = evidence(dir, '--ci').stdout;
+    expect(fixed).not.toContain('Measure reads every METRICS path');
+    expect(run(measureOf(fixed), dir).status).toBe(0);
+  });
+
+  it('says Measure can still fail on another metric, which it cannot find from its directory', TIMEOUT, () => {
+    const dir = repo({ 'src/a.ts': body(1), 'sub/src/b.ts': body(1) }, {
+      aiDir: 'sub/.ai', metrics: ['A: src/a.ts', 'B: src/b.ts'], ceilings: ['a: 9 / 5 [lines]', 'b: 9 / 5 [lines]'],
+    });
+    const args = ['--auto-measure', '--ci', '--ai-dir', 'sub/.ai'];
+    const out = evidence(dir, ...args);
+    expect(out.status).toBe(1);
+    expect(out.stdout).toContain('[ok] a: 2 / 5 [lines] -- PASS');
+    expect(out.stdout).toContain(`  Note:        Measure is for the metric in its own entry, so read that metric's line under Constraints. ${OTHER_METRICS}\n`);
+    const measured = run(measureOf(out.stdout), measureInOf(out.stdout));
+    expect(measured.stdout).toContain('[ok] b: 2 / 5 [lines] -- PASS');
+    expect(measured.stdout).toContain('[FAIL] a: 9 / 5 [lines] -- FAIL');
+    expect(measured.status).toBe(1);
+    expect(json(dir, ...args).gateRepair?.items[0].measure?.notes.join('\n')).toContain(OTHER_METRICS);
+  });
+
+  it('gives that note only when another metric can make Measure fail', TIMEOUT, () => {
+    const noteFor = (other: string, files: Record<string, string>, ...args: string[]): boolean => {
+      const dir = repo({ 'src/app.ts': body(1), ...files }, {
+        metrics: ['APP_LOC: src/app.ts', 'B_LOC: src/b.ts'], ceilings: ['app_loc: 9 / 5 [lines]', other],
+      });
+      const out = evidence(dir, '--ci', ...args).stdout;
+      // Measure passes unless the note says it might not.
+      expect(runSh(measureOf(out), dir).status).toBe(out.includes(OTHER_METRICS) ? 1 : 0);
+      return out.includes(OTHER_METRICS);
+    };
+    expect(noteFor('bundle_kb: 3 / 5 [KB]', {})).toBe(false); // passes on a number that will not change
+    expect(noteFor('b_loc: 3 / 5 [lines]', {})).toBe(false); // the same: it has no file to measure
+    expect(noteFor('b_loc: 3 / 5 [lines]', { 'src/b.ts': body(9) }, '--context', '{"b_loc":4}')).toBe(false); // supplied
+    expect(noteFor('bundle_kb: 7 / 5 [KB]', {})).toBe(true); // fails now and will again
+    expect(noteFor('b_loc: 3 / 5 [lines]', { 'src/b.ts': body(9) })).toBe(true); // passes until it is measured
+  });
+
+  it('adjusts a relative --config path in Measure', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts': body(1), 'sub/keep.txt': '', 'cfg/keep.txt': '' }, { ceilings: ['app_loc: 9 / 5 [lines]'] });
+    const out = evidence(path.join(dir, 'sub'), '--auto-measure', '--ci', '--ai-dir', '../.ai', '--config', '../cfg').stdout;
+    expect(rerunOf(out)).toMatch(/ --auto-measure --ci --ai-dir \.\.\/\.ai --config \.\.\/cfg$/);
+    expect(measureInOf(out)).toBe(posix(dir));
+    expect(measureOf(out)).toMatch(/ --auto-measure --ci --ai-dir \.ai --config cfg$/);
+    const measured = run(measureOf(out), measureInOf(out));
+    expect(measured.stdout).toContain('app_loc: 2 / 5 [lines] -- PASS');
+    expect(measured.status).toBe(0);
+  });
+
   it('--ai-dir sub/.ai: shows the file the gate measured (from the cwd), not the one beside the .ai dir', TIMEOUT, () => {
     const dir = repo({ 'src/app.ts': body(7), 'sub/src/app.ts': body(20) }, { aiDir: 'sub/.ai' });
     const args = ['--auto-measure', '--ci', '--ai-dir', process.platform === 'win32' ? 'sub\\.ai' : 'sub/.ai'];
@@ -373,7 +543,7 @@ describe('rerun command', () => {
     expect(quoteArg(`$x 'y'`)).toEqual({ text: `'$x '\\''y'\\'''`, posixOnly: true });
   });
 
-  it('repeats the flags that decide the verdict in a fixed order, and leaves out --format', () => {
+  it('repeats the flags that affect pass or fail, plus --config and --stale-threshold, in a fixed order, and leaves out --format', () => {
     const dir = repo({});
     const args = (...a: string[]): string => gateRerun(a, dir, dir).args;
     expect(args('--format', 'text', '--ci', '--auto-measure')).toBe('adf evidence --auto-measure --ci');

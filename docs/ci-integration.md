@@ -88,7 +88,15 @@ This means LOC limits, module size constraints, and any other metrics you define
 - `value === ceiling` — WARN (surfaces in report, does not block)
 - `value > ceiling` — FAIL (exits 1, blocks merge)
 
-A failing run ends with a repair block: the file, the measured number against its ceiling, the module that declares the ceiling, the smallest repair, the first test to run and the command to rerun the gate. Changing a ceiling is the owner's decision, not a repair. The pre-commit hook prints the same block, because both run `charter adf evidence`. See [`charter adf evidence`](./cli-reference.md#charter-adf-evidence).
+When a ceiling fails, text output ends with a repair block: the file, the measured number against its ceiling, the module that declares the ceiling, the smallest repair, the first test to run and the command to rerun the gate. Changing a ceiling is the owner's decision, not a repair. See [`charter adf evidence`](./cli-reference.md#charter-adf-evidence).
+
+The CI workflow runs `charter adf evidence` itself, so it prints this block. The generated pre-commit hook does too, unless `package.json` has a `verify:adf` script. Then the hook runs that script instead, and what it prints depends on the script:
+
+- One written by `charter setup` or `charter bootstrap` 3.0.0 or later prints the same block when its evidence check fails.
+- An older generated script runs evidence with `--format json`. Under Charter 3.0.0 or later, that JSON has the same lines in `gateRepair.lines`.
+- A custom script prints whatever it runs. If it does not run `charter adf evidence`, the hook prints no block and does not check ceilings.
+
+`charter setup` (except `--detect-only`) and `charter bootstrap` replace any other `verify:adf` script with the current one. That includes a custom script, and no backup is made.
 
 ### Example Evidence Output
 
