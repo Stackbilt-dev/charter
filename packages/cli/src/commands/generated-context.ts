@@ -1,4 +1,4 @@
-import { POINTER_CLAUDE_MD } from './adf';
+import { LEGACY_SESSION_START } from './pointer-templates';
 import { parseAdf } from '@stackbilt/adf';
 
 /** Identify the runtime artifact, not a hand-authored module named context.adf. */
@@ -13,11 +13,11 @@ export function isGeneratedContextModule(file: string, content: string, caseInse
       .every(key => lines.some(line => line.startsWith(`  ${key}: `)));
 }
 
-/** Remove one exact generated session preamble; leave additions and edits visible. */
+/**
+ * Remove one exact generated session preamble (written through 2.x, before the
+ * preflight block replaced it in #448); leave additions and edits visible.
+ */
 export function stripGeneratedPointerSession(file: string, content: string): string {
   if (file !== 'CLAUDE.md') return content;
-  const start = POINTER_CLAUDE_MD.indexOf('## Session Start\n');
-  const end = POINTER_CLAUDE_MD.indexOf('## Environment\n', start);
-  const session = POINTER_CLAUDE_MD.slice(start, end);
-  return content.replace(/\r\n/g, '\n').replace(session, '');
+  return content.replace(/\r\n/g, '\n').replace(LEGACY_SESSION_START, '');
 }

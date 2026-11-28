@@ -23,13 +23,9 @@ import type { AdfDocument, PatchOperation, MigrationItem, MigrationPlan, Trigger
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
+import { POINTER_CLAUDE_MD_HYBRID, pointerTemplateFor } from './pointer-templates';
+import { withoutPreflightLines } from './preflight-block';
 import {
-  POINTER_CLAUDE_MD,
-  POINTER_CLAUDE_MD_HYBRID,
-  POINTER_CURSORRULES,
-  POINTER_AGENTS_MD,
-  POINTER_GEMINI_MD,
-  POINTER_COPILOT_MD,
   CHARTER_OWNED_MARKERS,
   MODULE_INDEX_START,
   MODULE_INDEX_END,
@@ -100,23 +96,6 @@ export function discoverAgentConfigFiles(): string[] {
   return found;
 }
 
-
-/**
- * The pointer template for a file name, or undefined when it has none. Resolved at
- * call time, not module load: the CLI loads index -> doctor -> adf -> adf-migrate,
- * so adf.ts's constants are still undefined while this module initialises (#355).
- */
-function pointerTemplateFor(baseName: string): string | undefined {
-  const templates: Record<string, string> = {
-    'CLAUDE.md': POINTER_CLAUDE_MD,
-    '.cursorrules': POINTER_CURSORRULES,
-    'agents.md': POINTER_AGENTS_MD,
-    'AGENTS.md': POINTER_AGENTS_MD,
-    'GEMINI.md': POINTER_GEMINI_MD,
-    'copilot-instructions.md': POINTER_COPILOT_MD,
-  };
-  return templates[baseName];
-}
 
 // ============================================================================
 // Command Entry
@@ -303,7 +282,8 @@ export function migrateSource(
   }
 
   const lines = content.split('\n');
-  const sections = parseMarkdownSections(content);
+  // A copied preflight block is Charter's text, never a rule; edits inside it are the user's (#448).
+  const sections = parseMarkdownSections(withoutPreflightLines(content));
 
   // Load existing ADF for dedup
   let existingAdf: AdfDocument | undefined;

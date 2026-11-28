@@ -8,7 +8,7 @@ import { bootstrapCommand } from '../commands/bootstrap';
 import { isCaseInsensitiveDir } from '../commands/adf-manifest-register';
 import { contextRefreshCommand } from '../commands/context-refresh';
 import { doctorCommand } from '../commands/doctor';
-import { POINTER_CLAUDE_MD, POINTER_CLAUDE_MD_HYBRID } from '../commands/adf';
+import OLD_POINTERS from './fixtures/pointers.v2.1.0.json';
 import { isGeneratedContextModule, stripGeneratedPointerSession } from '../commands/generated-context';
 
 const options: CLIOptions = { configPath: '.charter', format: 'json', ciMode: false, yes: true };
@@ -110,6 +110,10 @@ describe('generated context does not become routed instructions (#401)', () => {
     expect(isGeneratedContextModule('context.adf', generated + '\n📐 RULES:\n  - My custom instructions\n')).toBe(false);
   });
 });
+
+// The section 2.x generated; #448 replaced it, but existing pointers still carry it.
+const POINTER_CLAUDE_MD = OLD_POINTERS['CLAUDE.md'];
+const POINTER_CLAUDE_MD_HYBRID = OLD_POINTERS['CLAUDE.md (hybrid)'];
 
 describe('canonical pointer session exclusion', () => {
   it.each([POINTER_CLAUDE_MD, POINTER_CLAUDE_MD_HYBRID])('removes only one exact generated block and leaves additions', template => {

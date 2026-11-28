@@ -7,6 +7,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { stripGeneratedPointerSession } from './generated-context';
+import { withoutPreflightLines } from './preflight-block';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
@@ -619,9 +620,10 @@ export async function doctorCommand(options: CLIOptions, args: string[] = []): P
       // Same ownership test as before the record: no banner and no pointer marker.
       const nonPointerFiles = managed.filter(r => !r.evidence.banner && r.evidence.pointerMarkers.length === 0).map(r => r.file);
       // Bloat and cold start look at pointers only: resolved pointer, and pointer-shaped on disk.
+      // Generated preflight lines are neither bloat nor orientation (#448); edits to them stay visible.
       const pointerFiles = managed
         .filter(r => r.mode === 'pointer' && r.evidence.inferredMode === 'pointer')
-        .map(r => ({ file: r.file, content: fs.readFileSync(r.file, 'utf-8') }));
+        .map(r => ({ file: r.file, content: withoutPreflightLines(fs.readFileSync(r.file, 'utf-8')) }));
       if (nonPointerFiles.length > 0) {
         checks.push({
           name: 'adf agent config',

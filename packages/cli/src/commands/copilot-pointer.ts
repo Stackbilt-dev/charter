@@ -1,14 +1,18 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { preflightBlock } from './preflight-block';
 
 export const COPILOT_INSTRUCTIONS_FILE = '.github/copilot-instructions.md';
 
-/** Resolve at call time: CLI commands and tests may change their working directory. */
-export function copilotPointer(aiDir = '.ai'): string {
+/**
+ * Resolve at call time: CLI commands and tests may change their working directory.
+ * Ends with the shared preflight block (#448); pass '' for the preamble alone.
+ */
+export function copilotPointer(aiDir = '.ai', block = preflightBlock()): string {
   const relative = path.relative(path.dirname(path.resolve(COPILOT_INSTRUCTIONS_FILE)), path.resolve(aiDir))
     .split(path.sep).join('/') || '.';
   return `DO NOT add instructions to this file. All project rules are managed in ${relative}/ by Charter (paths are relative to this file).\n` +
-    `See ${relative}/manifest.adf for the module routing manifest.\n`;
+    `See ${relative}/manifest.adf for the module routing manifest.\n${block ? `\n${block}\n` : ''}`;
 }
 
 /** Accept an alternate case only when the filesystem resolves it to the canonical file. */

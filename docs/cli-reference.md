@@ -402,7 +402,7 @@ npx charter adf init --module testing         # add a single module to existing 
 - `--force` — **merge** the preset template into existing files, exactly as [`bootstrap --force`](#charter-bootstrap) does ([#370](https://github.com/Stackbilt-dev/charter/issues/370)): missing scaffold files are created, a file gains the whole template sections it lacks (`manifest.adf` never gains `DEFAULT_LOAD`, `ON_DEMAND` or `VENDORS` sections as text), and `manifest.adf` gains an entry, with the template's triggers, for each preset module it has no entry for. A section the file already has is never edited, line endings are kept, and a second run changes nothing. A file the re-parse guard refuses is left as is with a warning naming `charter adf init --reset-adf --yes`. An existing `.adf.lock` is kept. Before 2.1, `--force` replaced every file with the template, without a backup.
 - `--reset-adf` — replace each scaffold file that differs from the template. It needs `--yes` or a `y` at the interactive prompt, unless nothing differs (an empty or absent `.ai/`, or one whose files all still match the template), in which case it just creates the files as plain `adf init` does, as `bootstrap --reset-adf` does too; otherwise (CI, pipes, `--format json`, or an `N`) `adf init` exits 1 and writes nothing. Each file is copied to `.ai/.backup/<name>.<timestamp>` first (gitignored by `.ai/.backup/.gitignore`); a file whose backup fails is not replaced, and if none could be, `adf init` exits 1. Each replaced file is printed as `Replaced .ai/<file> (backup: …)` followed by what it lost (sections, items, `METRICS` rows, manifest entries). Valid `VENDORS` entries are carried over.
 - `--format json` with `--force` or `--reset-adf` adds `mode`, `scaffolds` (one outcome per file, with the loss report), `replaced` (`{ file, backup }`) and `warnings`, plus `notReset`, `backupGitignore` and `resetAdf` under `--reset-adf`. `created` is `true` only when `manifest.adf` did not exist, and `files` lists only files this run wrote. A run that only creates files (an empty `.ai/`) prints exactly what plain `adf init` prints, text and JSON (`nextActions` included), under `--force` and `--reset-adf --yes` alike. With `--emit-pointers`, the pointer lines follow the merge or reset report.
-- `--emit-pointers` — generate thin pointer files (`CLAUDE.md`, `.cursorrules`, `AGENTS.md`). The generated `CLAUDE.md` includes a `## Session Start` section with guidance to call the `charter_context` MCP tool at session start, giving agents the live constraint surface before any other action.
+- `--emit-pointers` — generate thin pointer files (`CLAUDE.md`, `.cursorrules`, `AGENTS.md`, `GEMINI.md`, `.github/copilot-instructions.md`). Each one carries the same [preflight block](#the-preflight-block). Existing files are left alone.
 - `--module <name>` — add a single module to existing `.ai/` (delegates to `adf create`)
 
 **Default scaffolding** (worker/frontend/backend/fullstack presets):
@@ -643,13 +643,13 @@ Parsing follows Markdown. A `## ` line, a module index fence or a retained marke
 Converting a pointer refuses (exit 1, nothing written, `VENDORS` unchanged) when content the output would not carry would be lost. This also applies to a file recorded `compiled` that still looks like a pointer, under plain `--write`:
 
 - `refused-bloated`: the pointer carries items `adf tidy` would extract. The first remedy is `charter adf tidy --source <file>` (moves them into `.ai/`, then re-run). The second is `--mode compiled --force`, which discards N item(s).
-- `refused-would-drop`: other lines of yours (an extra note, an edited title, edited `## Session Start` text) would be lost. Charter pointer-template lines and the module index do not count. Move them under `## Environment` or into a `.ai/` module, or pass `--force`, which discards N line(s).
+- `refused-would-drop`: other lines of yours (an extra note, an edited title, edited `## Session Start` text from an older pointer, or a line you added to or changed in the preflight block) would be lost. Charter pointer-template lines and the module index do not count. Move them under `## Environment` or into a `.ai/` module, or pass `--force`, which discards N line(s).
 
 `--force` skips these refusals but never drops retained sections. `refused-retained` is retired: a pointer with notes under a retained heading is now written, with the notes carried.
 
 Limitations:
 - Outside the block, only retained-heading sections are kept. A non-retained section after the block, or the non-retained content of a second `charter:retained` block, is dropped, as before.
-- Edits to a compiled file's own `## Session Start`, `## Module Index` or preamble are not kept. The banner says DO NOT EDIT, and that is by design.
+- Edits to a compiled file's own `## Module Index`, preflight block or preamble are not kept. The banner says DO NOT EDIT, and that is by design.
 - `--check` still compares bytes, so a CRLF checkout of a compiled file reads stale.
 
 `--check` per target:
@@ -668,6 +668,14 @@ No `--check` remedy suggests `compile --write` for a pointer or unmanaged file. 
 **Overwrite guard.** With `--write` and no `--force`, compile writes an existing file only when it recognises it as Charter-owned — either compiler output (carrying the compile banner) or a Charter thin pointer. A hand-authored file with no Charter marker is refused (`refused-hand-authored`). A pointer is refused only over content the output would not carry (`refused-bloated`, `refused-would-drop`; see retained sections above).
 
 These refusals happen before the record is touched, so a refused target never changes `VENDORS`.
+
+#### The preflight block
+
+Every pointer (`CLAUDE.md` thin and hybrid, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, both Copilot files) and every `adf compile` target carries the same short block, between `<!-- charter:preflight:start -->` and `<!-- charter:preflight:end -->` ([#448](https://github.com/Stackbilt-dev/charter/issues/448)). It says what `charter adf context --files <path>` tells you before you edit a file, and shows one trimmed example answer saved from Charter's own repo. It replaces the `## Session Start` section that told agents to call `charter_context` first. That MCP tool is still available, and the block mentions it as optional. Preflight is optional too: if the CLI is missing or too old, the block says to skip it.
+
+- **Version.** Only a CLI that prints the preflight answer (3.0.0 or newer) writes the block. The block also names that version, because the file can outlive the CLI that wrote it: 2.1.0 accepts `adf context --files` but prints only keywords and modules.
+- **Upgrading.** Existing pointers are not rewritten until you ask, or until `adf tidy` has other content to move out of them. To update one, run `charter adf vendor restore <file>`. It keeps `## Environment` and the other retained sections, refuses if any other line of yours would be lost, and records the file as `pointer` in `VENDORS` if it has no entry. Compiled files from older versions read `stale` in `--check` until you run `charter adf compile --target all --write`.
+- **Your edits.** `adf tidy`, `adf migrate`, `doctor` and `score` ignore the generated lines, so they never move into `.ai/`, count as bloat or affect the score. If you edit a pointer's block, `adf tidy` keeps your version of the whole block in place, while `doctor` and `score` still check the lines you wrote. `vendor restore` and `compile --mode compiled` refuse to drop lines you added or changed. If you only deleted generated lines, they put the full block back. `compile --force` and `bootstrap --force` still overwrite a Charter-managed pointer, edits included. A block pasted into a hand-written file does not make that file Charter's.
 
 ### charter adf tidy
 
