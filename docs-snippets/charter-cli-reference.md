@@ -198,6 +198,10 @@ npx charter adf evidence --context-file metrics.json
 
 **CI mode:** exits 1 on any constraint failure. Warnings (at boundary) surface in the report but do not fail the build.
 
+When a constraint fails, text output ends with a repair block: the measured file, the number against its ceiling, the module that declares the ceiling, the smallest repair, the first test to run (or `unknown`) and the exact command to rerun. Changing a ceiling is the owner's decision, not a repair. JSON has the same block in `gateRepair.lines`. If the failing number came from inline `--context`, replace the old value in the rerun command with the real new one before running it.
+
+The CI workflow prints this block. The generated pre-commit hook does too, unless `package.json` has a `verify:adf` script, which it runs instead. The script that `charter setup` and `charter bootstrap` now write prints the same block. An older generated script prints JSON, with the same lines in `gateRepair.lines`. A custom script prints whatever it runs. If it does not run `charter adf evidence`, the hook prints no block and does not check ceilings.
+
 Output includes constraint results, weight summary (load-bearing / advisory / unweighted), sync status, advisory-only warnings, and a `nextActions` array.
 When stale baselines are detected, JSON output includes `staleBaselines` entries with `baseline`, `current`, `delta`, `recommendedCeiling`, and `rationaleRequired`.
 

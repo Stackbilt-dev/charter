@@ -550,6 +550,35 @@ npx charter adf evidence --context-file metrics.json
 
 **CI mode:** exits 1 on any constraint failure. Warnings (at boundary) surface in the report but do not fail the build.
 
+**Repair block** ([#448](https://github.com/Stackbilt-dev/charter/issues/448)): when a constraint fails, with or without `--ci`, text output ends with how to repair it. Passing and warning runs print no block.
+
+```
+  Repair
+  ------
+  Source:      src/app.ts
+  Measured:    app_loc 6/5 [lines]
+  Declared in: .ai/core.adf
+  Repair:      remove 1 line or extract it to another module (this file must end up 1 line shorter, counting any import you add)
+  Run first:   pnpm exec vitest run src/app.test.ts (calls greet (2))
+
+  Ceiling:     Changing a ceiling is the owner's decision, not a repair. Do not raise it to pass this gate.
+  Rerun:       node node_modules/@stackbilt/cli/dist/bin.js adf evidence --auto-measure --ci
+```
+
+- There is one entry per measured file, however many of its ceilings fail, with the number of lines that meets all of them. `Source` and `Measured` are the file and number the gate used, so they match the verdict with any `--ai-dir` or working directory. From a subdirectory, `Source` also gives the path from the repo root.
+- A number that did not come from measuring a file gets its own entry, which says `no file was measured` and why: the number is written in the module, it was supplied by `--context` or `--context-file`, its METRICS file was not found, or `--auto-measure` was not used. No line count is given for it.
+- A value from inline `--context` is repeated in `Rerun` (and `Measure`). When the failing number came from there, a `Note` says the command fails again as printed: after the repair, replace the old value with the real new one before running it. `--context-file` needs no such note, because `Rerun` reads the file again, so put the new value in the file. When both flags are given, `--context-file` wins and `--context` is ignored.
+- When a METRICS file was not found, `Repair` shows the full path the gate tried. METRICS paths are read from the directory the command runs in. If a file with the same path exists under the directory that holds the `.ai/` directory, or under that directory's repo root, `Repair` says where and that the run probably looked from the wrong directory. It cannot prove that it is the same file, so it also says what to do if it is not. If different files exist in both places, it says to ask the owner which directory the gate runs from, and gives no `Measure` command.
+- When a METRICS path exists but is not a regular file (a directory, for example), `Repair` says so instead of calling it missing. If no regular file is found in any of those places, it says to ask the owner which file METRICS should name, with no restore advice and no `Measure` command.
+- `Measure` appears when `Rerun` would not measure the file: the run had no `--auto-measure`, or it looked from the wrong directory. It is the same command with `--auto-measure`. `Measure in` gives the directory to run it from when that is not the current one, with relative `--ai-dir`, `--context-file` and `--config` paths adjusted to match. A `Note` says that `Rerun` repeats the original run and can fail again. `Measure` is for the metric in its own entry. Another `Note` appears when other metrics could still make the command fail, or when a METRICS path that is not a regular file could stop it with exit 2. In JSON it is `measure` on the item (`null` when there is none).
+- `Run first` uses the preflight answer's test ranking (see `charter adf context --files` below) and is `unknown (...)` without direct evidence. It gives a command only when the repo root has a `pnpm-lock.yaml` and its `package.json` depends on vitest. Otherwise it names the test file.
+- `Rerun` starts the CLI file that just ran, with `node`, so it needs no global `charter` and no particular package manager. It repeats the flags that affect pass or fail. It also repeats `--config` and `--stale-threshold`, which do not. `--format` is left out, and so is an inline `--context` that `--context-file` overrides. The path is relative to the current directory when the CLI is inside the repo, and absolute otherwise. Under Yarn Plug'n'Play it is `yarn charter` where `@stackbilt/cli` is a declared dependency. When Charter cannot tell how it was started, it says so and prints only the arguments. `Note` lines cover anything else that affects the rerun, such as a missing `--ci` or shell-specific quoting. `Run from` appears when the command must run in a subdirectory.
+- For a failing metric, the stale-baseline warning in text output no longer recommends a higher ceiling.
+- JSON adds `gateRepair` on failing runs: `items`, `ceilingNote`, `rerun` and `lines` (exactly the text block). Every existing key and value is unchanged. That includes `staleBaselines[].recommendedCeiling` and the `metrics recalibrate` entry in `nextActions`, so for a failing metric `ceilingNote` says that neither is a repair.
+- If the block cannot be built, it says so. The verdict and exit code do not change.
+- A METRICS source that exists but cannot be read (a directory, for example) still stops the command with exit 2 and no verdict. The error now names the metric and the file.
+- The CI workflow runs this command, so it prints the block. The generated pre-commit hook does too, unless `package.json` has a `verify:adf` script, which it runs instead. The script that `charter setup` and `charter bootstrap` now write runs this command with `--format text`, so it prints the same block. An older generated script with `--format json` has the same lines under `gateRepair.lines`. A custom script prints whatever it runs. If it does not run `charter adf evidence`, the hook prints no block and does not check ceilings. `charter setup` (except `--detect-only`) and `charter bootstrap` replace any other `verify:adf` script with the current one. That includes a custom script, and no backup is made.
+
 Output includes constraint results, weight summary (load-bearing / advisory / unweighted), sync status, advisory-only warnings, and a `nextActions` array.
 
 ### charter adf metrics recalibrate
