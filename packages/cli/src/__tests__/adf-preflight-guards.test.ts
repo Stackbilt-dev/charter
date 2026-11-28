@@ -119,7 +119,10 @@ function spellings(root: string, rel: string): string[] {
   return out;
 }
 
-describe('absolute and Windows-style --files paths (fixture under Users/...)', () => {
+// Each test runs up to ten full preflight answers (git, and a graph scan on this repo); slow under parallel load.
+const PREFLIGHT_TIMEOUT = 30_000;
+
+describe('absolute and Windows-style --files paths (fixture under Users/...)', { timeout: PREFLIGHT_TIMEOUT }, () => {
   it('give the same rules, ceilings and module set as the relative path', () => {
     const root = setupRepo();
     const expected = runJson(['--files', 'src/billing/ledger.ts']);
@@ -145,7 +148,7 @@ describe('absolute and Windows-style --files paths (fixture under Users/...)', (
   });
 });
 
-describe('this repo: absolute paths through the preflight', () => {
+describe('this repo: absolute paths through the preflight', { timeout: PREFLIGHT_TIMEOUT }, () => {
   it('.github/workflows/ci.yml given absolutely: nothing binds (no false typed-data-access rules)', () => {
     process.chdir(repoRoot);
     for (const spelling of spellings(repoRoot, '.github/workflows/ci.yml')) {
