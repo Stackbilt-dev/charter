@@ -58,7 +58,10 @@ function writeFile(rel: string, content: string): void {
   fs.writeFileSync(file, content);
 }
 
-describe.skipIf(!BASH)('scripts/smart-commit.sh', () => {
+// Each case spawns bash and several git processes, slow on Windows under load.
+const SPAWN_TIMEOUT = 60_000;
+
+describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, () => {
   beforeEach(() => {
     repo = fs.mkdtempSync(path.join(os.tmpdir(), 'smart-commit-'));
     git('init', '-q', '-b', 'main');
@@ -69,7 +72,7 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', () => {
     writeFile('README.md', '# fixture\n');
     git('add', '-A');
     git('commit', '-q', '-m', 'chore: init', '--no-verify');
-  });
+  }, SPAWN_TIMEOUT);
 
   afterEach(() => {
     fs.rmSync(repo, { recursive: true, force: true });
