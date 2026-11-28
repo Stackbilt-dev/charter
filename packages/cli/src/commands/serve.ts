@@ -30,6 +30,7 @@ import {
 import { analyze as analyzeBlast, BlastInputSchema } from '@stackbilt/blast';
 import { generateBrief } from './context';
 import { contextRefreshCommand } from './context-refresh';
+import { assessSnapshotFreshness } from './git-fingerprint';
 import { projectContextContent, resolveProjectContext } from './project-context';
 import {
   analyze as analyzeSurface,
@@ -135,7 +136,7 @@ export function registerTools(server: McpServer, aiDir: string, options: CLIOpti
     'charter_context',
     {
       description:
-        'Returns the current `.ai/context.snapshot.json` payload as structured JSON. Set refresh=true to run `charter context-refresh` first, then return the refreshed snapshot.',
+        'Returns the current `.ai/context.snapshot.json` payload as structured JSON, with `stale`/`staleReasons` computed against the live git branch, HEAD and dirty files. Set refresh=true to run `charter context-refresh` first, then return the refreshed snapshot.',
       inputSchema: CharterContextInputSchema.shape,
     },
     async (rawInput: unknown) => {
@@ -655,7 +656,7 @@ export async function loadCharterContextSnapshot(
   options: CLIOptions,
   aiDir: string,
   input?: CharterContextInput,
-): Promise<{ refreshed: boolean; snapshotPath: string; snapshot: unknown }> {
+): Promise<{ refreshed: boolean; snapshotPath: string; snapshot: unknown; stale: boolean; staleReasons: string[] }> {
   const refresh = input?.refresh ?? false;
   const snapshotPathAbs = path.join(aiDir, 'context.snapshot.json');
   const snapshotPathRel = path.relative(process.cwd(), snapshotPathAbs);
@@ -702,9 +703,18 @@ export async function loadCharterContextSnapshot(
     );
   }
 
+  // #440: never serve a stale snapshot as fresh. Recompute against the live repo
+  // that holds aiDir (not process.cwd(), which may be elsewhere with an absolute --ai-dir).
+  const { stale, staleReasons } = assessSnapshotFreshness(snapshot, path.resolve(aiDir));
+  if (snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)) {
+    snapshot = { ...(snapshot as Record<string, unknown>), stale, staleReasons, staleCheckedLive: true };
+  }
+
   return {
     refreshed: refresh,
     snapshotPath: snapshotPathRel,
     snapshot,
+    stale,
+    staleReasons,
   };
 }
