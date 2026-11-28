@@ -24,13 +24,13 @@ import {
   applyPatches,
   parseManifest,
   bundleModules,
-  validateConstraints,
   evaluateEvidence,
 } from '@stackbilt/adf';
 import { analyze as analyzeBlast, BlastInputSchema } from '@stackbilt/blast';
 import { generateBrief } from './context';
 import { contextRefreshCommand } from './context-refresh';
 import { projectContextContent, resolveProjectContext } from './project-context';
+import { computeProjectState, formatProjectState } from './project-state';
 import {
   analyze as analyzeSurface,
   SurfaceInputSchema,
@@ -213,38 +213,16 @@ export function registerTools(server: McpServer, aiDir: string, options: CLIOpti
   server.registerTool(
     'getProjectState',
     {
-      description: 'Returns evidence metrics and constraint validation results from the project\'s ADF state.',
+      description: 'Returns evidence metrics and constraint validation results from the project\'s ADF state. METRICS sources are measured live, as `adf evidence --auto-measure` does; values with no measurable source are labelled static.',
     },
     async () => {
       try {
-        const manifest = loadManifest(aiDir);
-        const allModulePaths = [
-          ...manifest.defaultLoad,
-          ...manifest.onDemand.map(m => m.path),
-        ];
-        const lines: string[] = ['## Project State\n'];
-
-        // Constraint validation
-        for (const modPath of allModulePaths) {
-          const fullPath = path.join(aiDir, modPath);
-          if (!fs.existsSync(fullPath)) continue;
-          const doc = parseAdf(fs.readFileSync(fullPath, 'utf-8'));
-          const result = validateConstraints(doc);
-          const failing = result.constraints.filter(c => c.status === 'fail' || c.status === 'warn');
-          if (failing.length > 0) {
-            lines.push(`### ${modPath} — ${failing.length} issue(s)`);
-            for (const c of failing) {
-              lines.push(`- [${c.status.toUpperCase()}] ${c.message}`);
-            }
-            lines.push('');
-          }
-        }
-
-        if (lines.length === 1) {
-          lines.push('All constraints pass — no violations detected.');
-        }
-
-        return { content: [{ type: 'text' as const, text: lines.join('\n') }] };
+        // Measured live, as `adf evidence --auto-measure` does (#441).
+        const state = computeProjectState(aiDir, loadManifest(aiDir));
+        return {
+          content: [{ type: 'text' as const, text: formatProjectState(state) }],
+          structuredContent: { ...state },
+        };
       } catch (err) {
         return { content: [{ type: 'text' as const, text: `Error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
       }
