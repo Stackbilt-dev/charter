@@ -29,6 +29,8 @@ export interface CompileOptions {
   aiDir: string;
   /** Display path used in the module index entries — should be cwd-relative (e.g. '.ai'). Defaults to the last segment of aiDir. */
   displayAiDir?: string;
+  /** Text written verbatim between the title/role and the first module section, for every target. Omitted or '' adds nothing. */
+  preamble?: string;
   /** File reader injection — allows DI for testing without disk access */
   readFile: (path: string) => string;
 }
@@ -144,7 +146,7 @@ export function compileAdf(options: CompileOptions): CompileResult {
   }
 
   const config = TARGET_CONFIGS[target];
-  const output = renderToVendorFormat(config, manifest, defaultSections, manifest.onDemand, displayAiDir);
+  const output = renderToVendorFormat(config, manifest, defaultSections, manifest.onDemand, displayAiDir, options.preamble);
 
   return {
     target,
@@ -164,6 +166,7 @@ function renderToVendorFormat(
   defaultSections: AdfSection[],
   onDemandModules: ManifestModule[],
   displayAiDir: string,
+  preamble?: string,
 ): string {
   const lines: string[] = [];
 
@@ -178,6 +181,11 @@ function renderToVendorFormat(
   // Role / description from manifest if present
   if (manifest.role) {
     lines.push(`> ${manifest.role}`);
+    lines.push('');
+  }
+
+  if (preamble) {
+    lines.push(preamble);
     lines.push('');
   }
 

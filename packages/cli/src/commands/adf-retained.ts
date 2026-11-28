@@ -28,10 +28,12 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { findCodeFences } from '@stackbilt/adf';
 import { readRetainedSections } from './adf-tidy';
 import { inferVendorMode, linesRestoreWouldDrop } from './adf-vendor';
 import type { VendorFile } from './adf-vendor';
 import { divergentRetainedHeadings, isTemplateRetainedSection } from './adf-compile';
+import { withoutPristineBlocks } from './preflight-block';
 
 export const RETAINED_START = '<!-- charter:retained:start -->';
 export const RETAINED_END = '<!-- charter:retained:end -->';
@@ -112,8 +114,6 @@ interface Section {
   end: number;
 }
 
-const OPEN_FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
-const CLOSE_FENCE_RE = /^ {0,3}(`{3,}|~{3,})\s*$/;
 const H2_RE = /^ {0,3}## /;
 
 interface CodeMask {
@@ -126,23 +126,9 @@ interface CodeMask {
 /** Mark the lines of [from, to) that are inside ``` or ~~~ fences. */
 function codeMask(lines: readonly string[], from = 0, to = lines.length): CodeMask {
   const mask = new Array<boolean>(lines.length).fill(false);
-  let fence: string | null = null;
-  for (let i = from; i < to; i++) {
-    const line = lines[i];
-    if (fence === null) {
-      const m = OPEN_FENCE_RE.exec(line);
-      // A backtick fence's info string may not contain a backtick (CommonMark).
-      if (m && !(m[1][0] === '`' && line.slice(line.indexOf(m[1]) + m[1].length).includes('`'))) {
-        fence = m[1];
-        mask[i] = true;
-      }
-      continue;
-    }
-    mask[i] = true;
-    const c = CLOSE_FENCE_RE.exec(line);
-    if (c && c[1][0] === fence[0] && c[1].length >= fence.length) fence = null;
-  }
-  return { mask, open: fence !== null };
+  const fences = findCodeFences(lines, from, to);
+  for (const f of fences) mask.fill(true, f.start, f.end);
+  return { mask, open: fences.some(f => f.open) };
 }
 
 const isH2Line = (line: string): boolean => H2_RE.test(line);
@@ -263,7 +249,7 @@ function legacySections(lines: string[], code: CodeMask, from: number, to: numbe
   for (const s of sectionsOf(lines, code, from, to)) {
     if (!isRetained(s.heading) || GENERATED_HEADING_RE.test(s.heading) || s.heading === '## Module Index') continue;
     const span = spans.find(sp => s.start > sp.start && s.start < sp.end);
-    const text = trimBlankEdges(lines.slice(s.start, s.end)).join('\n');
+    const text = trimBlankEdges(withoutBlocks(lines.slice(s.start, s.end))).join('\n');
     if (ctx.fresh.includes(text)) continue;
     if (ctx.aiLines.has(s.heading)) {
       skipped.push(s.heading);
@@ -278,8 +264,11 @@ function legacySections(lines: string[], code: CodeMask, from: number, to: numbe
   return { carry, skipped, ambiguous };
 }
 
+/** Carried lines without any unedited preflight block: the output has its own (#448). */
+const withoutBlocks = (lines: string[]): string[] => withoutPristineBlocks(lines.join('\n')).split('\n');
+
 const sectionLines = (lines: string[], s: Section): string[] =>
-  lines.slice(s.start, s.end).filter(l => !isRetainedEnd(l) && !isNote(l));
+  withoutBlocks(lines.slice(s.start, s.end)).filter(l => !isRetainedEnd(l) && !isNote(l));
 
 function newBlock(body: string[]): string {
   return [RETAINED_START, RETAINED_NOTE, '', ...body, RETAINED_END].join('\n') + '\n';
@@ -393,7 +382,7 @@ export function composeCompiled(fresh: string, existing: string | null, file: st
     const closed = end >= 0;
     if (!closed) end = lines.length;
     for (let i = start; i < Math.min(end + 1, lines.length); i++) removed.add(i);
-    const inner = lines.slice(start + 1, end);
+    const inner = withoutBlocks(lines.slice(start + 1, end));
     const blockBody = trimBlankEdges(inner.filter(l => !isNote(l)));
     const before = legacySections(lines, fullCode, 0, start, ctx);
     const after = closed ? legacySections(lines, codeMask(lines, end + 1), end + 1, lines.length, ctx) : { carry: [], skipped: [], ambiguous: [] };
@@ -406,9 +395,10 @@ export function composeCompiled(fresh: string, existing: string | null, file: st
     blockOther = blockOtherOf(blockBody);
     source = 'block';
     // The block is copied from disk as it stands, so an edit inside it can never
-    // make --check stale (C1). It is rebuilt only to take in unfenced sections.
+    // make --check stale (C1). Only a second copy of the generated preflight block
+    // is dropped. It is rebuilt only to take in unfenced sections.
     if (unfenced.length === 0) {
-      const raw = lines.slice(start, closed ? end + 1 : end);
+      const raw = withoutBlocks(lines.slice(start, closed ? end + 1 : end));
       while (!closed && raw.length > 1 && raw[raw.length - 1].trim() === '') raw.pop();
       block = (closed ? raw : [...raw, RETAINED_END]).join('\n') + '\n';
     }
@@ -426,7 +416,7 @@ export function composeCompiled(fresh: string, existing: string | null, file: st
       // not carried even when the user added a second section of that name (#364).
       const divergent = new Set(divergentRetainedHeadings(normalized, file).filter(h => h !== '## Module Index'));
       body = joinSections(sectionsOf(lines, fullCode)
-        .filter(s => divergent.has(s.heading) && !isTemplateRetainedSection(file, s.heading, lines.slice(s.start + 1, s.end)))
+        .filter(s => divergent.has(s.heading) && !isTemplateRetainedSection(file, s.heading, withoutBlocks(lines.slice(s.start + 1, s.end))))
         .map(take));
       source = 'pointer';
     } else {

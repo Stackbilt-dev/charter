@@ -7,6 +7,7 @@ import { run } from '../index';
 import { scoreCommand, buildBadgePayload, gradeToColor } from '../commands/score';
 import type { BadgePayload } from '../commands/score';
 import { POINTER_CLAUDE_MD } from '../commands/adf';
+import OLD_POINTERS from './fixtures/pointers.v2.1.0.json';
 
 const baseOptions: CLIOptions = {
   configPath: '.charter',
@@ -268,13 +269,16 @@ Hostname with port: localhost:3000
     expect(broken.some((b: string) => b === 'localhost:3000')).toBe(false);
   });
 
-  it.each(['.ai', '.context'])('does not penalize the generated optional snapshot fallback in %s', async (aiDir) => {
+  it.each([
+    ['.ai', 'old', OLD_POINTERS['CLAUDE.md']], ['.context', 'old', OLD_POINTERS['CLAUDE.md']],
+    ['.ai', 'new', POINTER_CLAUDE_MD], ['.context', 'new', POINTER_CLAUDE_MD],
+  ])('does not penalize the generated optional snapshot fallback or the preflight example in %s (%s pointer)', async (aiDir, _age, pointer) => {
     const tmp = createTempRepo();
     process.chdir(tmp);
     fs.mkdirSync(path.join(tmp, aiDir));
     fs.writeFileSync(path.join(tmp, aiDir, 'manifest.adf'), 'ADF: 0.1\nDEFAULT_LOAD:\n  - core.adf\n');
     fs.writeFileSync(path.join(tmp, aiDir, 'core.adf'), 'ADF: 0.1\nTASK: Test repository\n');
-    fs.writeFileSync(path.join(tmp, 'CLAUDE.md'), POINTER_CLAUDE_MD.replaceAll('.ai/', `${aiDir}/`));
+    fs.writeFileSync(path.join(tmp, 'CLAUDE.md'), pointer.replaceAll('.ai/', `${aiDir}/`));
 
     const { report } = await captureJson(() => scoreCommand(baseOptions, ['--ai-dir', aiDir]));
 
@@ -298,7 +302,7 @@ Hostname with port: localhost:3000
   it('does not exempt the same snapshot fallback in an unmanaged file or README', async () => {
     const tmp = createTempRepo();
     process.chdir(tmp);
-    const fallback = POINTER_CLAUDE_MD.split('\n').find((line) => line.startsWith('If `charter serve`'))!;
+    const fallback = OLD_POINTERS['CLAUDE.md'].split('\n').find((line) => line.startsWith('If `charter serve`'))!;
     fs.writeFileSync(path.join(tmp, 'CLAUDE.md'), `# Project instructions\n\n${fallback}\n`);
     fs.writeFileSync(path.join(tmp, 'README.md'), `# Project\n\n${fallback}\n`);
 
