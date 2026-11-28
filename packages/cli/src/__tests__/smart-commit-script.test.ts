@@ -1,0 +1,326 @@
+/**
+ * scripts/smart-commit.sh (#459): core.adf requires commits to go through
+ * this script, so it must be able to make the commit an agent or
+ * maintainer actually wants: a chosen message, body and trailers, with
+ * the pre-commit hook still running. Runs the real script in a throwaway
+ * git repository.
+ */
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+const SCRIPT = path.resolve(__dirname, '../../../../scripts/smart-commit.sh');
+
+/** A bash that can run the script. On Windows, plain `bash` may be WSL. */
+function findBash(): string | null {
+  const candidates = process.platform === 'win32'
+    ? [
+      path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Git', 'bin', 'bash.exe'),
+      path.join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'Git', 'bin', 'bash.exe'),
+    ]
+    : ['bash'];
+  for (const candidate of candidates) {
+    const probe = spawnSync(candidate, ['-c', '[[ ${BASH_VERSINFO[0]} -ge 4 ]]'], { encoding: 'utf-8' });
+    if (probe.status === 0) return candidate;
+  }
+  return null;
+}
+
+const BASH = findBash();
+const ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com',
+  GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com',
+  GIT_CONFIG_NOSYSTEM: '1',
+};
+
+let repo: string;
+
+function git(...args: string[]): string {
+  const r = spawnSync('git', args, { cwd: repo, encoding: 'utf-8', env: ENV });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+  return r.stdout;
+}
+
+function runScript(...args: string[]) {
+  return spawnSync(BASH as string, [SCRIPT, ...args], { cwd: repo, encoding: 'utf-8', env: ENV });
+}
+
+function runScriptIn(cwd: string, ...args: string[]) {
+  return spawnSync(BASH as string, [SCRIPT, ...args], { cwd, encoding: 'utf-8', env: ENV });
+}
+
+function runScriptWithInput(input: string, ...args: string[]) {
+  return spawnSync(BASH as string, [SCRIPT, ...args], { cwd: repo, encoding: 'utf-8', env: ENV, input });
+}
+
+function lastMessage(): string {
+  return git('log', '-1', '--format=%B').replace(/\s+$/, '');
+}
+
+function writeFile(rel: string, content: string): void {
+  const file = path.join(repo, rel);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+}
+
+// Each case spawns bash and several git processes, slow on Windows under load.
+const SPAWN_TIMEOUT = 60_000;
+
+describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, () => {
+  beforeEach(() => {
+    repo = fs.mkdtempSync(path.join(os.tmpdir(), 'smart-commit-'));
+    git('init', '-q', '-b', 'main');
+    git('config', 'commit.gpgsign', 'false');
+    // The hook records that it ran, so the tests can prove it was not skipped.
+    writeFile('.githooks/pre-commit', [
+      '#!/usr/bin/env bash',
+      'gd="$(git rev-parse --git-dir)"',
+      'echo ran >> "$gd/hook-ran"',
+      'if [ -e "$gd/fail-hook" ]; then echo "hook: refusing" >&2; exit 1; fi',
+      '',
+    ].join('\n'));
+    writeFile('packages/cli/src/a.ts', 'export const a = 1;\n');
+    writeFile('README.md', '# fixture\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'chore: init', '--no-verify');
+  }, SPAWN_TIMEOUT);
+
+  afterEach(() => {
+    fs.rmSync(repo, { recursive: true, force: true });
+  });
+
+  const hookRuns = () => {
+    const marker = path.join(repo, '.git', 'hook-ran');
+    return fs.existsSync(marker) ? fs.readFileSync(marker, 'utf-8').trim().split('\n').length : 0;
+  };
+
+  it('commits all changes once with the given subject, body paragraphs and trailers', () => {
+    writeFile('packages/cli/src/a.ts', 'export const a = 2;\n');
+    writeFile('README.md', '# fixture\n\nMore.\n');
+    const r = runScript(
+      '-m', 'fix(cli): correct the answer',
+      '-m', 'Body paragraph explaining why.',
+      '--trailer', 'Refs: #459',
+      '--trailer', 'Co-Authored-By: Agent <agent@example.com>',
+    );
+    expect(r.status, r.stderr).toBe(0);
+    expect(git('rev-list', '--count', 'HEAD').trim()).toBe('2');
+    expect(lastMessage()).toBe([
+      'fix(cli): correct the answer',
+      '',
+      'Body paragraph explaining why.',
+      '',
+      'Refs: #459',
+      'Co-Authored-By: Agent <agent@example.com>',
+    ].join('\n'));
+    expect(git('show', '--name-only', '--format=', 'HEAD').trim().split('\n').sort())
+      .toEqual(['README.md', 'packages/cli/src/a.ts']);
+    expect(hookRuns()).toBe(1);
+  });
+
+  it('reads the whole message from -F and appends trailers to its trailer block', () => {
+    writeFile('packages/cli/src/a.ts', 'export const a = 3;\n');
+    const msgFile = path.join(repo, '..', `${path.basename(repo)}-msg.txt`);
+    fs.writeFileSync(msgFile, 'docs: from a file\n\nWhy.\n\nRefs: #1\n');
+    try {
+      const r = runScript('-F', msgFile, '--trailer', 'Co-Authored-By: Agent <agent@example.com>');
+      expect(r.status, r.stderr).toBe(0);
+      expect(lastMessage()).toBe('docs: from a file\n\nWhy.\n\nRefs: #1\nCo-Authored-By: Agent <agent@example.com>');
+    } finally {
+      fs.rmSync(msgFile, { force: true });
+    }
+  });
+
+  it('previews the custom commit under --dry-run without committing', () => {
+    writeFile('packages/cli/src/a.ts', 'export const a = 4;\n');
+    const r = runScript('--dry-run', '-m', 'feat(cli): preview me');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('[DRY-RUN] Commit (custom message):');
+    expect(r.stdout).toContain('  | feat(cli): preview me');
+    expect(r.stdout).toContain('  - packages/cli/src/a.ts');
+    expect(git('rev-list', '--count', 'HEAD').trim()).toBe('1');
+    expect(git('diff', '--cached', '--name-only').trim()).toBe('');
+  });
+
+  it('keeps the grouped default when no message is given', () => {
+    writeFile('packages/cli/src/a.ts', 'export const a = 5;\n');
+    writeFile('README.md', '# fixture\n\nChanged.\n');
+    const r = runScript();
+    expect(r.status, r.stderr).toBe(0);
+    const subjects = git('log', '--format=%s', '-2').trim().split('\n').sort();
+    expect(subjects).toEqual(['docs(repo): update project documentation', 'feat(cli): apply logical updates']);
+  });
+
+  it('keeps a "---" line in the body intact and puts trailers after the whole body', () => {
+    writeFile('README.md', '# fixture\n\nDivider.\n');
+    const r = runScript('-m', 'docs: x', '-m', 'Body\n---\nmore text', '--trailer', 'Refs: #1');
+    expect(r.status, r.stderr).toBe(0);
+    expect(lastMessage()).toBe('docs: x\n\nBody\n---\nmore text\n\nRefs: #1');
+  });
+
+  it('reads the message from stdin with -F -', () => {
+    writeFile('README.md', '# fixture\n\nStdin.\n');
+    const r = runScriptWithInput('fix: from stdin\n\nWhy.\n', '-F', '-', '--trailer', 'Refs: #2');
+    expect(r.status, r.stderr).toBe(0);
+    expect(lastMessage()).toBe('fix: from stdin\n\nWhy.\n\nRefs: #2');
+  });
+
+  it('never commits a message file that lives inside the repo', () => {
+    writeFile('README.md', '# fixture\n\nIn-repo message.\n');
+    writeFile('packages/msg.txt', 'chore: message file in repo\n');
+    const r = runScript('-F', 'packages/msg.txt');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('Not committing the message file: packages/msg.txt');
+    expect(git('show', '--name-only', '--format=', 'HEAD').trim()).toBe('README.md');
+    expect(lastMessage()).toBe('chore: message file in repo');
+  });
+
+  it('commits non-ASCII, space-named, deleted and renamed files', () => {
+    git('mv', 'README.md', 'READ ME.md');
+    git('reset', '-q');
+    writeFile('docs/caf\u00e9.md', 'unicode\n');
+    fs.rmSync(path.join(repo, 'packages/cli/src/a.ts'));
+    const r = runScript('-m', 'chore: mixed file states');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).not.toContain('Ignoring');
+    const names = git('-c', 'core.quotePath=false', 'show', '--name-status', '--format=', 'HEAD').trim();
+    expect(names).toContain('docs/caf\u00e9.md');
+    expect(names).toContain('READ ME.md');
+    expect(names).toMatch(/^D\tpackages\/cli\/src\/a\.ts$/m);
+    expect(git('status', '--porcelain').trim()).toBe('');
+  });
+
+  it('a failing hook blocks the commit, unstages, and the script can be rerun', () => {
+    writeFile('README.md', '# fixture\n\nBlocked.\n');
+    fs.writeFileSync(path.join(repo, '.git', 'fail-hook'), '');
+    const blocked = runScript('-m', 'fix: blocked by the hook');
+    expect(blocked.status).not.toBe(0);
+    expect(blocked.stderr).toContain('changes were unstaged');
+    expect(git('rev-list', '--count', 'HEAD').trim()).toBe('1');
+    expect(git('diff', '--cached', '--name-only').trim()).toBe('');
+
+    fs.rmSync(path.join(repo, '.git', 'fail-hook'));
+    const retried = runScript('-m', 'fix: allowed now');
+    expect(retried.status, retried.stderr).toBe(0);
+    expect(lastMessage()).toBe('fix: allowed now');
+  });
+
+  it('keeps body lines that start with "#" in place (they are not comments)', () => {
+    writeFile('README.md', '# fixture\n\nHash.\n');
+    const r = runScript('-m', 'fix: x', '-m', 'See #12.\n#459 caused this', '--trailer', 'Refs: #1');
+    expect(r.status, r.stderr).toBe(0);
+    expect(lastMessage()).toBe('fix: x\n\nSee #12.\n#459 caused this\n\nRefs: #1');
+  });
+
+  it('accepts a trailer without a space after the colon, as git does', () => {
+    writeFile('README.md', '# fixture\n\nNo space.\n');
+    const r = runScript('-m', 'fix: x', '--trailer', 'Refs:#1');
+    expect(r.status, r.stderr).toBe(0);
+    expect(lastMessage()).toBe('fix: x\n\nRefs: #1');
+  });
+
+  it('never commits a message file given relative to a subdirectory', () => {
+    writeFile('README.md', '# fixture\n\nFrom a subdirectory.\n');
+    writeFile('packages/cli/my msg.txt', 'chore: from a subdirectory\n');
+    const r = runScriptIn(path.join(repo, 'packages', 'cli'), '-F', 'my msg.txt');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('Not committing the message file: packages/cli/my msg.txt');
+    expect(git('show', '--name-only', '--format=', 'HEAD').trim()).toBe('README.md');
+  });
+
+  it.skipIf(process.platform !== 'win32')('never commits the message file when the cwd is spelled differently from git\'s top level', () => {
+    writeFile('README.md', '# fixture\n\nOther spelling.\n');
+    writeFile('m.txt', 'chore: other spelling\n');
+    const r = runScriptIn(repo.toUpperCase(), '-F', 'm.txt');
+    expect(r.status, r.stderr).toBe(0);
+    expect(git('show', '--name-only', '--format=', 'HEAD').trim()).toBe('README.md');
+  });
+
+  it('refuses a pre-staged index without committing', () => {
+    writeFile('README.md', '# fixture\n\nStaged.\n');
+    git('add', 'README.md');
+    const r = runScript('-m', 'fix: staged');
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('staged changes detected');
+    expect(git('rev-list', '--count', 'HEAD').trim()).toBe('1');
+  });
+
+  it('a failing hook on the grouped path unstages that group and says what was kept', () => {
+    writeFile('packages/cli/src/a.ts', 'export const a = 7;\n');
+    writeFile('README.md', '# fixture\n\nGrouped.\n');
+    fs.writeFileSync(path.join(repo, '.git', 'fail-hook'), '');
+    const r = runScript();
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain("this group's changes were unstaged");
+    expect(git('rev-list', '--count', 'HEAD').trim()).toBe('1');
+    expect(git('diff', '--cached', '--name-only').trim()).toBe('');
+  });
+
+  it('prints no "feat: commit created" warning under --dry-run', () => {
+    writeFile('.ai/state.adf', 'ADF: 0.1\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'chore: state', '--no-verify');
+    writeFile('packages/cli/src/a.ts', 'export const a = 8;\n');
+    for (const args of [['--dry-run'], ['--dry-run', '-m', 'feat(cli): preview']]) {
+      const r = runScript(...args);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).not.toContain('[warn]');
+    }
+    const real = runScript('-m', 'feat(cli): real');
+    expect(real.status, real.stderr).toBe(0);
+    expect(real.stdout).toContain('[warn] feat: commit created');
+  });
+
+  describe('--merge', () => {
+    const startMerge = () => {
+      git('checkout', '-q', '-b', 'topic');
+      writeFile('topic.txt', 'topic\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'feat: topic', '--no-verify');
+      git('checkout', '-q', 'main');
+      writeFile('main.txt', 'main\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'feat: main', '--no-verify');
+      git('merge', '-q', '--no-ff', '--no-commit', 'topic');
+    };
+
+    it('runs the hook even when core.hooksPath was never set, and uses the message', () => {
+      startMerge();
+      expect(spawnSync('git', ['config', 'core.hooksPath'], { cwd: repo, encoding: 'utf-8', env: ENV }).stdout.trim()).toBe('');
+      const r = runScript('--merge', '-m', 'merge: topic into main', '--trailer', 'Refs: #3');
+      expect(r.status, r.stderr).toBe(0);
+      expect(hookRuns()).toBe(1);
+      expect(lastMessage()).toBe('merge: topic into main\n\nRefs: #3');
+      expect(git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(' ')).toHaveLength(3);
+    });
+
+    it('a failing hook blocks the merge commit', () => {
+      startMerge();
+      fs.writeFileSync(path.join(repo, '.git', 'fail-hook'), '');
+      const before = git('rev-parse', 'HEAD').trim();
+      const r = runScript('--merge');
+      expect(r.status).not.toBe(0);
+      expect(git('rev-parse', 'HEAD').trim()).toBe(before);
+    });
+  });
+
+  it.each([
+    [['--trailer', 'Refs: #1'], '--trailer needs a message'],
+    [['-m', 'x', '-F', 'msg.txt'], 'use -m or -F, not both'],
+    [['-m'], '-m requires a value'],
+    [['-m', '   '], 'commit message is empty'],
+    [['-m', 'x', '--trailer', 'not a trailer'], "--trailer must be one line like 'Key: value'"],
+    [['-m', 'x', '--trailer', 'Refs: #1\nSigned-off-by: Forged <f@x>'], "--trailer must be one line like 'Key: value'"],
+    [['-F', 'does-not-exist.txt'], 'message file not found'],
+    [['--bogus'], 'Unknown argument: --bogus'],
+  ])('rejects %j with exit 2', (args, message) => {
+    writeFile('packages/cli/src/a.ts', 'export const a = 6;\n');
+    const r = runScript(...(args as string[]));
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(message);
+    expect(git('rev-list', '--count', 'HEAD').trim()).toBe('1');
+  });
+});

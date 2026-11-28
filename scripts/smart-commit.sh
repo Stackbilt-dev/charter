@@ -3,22 +3,128 @@ set -euo pipefail
 
 DRY_RUN=0
 MERGE=0
+MESSAGE_PARTS=()
+MESSAGE_FILE=''
+TRAILERS=()
 
-for arg in "$@"; do
-  case "$arg" in
+usage() {
+  cat >&2 <<'USAGE'
+Usage: scripts/smart-commit.sh [--dry-run] [--merge]
+                               [-m <message>]... [-F <file>] [--trailer '<Key>: <value>']...
+
+Without a message, changes are grouped and committed with generated
+Conventional Commit subjects. With -m or -F, all substantive changes go
+into one commit with that message (subject, body and trailers as given).
+-m may be repeated (each becomes a paragraph, as with git commit);
+-F - reads the message from stdin. A message file inside the repo is
+never committed. If a commit fails (for example the pre-commit hook),
+its files are unstaged so the script can be rerun.
+--trailer appends a trailer line, e.g. --trailer 'Refs: #459'.
+Pre-commit hooks always run.
+USAGE
+}
+
+need_value() {
+  if [[ $# -lt 2 || -z "$2" ]]; then
+    echo "Error: $1 requires a value." >&2
+    usage
+    exit 2
+  fi
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --dry-run)
       DRY_RUN=1
       ;;
     --merge)
       MERGE=1
       ;;
+    -m|--message)
+      need_value "$@"
+      MESSAGE_PARTS+=("$2")
+      shift
+      ;;
+    -F|--file)
+      need_value "$@"
+      MESSAGE_FILE="$2"
+      shift
+      ;;
+    --trailer)
+      need_value "$@"
+      if [[ "$2" == *$'\n'* || "$2" == *$'\r'* || ! "$2" =~ ^[A-Za-z0-9-]+:[[:space:]]*[^[:space:]] ]]; then
+        echo "Error: --trailer must be one line like 'Key: value' (got: $2)." >&2
+        exit 2
+      fi
+      TRAILERS+=("$2")
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
     *)
-      echo "Unknown argument: $arg" >&2
-      echo "Usage: scripts/smart-commit.sh [--dry-run] [--merge]" >&2
+      echo "Unknown argument: $1" >&2
+      usage
       exit 2
       ;;
   esac
+  shift
 done
+
+if [[ "${#MESSAGE_PARTS[@]}" -gt 0 && -n "$MESSAGE_FILE" ]]; then
+  echo 'Error: use -m or -F, not both.' >&2
+  exit 2
+fi
+
+CUSTOM_MESSAGE=''
+MESSAGE_FILE_REL=''
+if [[ "$MESSAGE_FILE" == '-' ]]; then
+  CUSTOM_MESSAGE="$(cat)"
+elif [[ -n "$MESSAGE_FILE" ]]; then
+  if [[ ! -f "$MESSAGE_FILE" ]]; then
+    echo "Error: message file not found: $MESSAGE_FILE" >&2
+    exit 2
+  fi
+  CUSTOM_MESSAGE="$(cat -- "$MESSAGE_FILE")"
+  # Ask git (not pwd, whose spelling can differ from git's top level on
+  # Windows) whether the file is in this repo, and where.
+  msg_dir="$(dirname -- "$MESSAGE_FILE")"
+  if msg_top="$(git -C "$msg_dir" rev-parse --show-toplevel 2>/dev/null)" \
+    && our_top="$(git rev-parse --show-toplevel 2>/dev/null)" \
+    && [[ "$msg_top" == "$our_top" ]]; then
+    MESSAGE_FILE_REL="$(git -C "$msg_dir" rev-parse --show-prefix)$(basename -- "$MESSAGE_FILE")"
+  fi
+elif [[ "${#MESSAGE_PARTS[@]}" -gt 0 ]]; then
+  for part in "${MESSAGE_PARTS[@]}"; do
+    if [[ -n "$CUSTOM_MESSAGE" ]]; then
+      CUSTOM_MESSAGE+=$'\n\n'
+    fi
+    CUSTOM_MESSAGE+="$part"
+  done
+fi
+
+if [[ -n "$MESSAGE_FILE" || "${#MESSAGE_PARTS[@]}" -gt 0 ]]; then
+  if [[ -z "$(printf '%s' "$CUSTOM_MESSAGE" | tr -d '[:space:]')" ]]; then
+    echo 'Error: commit message is empty.' >&2
+    exit 2
+  fi
+fi
+
+if [[ "${#TRAILERS[@]}" -gt 0 ]]; then
+  if [[ -z "$CUSTOM_MESSAGE" ]]; then
+    echo 'Error: --trailer needs a message (-m or -F).' >&2
+    exit 2
+  fi
+  # git places trailers correctly: appended to an existing trailer block,
+  # or as a new paragraph after the subject/body. --no-divider keeps a
+  # '---' body line, and an unused commentChar keeps '#459 ...' lines.
+  TRAILER_ARGS=()
+  for trailer in "${TRAILERS[@]}"; do
+    TRAILER_ARGS+=(--trailer "$trailer")
+  done
+  CUSTOM_MESSAGE="$(printf '%s\n' "$CUSTOM_MESSAGE" | git -c core.commentChar=$'\x1f' interpret-trailers --no-divider --if-exists addIfDifferent "${TRAILER_ARGS[@]}")"
+fi
 
 if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo 'Error: must run inside a git repository.' >&2
@@ -27,6 +133,22 @@ fi
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
+
+# Every commit path, --merge included, runs the pre-commit hook.
+git config core.hooksPath .githooks
+
+if [[ ! -f ".githooks/pre-commit" ]]; then
+  echo 'Error: .githooks/pre-commit is missing.' >&2
+  exit 1
+fi
+
+chmod +x .githooks/pre-commit 2>/dev/null || true
+
+# Plain UTF-8 paths in listings (core.quotePath would C-quote them).
+gitq() {
+  git -c core.quotePath=false "$@"
+}
+
 
 if [[ "$MERGE" -eq 1 ]]; then
   if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
@@ -38,11 +160,19 @@ if [[ "$MERGE" -eq 1 ]]; then
   if [[ "$DRY_RUN" -eq 1 ]]; then
     echo '[DRY-RUN] Complete pending merge with tracked changes only:'
     git diff HEAD --name-only
+    if [[ -n "$CUSTOM_MESSAGE" ]]; then
+      echo '[DRY-RUN] Message:'
+      printf '%s\n' "$CUSTOM_MESSAGE" | sed 's/^/  | /'
+    fi
     exit 0
   fi
   # Include resolved tracked files, leaving unrelated untracked work alone.
   git add -u
-  git commit --no-edit
+  if [[ -n "$CUSTOM_MESSAGE" ]]; then
+    printf '%s\n' "$CUSTOM_MESSAGE" | git commit -F -
+  else
+    git commit --no-edit
+  fi
   exit 0
 fi
 
@@ -52,18 +182,9 @@ if [[ "$(git diff --name-only --cached | wc -l | tr -d ' ')" != "0" ]]; then
   exit 1
 fi
 
-git config core.hooksPath .githooks
-
-if [[ ! -f ".githooks/pre-commit" ]]; then
-  echo 'Error: .githooks/pre-commit is missing.' >&2
-  exit 1
-fi
-
-chmod +x .githooks/pre-commit 2>/dev/null || true
-
-mapfile -t TRACKED_FILES < <(git diff --name-only)
-mapfile -t UNTRACKED_FILES < <(git ls-files --others --exclude-standard)
-mapfile -t DELETED_FILES < <(git diff --name-only --diff-filter=D)
+mapfile -t TRACKED_FILES < <(gitq diff --name-only)
+mapfile -t UNTRACKED_FILES < <(gitq ls-files --others --exclude-standard)
+mapfile -t DELETED_FILES < <(gitq diff --name-only --diff-filter=D)
 
 declare -A IS_DELETED=()
 for file in "${DELETED_FILES[@]}"; do
@@ -74,6 +195,11 @@ declare -A CANDIDATE=()
 for file in "${TRACKED_FILES[@]}" "${UNTRACKED_FILES[@]}"; do
   [[ -n "$file" ]] && CANDIDATE["$file"]=1
 done
+
+if [[ -n "$MESSAGE_FILE_REL" && -n "${CANDIDATE[$MESSAGE_FILE_REL]:-}" ]]; then
+  unset 'CANDIDATE[$MESSAGE_FILE_REL]'
+  echo "Not committing the message file: $MESSAGE_FILE_REL"
+fi
 
 if [[ "${#CANDIDATE[@]}" -eq 0 ]]; then
   echo 'No unstaged or untracked changes found.'
@@ -232,7 +358,43 @@ if [[ "${#IGNORED_FILES[@]}" -gt 0 ]]; then
   done
 fi
 
-for group in "${GROUP_ORDER[@]}"; do
+if [[ -n "$CUSTOM_MESSAGE" ]]; then
+  # One commit with the caller's message, holding every group's files.
+  ALL_FILES=''
+  for group in "${GROUP_ORDER[@]}"; do
+    ALL_FILES+="${GROUP_FILES[$group]}"
+  done
+  mapfile -t files < <(printf '%s' "$ALL_FILES" | sed '/^$/d')
+  git add -A -- "${files[@]}"
+  if git diff --cached --quiet; then
+    git reset -q -- "${files[@]}"
+    echo 'Nothing to commit after staging.'
+    exit 0
+  fi
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    echo
+    echo '[DRY-RUN] Commit (custom message):'
+    printf '%s\n' "$CUSTOM_MESSAGE" | sed 's/^/  | /'
+    for file in "${files[@]}"; do
+      echo "  - $file"
+    done
+    git reset -q -- "${files[@]}"
+  else
+    echo
+    echo "Creating commit: $(printf '%s\n' "$CUSTOM_MESSAGE" | head -n 1)"
+    if ! printf '%s\n' "$CUSTOM_MESSAGE" | git commit -F -; then
+      git reset -q -- "${files[@]}"
+      echo 'Error: commit failed (see above); changes were unstaged, fix and rerun.' >&2
+      exit 1
+    fi
+  fi
+  GROUP_ORDER_FOR_COMMITS=()
+else
+  GROUP_ORDER_FOR_COMMITS=("${GROUP_ORDER[@]}")
+fi
+
+COMMITS_MADE=0
+for group in "${GROUP_ORDER_FOR_COMMITS[@]}"; do
   msg="$(commit_message_for_group "$group")"
   mapfile -t files < <(printf '%s' "${GROUP_FILES[$group]}" | sed '/^$/d')
 
@@ -257,7 +419,15 @@ for group in "${GROUP_ORDER[@]}"; do
   else
     echo
     echo "Creating commit: $msg"
-    git commit -m "$msg"
+    if ! git commit -m "$msg"; then
+      git reset -q -- "${files[@]}"
+      echo "Error: commit failed (see above); this group's changes were unstaged, fix and rerun." >&2
+      if [[ "$COMMITS_MADE" -gt 0 ]]; then
+        echo "       $COMMITS_MADE earlier group commit(s) from this run were kept." >&2
+      fi
+      exit 1
+    fi
+    COMMITS_MADE=$((COMMITS_MADE + 1))
   fi
 done
 
@@ -274,7 +444,11 @@ fi
 HAS_FEAT=0
 STATE_TOUCHED=0
 for group in "${GROUP_ORDER[@]}"; do
-  msg="$(commit_message_for_group "$group")"
+  if [[ -n "$CUSTOM_MESSAGE" ]]; then
+    msg="$CUSTOM_MESSAGE"
+  else
+    msg="$(commit_message_for_group "$group")"
+  fi
   if [[ "$msg" == feat* ]]; then
     HAS_FEAT=1
   fi
@@ -284,7 +458,7 @@ for group in "${GROUP_ORDER[@]}"; do
   fi
 done
 
-if [[ "$HAS_FEAT" -eq 1 && "$STATE_TOUCHED" -eq 0 && -f ".ai/state.adf" ]]; then
+if [[ "$DRY_RUN" -eq 0 && "$HAS_FEAT" -eq 1 && "$STATE_TOUCHED" -eq 0 && -f ".ai/state.adf" ]]; then
   echo
   echo '  [warn] feat: commit created but .ai/state.adf was not updated.'
   echo '         Consider updating STATE to reflect the new milestone/feature.'
