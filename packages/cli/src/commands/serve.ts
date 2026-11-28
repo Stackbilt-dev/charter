@@ -703,10 +703,11 @@ export async function loadCharterContextSnapshot(
     );
   }
 
-  // #440: never serve a stale snapshot as fresh. Recompute against live git.
-  const { stale, staleReasons } = assessSnapshotFreshness(snapshot, process.cwd());
+  // #440: never serve a stale snapshot as fresh. Recompute against the live repo
+  // that holds aiDir (not process.cwd(), which may be elsewhere with an absolute --ai-dir).
+  const { stale, staleReasons } = assessSnapshotFreshness(snapshot, path.resolve(aiDir));
   if (snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)) {
-    snapshot = { ...(snapshot as Record<string, unknown>), stale, staleReasons };
+    snapshot = { ...(snapshot as Record<string, unknown>), stale, staleReasons, staleCheckedLive: true };
   }
 
   return {

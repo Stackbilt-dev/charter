@@ -15,6 +15,7 @@ import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import {
+  charterRuntimeIgnorePaths,
   compareGitFingerprint,
   readGitFingerprint,
   toRootRelative,
@@ -145,6 +146,8 @@ interface ContextSnapshot {
   /** Always false when written; readers (charter_context) recompute against live git. */
   stale: boolean;
   staleReasons: string[];
+  /** False in the file: `stale` is as of `generatedAt`. charter_context sets true after a live check. */
+  staleCheckedLive: boolean;
 }
 
 interface ContextConfig {
@@ -177,6 +180,8 @@ interface ContextConfig {
 
 interface RefreshOptionsResolved {
   aiDirAbs: string;
+  /** `--config` directory, for the telemetry path written after every command. */
+  configPath: string;
   outputPathAbs: string | null;
   ttlMinutes: number;
   once: boolean;
@@ -337,6 +342,7 @@ function resolveOptions(options: CLIOptions, args: string[]): RefreshOptionsReso
 
   return {
     aiDirAbs: path.resolve(aiDir),
+    configPath: options.configPath,
     outputPathAbs: outputPath ? path.resolve(outputPath) : null,
     ttlMinutes,
     once,
@@ -455,6 +461,7 @@ function generatedIgnorePaths(resolved: RefreshOptionsResolved): string[] {
     path.join(resolved.aiDirAbs, 'context.adf'),
   ];
   if (resolved.outputPathAbs) paths.push(resolved.outputPathAbs);
+  paths.push(...charterRuntimeIgnorePaths(process.cwd(), resolved.configPath));
   return paths;
 }
 
@@ -561,6 +568,7 @@ async function buildSnapshot(cwd: string, resolved: RefreshOptionsResolved): Pro
     gitFingerprint,
     stale: false,
     staleReasons: [],
+    staleCheckedLive: false,
   };
 }
 

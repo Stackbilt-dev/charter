@@ -89,16 +89,34 @@ function canonical(p: string): string {
   }
 }
 
-/** Map extra ignore paths to root-relative forward-slash form; drop ones outside the repo. */
+/**
+ * Map extra ignore paths to root-relative forward-slash form; drop ones outside the repo.
+ * A path ending in '/' or '\' is a directory prefix and keeps its trailing '/'.
+ */
 export function toRootRelative(root: string, paths: string[]): string[] {
   const out: string[] = [];
   const rootAbs = canonical(root);
   for (const p of paths) {
-    const rel = toPosix(path.isAbsolute(p) ? path.relative(rootAbs, canonical(p)) : p);
-    if (!rel || rel.startsWith('../') || path.isAbsolute(rel)) continue;
+    const isDir = /[\\/]$/.test(p);
+    const trimmed = isDir ? p.replace(/[\\/]+$/, '') : p;
+    let rel = toPosix(path.isAbsolute(trimmed) ? path.relative(rootAbs, canonical(trimmed)) : trimmed);
+    if (!rel || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) continue;
+    if (isDir) rel += '/';
     out.push(rel);
   }
   return [...new Set(out)].sort();
+}
+
+/**
+ * Directories Charter writes on every run that depend on cwd and `--config`, not the
+ * repo root: `<configPath>/telemetry/` and `<cwd>/.charter/repo-intel/`. Returned as
+ * absolute directory prefixes (trailing separator) for `GitFingerprintOptions.ignore`.
+ */
+export function charterRuntimeIgnorePaths(cwd: string, configPath: string): string[] {
+  return [
+    path.resolve(cwd, configPath, 'telemetry') + path.sep,
+    path.resolve(cwd, '.charter', 'repo-intel') + path.sep,
+  ];
 }
 
 export function isIgnoredPath(rel: string, extra: readonly string[] = []): boolean {
@@ -193,6 +211,10 @@ export function toStoredFingerprint(fp: GitFingerprint, ignored: string[] = []):
   };
 }
 
+function sampleList(files: string[]): string {
+  return files.slice(0, 3).join(', ') + (files.length > 3 ? ', ...' : '');
+}
+
 function short(sha: string | null): string {
   return sha ? sha.slice(0, 7) : '(none)';
 }
@@ -209,12 +231,22 @@ export function compareGitFingerprint(stored: StoredGitFingerprint, live: GitFin
   }
   if (stored.dirtyDigest !== live.dirtyDigest) {
     const before = new Set(stored.dirtyFiles);
+    const after = new Set(live.dirtyFiles);
     const added = live.dirtyFiles.filter((f) => !before.has(f));
-    const sample = added.slice(0, 3).join(', ');
-    reasons.push(
-      `dirty_files_changed: ${stored.dirtyCount} -> ${live.dirtyFiles.length}`
-      + (sample ? ` (new: ${sample}${added.length > 3 ? ', ...' : ''})` : ''),
-    );
+    // Only judge removals when the stored sample was complete.
+    const removed = stored.dirtyFiles.length === stored.dirtyCount
+      ? stored.dirtyFiles.filter((f) => !after.has(f))
+      : [];
+    const details: string[] = [];
+    if (added.length > 0) details.push(`new: ${sampleList(added)}`);
+    if (removed.length > 0) details.push(`clean: ${sampleList(removed)}`);
+    if (details.length === 0) {
+      const changed = live.dirtyFiles.filter((f) => before.has(f));
+      details.push(changed.length > 0
+        ? `modified since snapshot: ${sampleList(changed)}`
+        : 'dirty set changed');
+    }
+    reasons.push(`dirty_files_changed: ${stored.dirtyCount} -> ${live.dirtyFiles.length} (${details.join('; ')})`);
   }
   return reasons;
 }

@@ -38,13 +38,30 @@ async function makeRefreshedRepo(): Promise<string> {
   return tmp;
 }
 
-async function runOnce(extra: string[] = ['--once', '--ttl-minutes', '60']): Promise<{ status: string; reason: string }> {
+/** Each case spawns many real git processes; the default 5s flakes under parallel load on Windows. */
+const GIT_TEST_TIMEOUT_MS = 20_000;
+
+/** What index.ts does after every command: append to `<configPath>/telemetry/events.ndjson` (cwd-relative). */
+function appendTelemetry(configPath: string): void {
+  const dir = path.join(configPath, 'telemetry');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.appendFileSync(path.join(dir, 'events.ndjson'), `${JSON.stringify({ t: Date.now(), r: Math.random() })}\n`, 'utf8');
+}
+
+/** Same for the repo-intel cache, which lives at `<cwd>/.charter/repo-intel/`. */
+function touchRepoIntel(): void {
+  const dir = path.join('.charter', 'repo-intel');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'snapshot.json'), JSON.stringify({ t: Math.random() }), 'utf8');
+}
+
+async function runOnce(extra: string[] = ['--once', '--ttl-minutes', '60'], opts: CLIOptions = options): Promise<{ status: string; reason: string }> {
   const logs: string[] = [];
   const spy = vi.spyOn(console, 'log').mockImplementation((value?: unknown) => {
     logs.push(String(value ?? ''));
   });
   try {
-    const code = await contextRefreshCommand(options, extra);
+    const code = await contextRefreshCommand(opts, extra);
     expect(code).toBe(0);
   } finally {
     spy.mockRestore();
@@ -65,7 +82,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('context-refresh --once freshness fingerprint (#440)', () => {
+describe('context-refresh --once freshness fingerprint (#440)', { timeout: GIT_TEST_TIMEOUT_MS }, () => {
   it('unchanged repo takes the cheap skip path, and the snapshot stores the full HEAD SHA', async () => {
     const tmp = await makeRefreshedRepo();
     const snap = readSnapshot(tmp);
@@ -77,6 +94,7 @@ describe('context-refresh --once freshness fingerprint (#440)', () => {
     expect(snap.gitFingerprint.dirty).toBe(false);
     expect(snap.stale).toBe(false);
     expect(snap.staleReasons).toEqual([]);
+    expect(snap.staleCheckedLive).toBe(false);
 
     const payload = await runOnce();
     expect(payload.status).toBe('skipped');
@@ -85,6 +103,67 @@ describe('context-refresh --once freshness fingerprint (#440)', () => {
     const served = await loadCharterContextSnapshot(options, path.join(tmp, '.ai'));
     expect(served.stale).toBe(false);
     expect(served.staleReasons).toEqual([]);
+    expect((served.snapshot as { staleCheckedLive: boolean }).staleCheckedLive).toBe(true);
+  });
+
+  it('refresh from a subdirectory never invalidates itself via telemetry or repo-intel writes', async () => {
+    const tmp = await makeRefreshedRepo();
+    const sub = path.join(tmp, 'sub');
+    fs.mkdirSync(sub);
+    process.chdir(sub);
+    appendTelemetry(options.configPath);
+    expect((await runOnce(['--sources', 'git'])).status).toBe('ok');
+    appendTelemetry(options.configPath);
+    touchRepoIntel();
+
+    const stored = JSON.parse(fs.readFileSync(path.join(sub, '.ai', 'context.snapshot.json'), 'utf8'));
+    expect(stored.gitFingerprint.ignored).toEqual(expect.arrayContaining(['sub/.charter/telemetry/', 'sub/.charter/repo-intel/']));
+
+    const served = await loadCharterContextSnapshot(options, path.join(sub, '.ai'));
+    expect(served.staleReasons).toEqual([]);
+    for (let i = 0; i < 3; i++) {
+      expect((await runOnce()).status).toBe('skipped');
+      appendTelemetry(options.configPath);
+    }
+  });
+
+  it('refresh with a non-default --config ignores that config dir telemetry', async () => {
+    const tmp = await makeRefreshedRepo();
+    const cfgOptions: CLIOptions = { ...options, configPath: 'cfg' };
+    appendTelemetry('cfg');
+    expect((await runOnce(['--sources', 'git'], cfgOptions)).status).toBe('ok');
+    appendTelemetry('cfg');
+    expect((await runOnce(undefined, cfgOptions)).status).toBe('skipped');
+    expect(readSnapshot(tmp).gitFingerprint.ignored).toContain('cfg/telemetry/');
+
+    // A real edit is still caught.
+    fs.appendFileSync(path.join(tmp, 'a.txt'), 'x\n', 'utf8');
+    expect((await runOnce(undefined, cfgOptions)).status).toBe('ok');
+  });
+
+  it('serve judges freshness against the repo holding aiDir, not process.cwd()', async () => {
+    const tmp = await makeRefreshedRepo();
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-freshness-elsewhere-'));
+    tempDirs.push(elsewhere);
+    process.chdir(elsewhere);
+    const served = await loadCharterContextSnapshot(options, path.join(tmp, '.ai'));
+    expect(served.stale).toBe(false);
+    expect(served.staleReasons).toEqual([]);
+  });
+
+  it('names already-dirty files whose contents changed', async () => {
+    const tmp = await makeRefreshedRepo();
+    fs.appendFileSync(path.join(tmp, 'a.txt'), 'one\n', 'utf8');
+    expect((await runOnce()).status).toBe('ok');
+    fs.appendFileSync(path.join(tmp, 'a.txt'), 'two-longer\n', 'utf8');
+
+    const served = await loadCharterContextSnapshot(options, path.join(tmp, '.ai'));
+    expect(served.staleReasons).toEqual(['dirty_files_changed: 1 -> 1 (modified since snapshot: a.txt)']);
+
+    expect((await runOnce()).status).toBe('ok');
+    git(tmp, 'checkout', '--', 'a.txt');
+    const cleaned = await loadCharterContextSnapshot(options, path.join(tmp, '.ai'));
+    expect(cleaned.staleReasons).toEqual(['dirty_files_changed: 1 -> 0 (clean: a.txt)']);
   });
 
   it('branch switch at the same SHA refreshes', async () => {
@@ -146,7 +225,7 @@ describe('context-refresh --once freshness fingerprint (#440)', () => {
   });
 });
 
-describe('readGitFingerprint', () => {
+describe('readGitFingerprint', { timeout: GIT_TEST_TIMEOUT_MS }, () => {
   it('returns live branch, full head and dirty set, ignoring generated files', async () => {
     const tmp = await makeRefreshedRepo();
     fs.mkdirSync(path.join(tmp, '.charter', 'telemetry'), { recursive: true });
