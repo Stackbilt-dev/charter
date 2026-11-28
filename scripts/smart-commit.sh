@@ -78,7 +78,7 @@ if [[ "${#MESSAGE_PARTS[@]}" -gt 0 && -n "$MESSAGE_FILE" ]]; then
 fi
 
 CUSTOM_MESSAGE=''
-MESSAGE_FILE_ABS=''
+MESSAGE_FILE_REL=''
 if [[ "$MESSAGE_FILE" == '-' ]]; then
   CUSTOM_MESSAGE="$(cat)"
 elif [[ -n "$MESSAGE_FILE" ]]; then
@@ -87,7 +87,14 @@ elif [[ -n "$MESSAGE_FILE" ]]; then
     exit 2
   fi
   CUSTOM_MESSAGE="$(cat -- "$MESSAGE_FILE")"
-  MESSAGE_FILE_ABS="$(cd "$(dirname -- "$MESSAGE_FILE")" && pwd -P)/$(basename -- "$MESSAGE_FILE")"
+  # Ask git (not pwd, whose spelling can differ from git's top level on
+  # Windows) whether the file is in this repo, and where.
+  msg_dir="$(dirname -- "$MESSAGE_FILE")"
+  if msg_top="$(git -C "$msg_dir" rev-parse --show-toplevel 2>/dev/null)" \
+    && our_top="$(git rev-parse --show-toplevel 2>/dev/null)" \
+    && [[ "$msg_top" == "$our_top" ]]; then
+    MESSAGE_FILE_REL="$(git -C "$msg_dir" rev-parse --show-prefix)$(basename -- "$MESSAGE_FILE")"
+  fi
 elif [[ "${#MESSAGE_PARTS[@]}" -gt 0 ]]; then
   for part in "${MESSAGE_PARTS[@]}"; do
     if [[ -n "$CUSTOM_MESSAGE" ]]; then
@@ -110,12 +117,13 @@ if [[ "${#TRAILERS[@]}" -gt 0 ]]; then
     exit 2
   fi
   # git places trailers correctly: appended to an existing trailer block,
-  # or as a new paragraph after the subject/body.
+  # or as a new paragraph after the subject/body. --no-divider keeps a
+  # '---' body line, and an unused commentChar keeps '#459 ...' lines.
   TRAILER_ARGS=()
   for trailer in "${TRAILERS[@]}"; do
     TRAILER_ARGS+=(--trailer "$trailer")
   done
-  CUSTOM_MESSAGE="$(printf '%s\n' "$CUSTOM_MESSAGE" | git interpret-trailers --no-divider --if-exists addIfDifferent "${TRAILER_ARGS[@]}")"
+  CUSTOM_MESSAGE="$(printf '%s\n' "$CUSTOM_MESSAGE" | git -c core.commentChar=$'\x1f' interpret-trailers --no-divider --if-exists addIfDifferent "${TRAILER_ARGS[@]}")"
 fi
 
 if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -141,12 +149,6 @@ gitq() {
   git -c core.quotePath=false "$@"
 }
 
-# A message file inside the repo is never committed with the changes.
-MESSAGE_FILE_REL=''
-REPO_ROOT_REAL="$(pwd -P)"
-if [[ -n "$MESSAGE_FILE_ABS" && "$MESSAGE_FILE_ABS" == "$REPO_ROOT_REAL/"* ]]; then
-  MESSAGE_FILE_REL="${MESSAGE_FILE_ABS#"$REPO_ROOT_REAL/"}"
-fi
 
 if [[ "$MERGE" -eq 1 ]]; then
   if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
@@ -391,6 +393,7 @@ else
   GROUP_ORDER_FOR_COMMITS=("${GROUP_ORDER[@]}")
 fi
 
+COMMITS_MADE=0
 for group in "${GROUP_ORDER_FOR_COMMITS[@]}"; do
   msg="$(commit_message_for_group "$group")"
   mapfile -t files < <(printf '%s' "${GROUP_FILES[$group]}" | sed '/^$/d')
@@ -418,9 +421,13 @@ for group in "${GROUP_ORDER_FOR_COMMITS[@]}"; do
     echo "Creating commit: $msg"
     if ! git commit -m "$msg"; then
       git reset -q -- "${files[@]}"
-      echo 'Error: commit failed (see above); changes were unstaged, fix and rerun.' >&2
+      echo "Error: commit failed (see above); this group's changes were unstaged, fix and rerun." >&2
+      if [[ "$COMMITS_MADE" -gt 0 ]]; then
+        echo "       $COMMITS_MADE earlier group commit(s) from this run were kept." >&2
+      fi
       exit 1
     fi
+    COMMITS_MADE=$((COMMITS_MADE + 1))
   fi
 done
 

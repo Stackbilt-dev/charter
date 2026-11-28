@@ -48,6 +48,10 @@ function runScript(...args: string[]) {
   return spawnSync(BASH as string, [SCRIPT, ...args], { cwd: repo, encoding: 'utf-8', env: ENV });
 }
 
+function runScriptIn(cwd: string, ...args: string[]) {
+  return spawnSync(BASH as string, [SCRIPT, ...args], { cwd, encoding: 'utf-8', env: ENV });
+}
+
 function runScriptWithInput(input: string, ...args: string[]) {
   return spawnSync(BASH as string, [SCRIPT, ...args], { cwd: repo, encoding: 'utf-8', env: ENV, input });
 }
@@ -202,6 +206,72 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
     const retried = runScript('-m', 'fix: allowed now');
     expect(retried.status, retried.stderr).toBe(0);
     expect(lastMessage()).toBe('fix: allowed now');
+  });
+
+  it('keeps body lines that start with "#" in place (they are not comments)', () => {
+    writeFile('README.md', '# fixture\n\nHash.\n');
+    const r = runScript('-m', 'fix: x', '-m', 'See #12.\n#459 caused this', '--trailer', 'Refs: #1');
+    expect(r.status, r.stderr).toBe(0);
+    expect(lastMessage()).toBe('fix: x\n\nSee #12.\n#459 caused this\n\nRefs: #1');
+  });
+
+  it('accepts a trailer without a space after the colon, as git does', () => {
+    writeFile('README.md', '# fixture\n\nNo space.\n');
+    const r = runScript('-m', 'fix: x', '--trailer', 'Refs:#1');
+    expect(r.status, r.stderr).toBe(0);
+    expect(lastMessage()).toBe('fix: x\n\nRefs: #1');
+  });
+
+  it('never commits a message file given relative to a subdirectory', () => {
+    writeFile('README.md', '# fixture\n\nFrom a subdirectory.\n');
+    writeFile('packages/cli/my msg.txt', 'chore: from a subdirectory\n');
+    const r = runScriptIn(path.join(repo, 'packages', 'cli'), '-F', 'my msg.txt');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('Not committing the message file: packages/cli/my msg.txt');
+    expect(git('show', '--name-only', '--format=', 'HEAD').trim()).toBe('README.md');
+  });
+
+  it.skipIf(process.platform !== 'win32')('never commits the message file when the cwd is spelled differently from git\'s top level', () => {
+    writeFile('README.md', '# fixture\n\nOther spelling.\n');
+    writeFile('m.txt', 'chore: other spelling\n');
+    const r = runScriptIn(repo.toUpperCase(), '-F', 'm.txt');
+    expect(r.status, r.stderr).toBe(0);
+    expect(git('show', '--name-only', '--format=', 'HEAD').trim()).toBe('README.md');
+  });
+
+  it('refuses a pre-staged index without committing', () => {
+    writeFile('README.md', '# fixture\n\nStaged.\n');
+    git('add', 'README.md');
+    const r = runScript('-m', 'fix: staged');
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('staged changes detected');
+    expect(git('rev-list', '--count', 'HEAD').trim()).toBe('1');
+  });
+
+  it('a failing hook on the grouped path unstages that group and says what was kept', () => {
+    writeFile('packages/cli/src/a.ts', 'export const a = 7;\n');
+    writeFile('README.md', '# fixture\n\nGrouped.\n');
+    fs.writeFileSync(path.join(repo, '.git', 'fail-hook'), '');
+    const r = runScript();
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain("this group's changes were unstaged");
+    expect(git('rev-list', '--count', 'HEAD').trim()).toBe('1');
+    expect(git('diff', '--cached', '--name-only').trim()).toBe('');
+  });
+
+  it('prints no "feat: commit created" warning under --dry-run', () => {
+    writeFile('.ai/state.adf', 'ADF: 0.1\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'chore: state', '--no-verify');
+    writeFile('packages/cli/src/a.ts', 'export const a = 8;\n');
+    for (const args of [['--dry-run'], ['--dry-run', '-m', 'feat(cli): preview']]) {
+      const r = runScript(...args);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).not.toContain('[warn]');
+    }
+    const real = runScript('-m', 'feat(cli): real');
+    expect(real.status, real.stderr).toBe(0);
+    expect(real.stdout).toContain('[warn] feat: commit created');
   });
 
   describe('--merge', () => {
