@@ -1,0 +1,178 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildGraph } from '@stackbilt/blast';
+import type { FirstTestCandidate, FirstTestTier } from '../commands/test-rank';
+import { extractExportedSymbols, isTestFile, rankFirstTests } from '../commands/test-rank';
+
+const TIER_ORDER: Record<FirstTestTier, number> = { seed: 0, symbol: 1, import: 2, transitive: 3 };
+
+function expectTierOrder(candidates: FirstTestCandidate[]): void {
+  for (let i = 1; i < candidates.length; i++) {
+    expect(TIER_ORDER[candidates[i].tier]).toBeGreaterThanOrEqual(TIER_ORDER[candidates[i - 1].tier]);
+  }
+}
+
+describe('extractExportedSymbols', () => {
+  it('collects declarations and named re-exports, not locals', () => {
+    const src = `
+      export function a() {}
+      export async function b() {}
+      export const c = 1;
+      export class D {}
+      export interface E {}
+      export type F = string;
+      export enum G { X }
+      function local() {}
+      export { local as h, type I };
+      // export function commented() {}
+    `;
+    expect(extractExportedSymbols(src).sort()).toEqual(['D', 'E', 'F', 'G', 'I', 'a', 'b', 'c', 'h']);
+  });
+});
+
+describe('isTestFile', () => {
+  it('matches runnable test files only', () => {
+    expect(isTestFile('src/__tests__/x.test.ts')).toBe(true);
+    expect(isTestFile('src/x.spec.js')).toBe(true);
+    expect(isTestFile('src/__tests__/fixtures/helper.ts')).toBe(false);
+    expect(isTestFile('src/x.ts')).toBe(false);
+  });
+});
+
+describe('rankFirstTests (fixture)', () => {
+  let root: string;
+  const write = (rel: string, content: string) => {
+    const abs = path.join(root, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content);
+  };
+
+  beforeAll(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-test-rank-'));
+    write('lib/package.json', JSON.stringify({ name: '@fx/lib' }));
+    write('lib/src/core.ts', 'export function resolveThing(x: number) { return x; }\nexport const otherThing = 1;\n');
+    write('lib/src/barrel.ts', "export { resolveThing, otherThing } from './core';\n");
+    write('lib/src/index.ts', "export * from './barrel';\n");
+    write('lib/src/consumer.ts', "import { resolveThing } from './core';\nexport const useIt = () => resolveThing(1);\n");
+    write('lib/src/lonely.ts', 'export const lonely = 1;\n');
+    write('lib/src/far.ts', 'export const far = 1;\n');
+    write('lib/src/farUser.ts', "import { far } from './far';\nexport const farUser = far;\n");
+    write('lib/src/other.ts', 'export function resolveThing() { return 0; }\n');
+
+    // Symbol evidence through a re-export: must outrank the direct importer.
+    write(
+      'lib/src/__tests__/barrel.test.ts',
+      "import { resolveThing } from '../barrel';\nresolveThing(1);\nresolveThing(2);\nresolveThing(3);\n",
+    );
+    // Direct importer that uses none of the exported symbols.
+    write('lib/src/__tests__/core.test.ts', "import '../core';\nit('loads', () => {});\n");
+    // Aliased and namespace imports.
+    write('lib/src/__tests__/alias.test.ts', "import { resolveThing as rt } from '../core';\nrt(1);\n");
+    write('lib/src/__tests__/ns.test.ts', "import * as core from '../core';\ncore.otherThing;\n");
+    // Bare import of the seed's package.
+    write('app/src/__tests__/pkg.test.ts', "import { resolveThing } from '@fx/lib';\nresolveThing(1);\nresolveThing(2);\n");
+    // Same name, unrelated module: no evidence.
+    write('lib/src/__tests__/collision.test.ts', "import { resolveThing } from '../other';\nresolveThing();\n");
+    // Transitive-only tests (through consumer.ts).
+    for (let i = 1; i <= 5; i++) {
+      write(`lib/src/__tests__/t${i}.test.ts`, "import { useIt } from '../consumer';\nuseIt();\n");
+    }
+    write('lib/src/__tests__/far.test.ts', "import { farUser } from '../farUser';\nfarUser;\n");
+  });
+
+  afterAll(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('ranks symbol evidence first, then direct imports, then capped transitive', () => {
+    const r = rankFirstTests(root, ['lib/src/core.ts']);
+    const files = r.candidates.map((c) => c.file);
+    expect(files.slice(0, 4)).toEqual([
+      'lib/src/__tests__/barrel.test.ts',
+      'app/src/__tests__/pkg.test.ts',
+      'lib/src/__tests__/alias.test.ts',
+      'lib/src/__tests__/ns.test.ts',
+    ]);
+    expect(r.candidates[0]).toMatchObject({
+      rank: 1,
+      tier: 'symbol',
+      reason: 'calls resolveThing (4)',
+      refs: { resolveThing: 4 },
+      depth: 2,
+      command: 'pnpm exec vitest run lib/src/__tests__/barrel.test.ts',
+    });
+    expect(r.candidates[3].reason).toBe('references otherThing (1)');
+    expect(r.candidates[4]).toMatchObject({ file: 'lib/src/__tests__/core.test.ts', tier: 'import', depth: 1 });
+    expect(files).not.toContain('lib/src/__tests__/collision.test.ts');
+    expect(files).not.toContain('lib/src/__tests__/far.test.ts');
+
+    const transitive = r.candidates.filter((c) => c.tier === 'transitive');
+    expect(transitive).toHaveLength(3);
+    expect(transitive[0].reason).toBe('reaches core.ts only transitively (depth 2)');
+    expect(r.collapsed).toEqual({ count: 2, maxDepth: 3, note: '2 more transitive candidates at depth <= 3; expand on request' });
+    expect(r.unknown).toBeNull();
+    expectTierOrder(r.candidates);
+    expect(r.candidates.map((c) => c.rank)).toEqual(r.candidates.map((_, i) => i + 1));
+  });
+
+  it('restricts symbol evidence to requested symbols', () => {
+    const r = rankFirstTests(root, ['lib/src/core.ts'], { symbols: ['otherThing'] });
+    expect(r.symbols).toEqual(['otherThing']);
+    expect(r.candidates[0]).toMatchObject({ file: 'lib/src/__tests__/ns.test.ts', tier: 'symbol' });
+    // Without its symbol counted, the re-export test falls back to import distance.
+    expect(r.candidates.find((c) => c.file === 'lib/src/__tests__/barrel.test.ts')?.tier).toBe('transitive');
+    expect(r.candidates.find((c) => c.file === 'lib/src/__tests__/alias.test.ts')?.tier).toBe('import');
+  });
+
+  it('returns explicit unknown when evidence runs out', () => {
+    const none = rankFirstTests(root, ['lib/src/lonely.ts']);
+    expect(none.candidates).toEqual([]);
+    expect(none.unknown).toBe('no test references or imports lonely.ts; evidence ran out');
+
+    const onlyTransitive = rankFirstTests(root, ['lib/src/far.ts']);
+    expect(onlyTransitive.candidates.map((c) => c.tier)).toEqual(['transitive']);
+    expect(onlyTransitive.unknown).toBe('no test references or imports far.ts directly; only transitive candidates');
+
+    expect(rankFirstTests(root, ['lib/src/missing.ts']).unknown).toBe('seed file not found');
+  });
+
+  it('puts a changed test file first', () => {
+    const r = rankFirstTests(root, ['lib/src/__tests__/core.test.ts']);
+    expect(r.candidates[0]).toMatchObject({ file: 'lib/src/__tests__/core.test.ts', tier: 'seed', rank: 1 });
+  });
+
+  it('accepts a prebuilt graph', () => {
+    const graph = buildGraph(root);
+    expect(rankFirstTests(root, ['lib/src/core.ts'], { graph }).candidates[0].file).toBe('lib/src/__tests__/barrel.test.ts');
+  });
+});
+
+describe('rankFirstTests (this repo)', () => {
+  const repoRoot = path.resolve(__dirname, '../../../..');
+  const graph = buildGraph(repoRoot);
+
+  it('ranks bundler.test.ts first for packages/adf/src/manifest.ts (#444)', () => {
+    const start = Date.now();
+    const r = rankFirstTests(repoRoot, ['packages/adf/src/manifest.ts'], { graph });
+    const elapsed = Date.now() - start;
+    expect(r.candidates[0].file).toBe('packages/adf/src/__tests__/bundler.test.ts');
+    expect(r.candidates[0].tier).toBe('symbol');
+    expect(r.candidates[0].reason).toMatch(/resolveModules \(7\)/);
+    expect(r.candidates[0].command).toBe('pnpm exec vitest run packages/adf/src/__tests__/bundler.test.ts');
+    expect(r.unknown).toBeNull();
+    expectTierOrder(r.candidates);
+    // Ranking over a prebuilt graph is a file scan, not a rebuild.
+    expect(elapsed).toBeLessThan(1000);
+  });
+
+  it('gives "calls resolveModules (7)" when asked about that symbol', () => {
+    const r = rankFirstTests(repoRoot, ['packages/adf/src/manifest.ts'], { graph, symbols: ['resolveModules'] });
+    expect(r.candidates[0]).toMatchObject({
+      file: 'packages/adf/src/__tests__/bundler.test.ts',
+      reason: 'calls resolveModules (7)',
+    });
+    expectTierOrder(r.candidates);
+  });
+});
