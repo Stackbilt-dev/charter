@@ -85,8 +85,10 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
     writeFile('packages/cli/src/a.ts', 'export const a = 1;\n');
     writeFile('README.md', '# fixture\n');
     git('add', '-A');
-    // Tracked executable, as a hook should be ('file modes' below covers 100644).
+    // Tracked executable, as a hook should be ('file modes' below covers 100644),
+    // with the mode on disk matching, as a clone would have it.
     git('update-index', '--chmod=+x', '.githooks/pre-commit');
+    fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o755);
     git('commit', '-q', '-m', 'chore: init', '--no-verify');
   }, SPAWN_TIMEOUT);
 
@@ -338,7 +340,9 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
       fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o644);
     });
 
-    it('never commits the mode change its own chmod of a non-executable hook makes', () => {
+    const hookExecBits = () => fs.statSync(path.join(repo, '.githooks', 'pre-commit')).mode & 0o111;
+
+    it('runs a non-executable hook, then puts its mode back', () => {
       expect(modeOf('.githooks/pre-commit')).toBe('100644');
       writeFile('packages/cli/src/a.ts', 'export const a = 5;\n');
       const r = runScript('-m', 'fix(cli): five');
@@ -346,15 +350,32 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
       expect(committed()).toEqual(['packages/cli/src/a.ts']);
       expect(modeOf('.githooks/pre-commit')).toBe('100644');
       expect(hookRuns()).toBe(1);
-      // The hook had to be made executable to run; that mode change stays uncommitted.
-      expect(git('status', '--porcelain').trim()).toBe('M .githooks/pre-commit');
+      expect(hookExecBits()).toBe(0);
+      expect(git('status', '--porcelain').trim()).toBe('');
+    });
+
+    it("puts the hook's mode back when the hook fails the commit", () => {
+      fs.writeFileSync(path.join(repo, '.git', 'fail-hook'), '');
+      writeFile('packages/cli/src/a.ts', 'export const a = 7;\n');
+      const r = runScript('-m', 'fix(cli): seven');
+      expect(r.status).not.toBe(0);
+      expect(hookRuns()).toBe(1);
+      expect(hookExecBits()).toBe(0);
+      expect(git('status', '--porcelain').trim()).toBe('M packages/cli/src/a.ts');
+    });
+
+    it('commits the hook as executable when the user makes it so', () => {
+      fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o755);
+      const r = runScript('-m', 'chore: track the hook as executable');
+      expect(r.status, r.stderr).toBe(0);
+      expect(committed()).toEqual(['.githooks/pre-commit']);
+      expect(modeOf('.githooks/pre-commit')).toBe('100755');
     });
 
     it('commits a mode change the user made (chmod +x), whatever the git version', () => {
       writeFile('scripts/run.sh', '#!/usr/bin/env bash\necho run\n');
       git('add', 'scripts/run.sh');
       git('commit', '-q', '-m', 'chore: add run.sh', '--no-verify');
-      // A first run leaves the hook executable in the work tree (100644 in the index).
       writeFile('packages/cli/src/a.ts', 'export const a = 6;\n');
       expect(runScript('-m', 'fix(cli): six').status).toBe(0);
       fs.chmodSync(path.join(repo, 'scripts', 'run.sh'), 0o755);
@@ -375,18 +396,19 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
       const r = runScript('-m', 'chore: edit the hook');
       expect(r.status, r.stderr).toBe(0);
       expect(committed()).toEqual(['.githooks/pre-commit']);
-      // The content is committed, with the mode the repo tracks, not the script's chmod.
+      // The content is committed with the mode it has on disk, not the script's chmod.
       expect(modeOf('.githooks/pre-commit')).toBe('100644');
       expect(git('show', 'HEAD:.githooks/pre-commit')).toContain('# edited');
     });
 
-    it('says it left the hook out, on the grouped path too', () => {
+    it('leaves the hook alone on the grouped path too', () => {
       writeFile('README.md', '# fixture\n\nGrouped.\n');
       const r = runScript();
       expect(r.status, r.stderr).toBe(0);
-      expect(r.stdout).toContain('Not committing .githooks/pre-commit: only its mode differs');
+      expect(committed()).toEqual(['README.md']);
       expect(git('show', '--summary', '--format=', 'HEAD')).not.toContain('mode change');
       expect(modeOf('.githooks/pre-commit')).toBe('100644');
+      expect(git('status', '--porcelain').trim()).toBe('');
     });
 
     it('ignores a whitespace-only edit to the hook, as for any file', () => {
@@ -399,7 +421,7 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
       expect(git('rev-parse', 'HEAD').trim()).toBe(before);
     });
 
-    it('--merge never commits the chmod, and keeps a mode the other side set', () => {
+    it("--merge never commits the script's chmod, and keeps a mode the other side set", () => {
       git('checkout', '-q', '-b', 'topic');
       writeFile('topic.txt', 'topic\n');
       git('add', '-A');
@@ -415,7 +437,8 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
 
       // The other side made the hook executable on purpose: the merge keeps that.
       git('checkout', '-q', '-b', 'exec');
-      git('update-index', '--chmod=+x', '.githooks/pre-commit');
+      fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o755);
+      git('add', '.githooks/pre-commit');
       git('commit', '-q', '-m', 'chore: hook executable', '--no-verify');
       git('checkout', '-q', 'main');
       writeFile('main.txt', 'main\n');
@@ -542,6 +565,41 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
       expect(git('diff', '--name-only', 'HEAD^1', 'HEAD').trim().split('\n')).toEqual(listed);
     });
 
+    it('--merge keeps the side the user chose for a conflicted hook', () => {
+      conflictHook(0o755, 0o644);
+      git('checkout', '--ours', '--', '.githooks/pre-commit');
+      const dry = runScript('--merge', '--dry-run', '-m', 'merge: theirs');
+      expect(dry.status, dry.stderr).toBe(0);
+      expect(dry.stdout).not.toContain('.githooks/pre-commit');
+      const r = runScript('--merge', '-m', 'merge: theirs');
+      expect(r.status, r.stderr).toBe(0);
+      expect(modeOf('.githooks/pre-commit')).toBe('100755');
+      expect(git('diff', '--name-only', 'HEAD^1', 'HEAD').trim()).toBe('');
+    });
+
+    it('--merge --dry-run lists a hook whose mode the merge changed', () => {
+      git('checkout', '-q', '-b', 'exec2');
+      fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o755);
+      git('add', '.githooks/pre-commit');
+      git('commit', '-q', '-m', 'chore: hook executable', '--no-verify');
+      git('checkout', '-q', '-b', 'plain2');
+      fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o644);
+      git('add', '.githooks/pre-commit');
+      git('commit', '-q', '-m', 'chore: hook not executable', '--no-verify');
+      git('checkout', '-q', 'exec2');
+      writeFile('exec.txt', 'exec\n');
+      git('add', 'exec.txt');
+      git('commit', '-q', '-m', 'feat: exec', '--no-verify');
+      git('merge', '-q', '--no-ff', '--no-commit', 'plain2');
+      const dry = runScript('--merge', '--dry-run', '-m', 'merge: plain2');
+      expect(dry.status, dry.stderr).toBe(0);
+      expect(dry.stdout).toContain('.githooks/pre-commit');
+      const r = runScript('--merge', '-m', 'merge: plain2');
+      expect(r.status, r.stderr).toBe(0);
+      expect(git('diff', '--name-only', 'HEAD^1', 'HEAD').trim()).toBe('.githooks/pre-commit');
+      expect(modeOf('.githooks/pre-commit')).toBe('100644');
+    });
+
     it('makes the first commit of a repo with no HEAD yet', () => {
       const fresh = fs.mkdtempSync(path.join(os.tmpdir(), 'smart-commit-unborn-'));
       try {
@@ -555,6 +613,9 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
         expect(r.status, r.stderr).toBe(0);
         expect(g('rev-list', '--count', 'HEAD').stdout.trim()).toBe('1');
         expect(g('diff', '--cached', '--name-only').stdout.trim()).toBe('');
+        // Committed with its mode on disk; the hook ran, and its mode was put back.
+        expect(g('ls-tree', 'HEAD', '--', '.githooks/pre-commit').stdout.split(/\s/)[0]).toBe('100644');
+        expect(g('status', '--porcelain').stdout.trim()).toBe('');
       } finally {
         fs.rmSync(fresh, { recursive: true, force: true });
       }

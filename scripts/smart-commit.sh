@@ -144,48 +144,34 @@ fi
 
 HOOK=.githooks/pre-commit
 
-# The hook's mode as the index holds it before the chmod below: HEAD's, or a
-# merge's result. With a merge conflict in the hook (no stage 0), the mode git
-# gives the merged file. Empty when it isn't tracked. Reads only the index, so
-# an unborn HEAD is fine.
-hook_intended_mode() {
-  local entries
-  entries="$(git ls-files -s -- "$HOOK" 2>/dev/null || true)"
-  [[ -n "$entries" ]] || return 0
-  # With a conflict, git's own three-way rule for modes: a side that is missing
-  # takes the other; a side that kept the base mode takes the other's.
-  awk '
-    { split($0, f, /[ \t]/); mode[f[3]] = f[1] }
-    END {
-      if ("0" in mode) { print mode["0"]; exit }
-      if (!("2" in mode)) { print mode["3"]; exit }
-      if (!("3" in mode)) { print mode["2"]; exit }
-      if (("1" in mode) && mode["2"] == mode["1"]) { print mode["3"]; exit }
-      print mode["2"]
-    }' <<<"$entries"
-}
-HOOK_INTENDED_MODE="$(hook_intended_mode)"
-
-# Git skips a hook that isn't executable. Where the filesystem tracks modes and
-# the hook is tracked as 100644, this leaves a mode-only change in the work
-# tree on this and every later run; it is kept out of commits below.
-chmod +x "$HOOK" 2>/dev/null || true
-
 # Plain UTF-8 paths in listings (core.quotePath would C-quote them).
 gitq() {
   git -c core.quotePath=false "$@"
 }
 
-# After staging: if the hook is staged as executable only because of the chmod
-# above, stage it with the mode the index held before it. Its content is kept.
-restore_hook_index_mode() {
-  local staged
-  [[ "$HOOK_INTENDED_MODE" == '100644' ]] || return 0
-  staged="$(git ls-files -s -- "$HOOK" 2>/dev/null | cut -d' ' -f1 || true)"
-  [[ "$staged" == '100755' ]] || return 0
-  git update-index --chmod=-x -- "$HOOK"
+# Git skips a hook that isn't executable. Make it executable only while
+# `git commit` runs, and put its mode back right after (and on any exit), so
+# what gets staged and committed never includes a mode change the script made.
+HOOK_MADE_EXEC=0
+hook_exec_on() {
+  if [[ ! -x "$HOOK" ]] && chmod +x "$HOOK" 2>/dev/null && [[ -x "$HOOK" ]]; then
+    HOOK_MADE_EXEC=1
+  fi
 }
-
+hook_exec_off() {
+  if [[ "$HOOK_MADE_EXEC" -eq 1 ]]; then
+    chmod -x "$HOOK" 2>/dev/null || true
+    HOOK_MADE_EXEC=0
+  fi
+}
+trap hook_exec_off EXIT
+commit_with_hook() {
+  local rc=0
+  hook_exec_on
+  git commit "$@" || rc=$?
+  hook_exec_off
+  return "$rc"
+}
 
 if [[ "$MERGE" -eq 1 ]]; then
   if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
@@ -196,13 +182,7 @@ if [[ "$MERGE" -eq 1 ]]; then
   git diff --cached --check
   if [[ "$DRY_RUN" -eq 1 ]]; then
     echo '[DRY-RUN] Complete pending merge with tracked changes only:'
-    # Leave out the hook when only the chmod above changed it: the real run
-    # restores its mode, so the merge commit won't touch it.
-    if [[ "$HOOK_INTENDED_MODE" == '100644' ]]       && git -c core.fileMode=false diff HEAD --quiet -- "$HOOK"       && git diff --cached HEAD --quiet -- "$HOOK"; then
-      gitq diff HEAD --name-only | { grep -vxF -- "$HOOK" || true; }
-    else
-      gitq diff HEAD --name-only
-    fi
+    git diff HEAD --name-only
     if [[ -n "$CUSTOM_MESSAGE" ]]; then
       echo '[DRY-RUN] Message:'
       printf '%s\n' "$CUSTOM_MESSAGE" | sed 's/^/  | /'
@@ -211,11 +191,10 @@ if [[ "$MERGE" -eq 1 ]]; then
   fi
   # Include resolved tracked files, leaving unrelated untracked work alone.
   git add -u
-  restore_hook_index_mode
   if [[ -n "$CUSTOM_MESSAGE" ]]; then
-    printf '%s\n' "$CUSTOM_MESSAGE" | git commit -F -
+    commit_with_hook -F - <<<"$CUSTOM_MESSAGE"
   else
-    git commit --no-edit
+    commit_with_hook --no-edit
   fi
   exit 0
 fi
@@ -245,17 +224,6 @@ if [[ -n "$MESSAGE_FILE_REL" && -n "${CANDIDATE[$MESSAGE_FILE_REL]:-}" ]]; then
   echo "Not committing the message file: $MESSAGE_FILE_REL"
 fi
 
-# The chmod above, not the user, made a tracked hook's mode-only change: never
-# commit it. A content change to the hook is still committed, with its tracked
-# mode (restore_hook_index_mode).
-if [[ -n "${CANDIDATE[$HOOK]:-}" ]] \
-  && git ls-files --error-unmatch -- "$HOOK" >/dev/null 2>&1 \
-  && git -c core.fileMode=false diff --quiet -- "$HOOK"; then
-  unset 'CANDIDATE[$HOOK]'
-  echo "Not committing $HOOK: only its mode differs (made executable so it can run)."
-  echo "  It is tracked as 100644; tracking it as executable is a change of its own (see #450)."
-fi
-
 if [[ "${#CANDIDATE[@]}" -eq 0 ]]; then
   echo 'No unstaged or untracked changes found.'
   exit 0
@@ -274,9 +242,7 @@ is_substantive_change() {
     if ! git -c core.fileMode=false diff -w --quiet -- "$file"; then
       return 0
     fi
-    # The hook's mode is the chmod above, never the user's change.
-    [[ "$file" != "$HOOK" ]] || return 1
-    # Any other mode change (e.g. chmod +x) is substantive on every git.
+    # A mode change (e.g. chmod +x) is substantive on every git.
     local summary
     summary="$(gitq diff --summary -- "$file")"
     [[ "$summary" == *' mode change '* ]]
@@ -430,7 +396,6 @@ if [[ -n "$CUSTOM_MESSAGE" ]]; then
   done
   mapfile -t files < <(printf '%s' "$ALL_FILES" | sed '/^$/d')
   git add -A -- "${files[@]}"
-  restore_hook_index_mode
   if git diff --cached --quiet; then
     git reset -q -- "${files[@]}"
     echo 'Nothing to commit after staging.'
@@ -447,7 +412,7 @@ if [[ -n "$CUSTOM_MESSAGE" ]]; then
   else
     echo
     echo "Creating commit: $(printf '%s\n' "$CUSTOM_MESSAGE" | head -n 1)"
-    if ! printf '%s\n' "$CUSTOM_MESSAGE" | git commit -F -; then
+    if ! commit_with_hook -F - <<<"$CUSTOM_MESSAGE"; then
       git reset -q -- "${files[@]}"
       echo 'Error: commit failed (see above); changes were unstaged, fix and rerun.' >&2
       exit 1
@@ -468,7 +433,6 @@ for group in "${GROUP_ORDER_FOR_COMMITS[@]}"; do
   fi
 
   git add -A -- "${files[@]}"
-  restore_hook_index_mode
 
   if git diff --cached --quiet; then
     git reset -q -- "${files[@]}"
@@ -485,7 +449,7 @@ for group in "${GROUP_ORDER_FOR_COMMITS[@]}"; do
   else
     echo
     echo "Creating commit: $msg"
-    if ! git commit -m "$msg"; then
+    if ! commit_with_hook -m "$msg"; then
       git reset -q -- "${files[@]}"
       echo "Error: commit failed (see above); this group's changes were unstaged, fix and rerun." >&2
       if [[ "$COMMITS_MADE" -gt 0 ]]; then
