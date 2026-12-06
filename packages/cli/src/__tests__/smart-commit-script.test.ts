@@ -462,6 +462,86 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
       expect(modeOf('.githooks/pre-commit')).toBe('100644');
     });
 
+    // Both sides edit the hook so it conflicts; `oursMode`/`theirsMode` are each
+    // side's mode, from a base where it is 100755. Returns the hook's resolved
+    // content, written to the work tree as git would (mode of git's merge).
+    const conflictHook = (oursMode: 0o755 | 0o644, theirsMode: 0o755 | 0o644 | 'delete') => {
+      const hook = path.join(repo, '.githooks', 'pre-commit');
+      const base = fs.readFileSync(hook, 'utf-8');
+      const setHook = (content: string, mode: number) => {
+        writeFile('.githooks/pre-commit', content);
+        fs.chmodSync(hook, mode);
+        git('add', '.githooks/pre-commit');
+      };
+      setHook(base, 0o755);
+      git('commit', '-q', '-m', 'chore: hook 755', '--no-verify');
+      git('checkout', '-q', '-b', 'theirs');
+      if (theirsMode === 'delete') git('rm', '-q', '.githooks/pre-commit');
+      else setHook(`${base}# theirs
+`, theirsMode);
+      git('commit', '-q', '-m', 'chore: theirs', '--no-verify');
+      git('checkout', '-q', 'main');
+      setHook(`${base}# ours
+`, oursMode);
+      git('commit', '-q', '-m', 'chore: ours', '--no-verify');
+      const m = spawnSync('git', ['merge', '-q', '--no-ff', '--no-commit', 'theirs'], { cwd: repo, encoding: 'utf-8', env: ENV });
+      expect(m.status).not.toBe(0);
+      expect(git('ls-files', '-u', '--', '.githooks/pre-commit')).not.toBe('');
+      const resolved = `${base}# merged
+`;
+      writeFile('.githooks/pre-commit', resolved);
+      return resolved;
+    };
+
+    it('--merge commits the mode git gives a conflicted hook: ours made it 100644', () => {
+      const resolved = conflictHook(0o644, 0o755);
+      fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o644);
+      const r = runScript('--merge', '-m', 'merge: theirs');
+      expect(r.status, r.stderr).toBe(0);
+      expect(modeOf('.githooks/pre-commit')).toBe('100644');
+      expect(git('show', 'HEAD:.githooks/pre-commit')).toBe(resolved);
+    });
+
+    it('--merge commits the mode git gives a conflicted hook: theirs made it 100644', () => {
+      conflictHook(0o755, 0o644);
+      fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o644);
+      const r = runScript('--merge', '-m', 'merge: theirs');
+      expect(r.status, r.stderr).toBe(0);
+      expect(modeOf('.githooks/pre-commit')).toBe('100644');
+    });
+
+    it('--merge keeps 100755 for a conflicted hook neither side made 100644', () => {
+      conflictHook(0o755, 0o755);
+      const r = runScript('--merge', '-m', 'merge: theirs');
+      expect(r.status, r.stderr).toBe(0);
+      expect(modeOf('.githooks/pre-commit')).toBe('100755');
+    });
+
+    it('--merge commits the mode of the side that kept a hook the other deleted', () => {
+      conflictHook(0o644, 'delete');
+      fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o644);
+      const r = runScript('--merge', '-m', 'merge: theirs');
+      expect(r.status, r.stderr).toBe(0);
+      expect(modeOf('.githooks/pre-commit')).toBe('100644');
+    });
+
+    it('--merge --dry-run lists only what the merge commit will hold', () => {
+      git('checkout', '-q', '-b', 'topic');
+      writeFile('topic.txt', 'topic\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'feat: topic', '--no-verify');
+      git('checkout', '-q', 'main');
+      git('merge', '-q', '--no-ff', '--no-commit', 'topic');
+      fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o644);
+      const dry = runScript('--merge', '--dry-run', '-m', 'merge: topic');
+      expect(dry.status, dry.stderr).toBe(0);
+      const listed = dry.stdout.split('\n').filter((l) => l && !l.startsWith('[DRY-RUN]') && !l.startsWith('  |'));
+      expect(listed).toEqual(['topic.txt']);
+      const r = runScript('--merge', '-m', 'merge: topic');
+      expect(r.status, r.stderr).toBe(0);
+      expect(git('diff', '--name-only', 'HEAD^1', 'HEAD').trim().split('\n')).toEqual(listed);
+    });
+
     it('makes the first commit of a repo with no HEAD yet', () => {
       const fresh = fs.mkdtempSync(path.join(os.tmpdir(), 'smart-commit-unborn-'));
       try {

@@ -145,20 +145,23 @@ fi
 HOOK=.githooks/pre-commit
 
 # The hook's mode as the index holds it before the chmod below: HEAD's, or a
-# merge's result. With a merge conflict in the hook (no stage 0), 100644 when
-# every side that has it tracks it as 100644. Empty when it isn't tracked.
-# Reads only the index, so an unborn HEAD is fine.
+# merge's result. With a merge conflict in the hook (no stage 0), the mode git
+# gives the merged file. Empty when it isn't tracked. Reads only the index, so
+# an unborn HEAD is fine.
 hook_intended_mode() {
   local entries
   entries="$(git ls-files -s -- "$HOOK" 2>/dev/null || true)"
   [[ -n "$entries" ]] || return 0
+  # With a conflict, git's own three-way rule for modes: a side that is missing
+  # takes the other; a side that kept the base mode takes the other's.
   awk '
     { split($0, f, /[ \t]/); mode[f[3]] = f[1] }
     END {
       if ("0" in mode) { print mode["0"]; exit }
-      out = "100644"
-      for (s in mode) if (s != "1" && mode[s] != "100644") out = mode[s]
-      print out
+      if (!("2" in mode)) { print mode["3"]; exit }
+      if (!("3" in mode)) { print mode["2"]; exit }
+      if (("1" in mode) && mode["2"] == mode["1"]) { print mode["3"]; exit }
+      print mode["2"]
     }' <<<"$entries"
 }
 HOOK_INTENDED_MODE="$(hook_intended_mode)"
@@ -193,7 +196,13 @@ if [[ "$MERGE" -eq 1 ]]; then
   git diff --cached --check
   if [[ "$DRY_RUN" -eq 1 ]]; then
     echo '[DRY-RUN] Complete pending merge with tracked changes only:'
-    git diff HEAD --name-only
+    # Leave out the hook when only the chmod above changed it: the real run
+    # restores its mode, so the merge commit won't touch it.
+    if [[ "$HOOK_INTENDED_MODE" == '100644' ]]       && git -c core.fileMode=false diff HEAD --quiet -- "$HOOK"       && git diff --cached HEAD --quiet -- "$HOOK"; then
+      gitq diff HEAD --name-only | { grep -vxF -- "$HOOK" || true; }
+    else
+      gitq diff HEAD --name-only
+    fi
     if [[ -n "$CUSTOM_MESSAGE" ]]; then
       echo '[DRY-RUN] Message:'
       printf '%s\n' "$CUSTOM_MESSAGE" | sed 's/^/  | /'
@@ -244,7 +253,7 @@ if [[ -n "${CANDIDATE[$HOOK]:-}" ]] \
   && git -c core.fileMode=false diff --quiet -- "$HOOK"; then
   unset 'CANDIDATE[$HOOK]'
   echo "Not committing $HOOK: only its mode differs (made executable so it can run)."
-  echo "  To track it as executable, stage that with git update-index --chmod=+x $HOOK and commit it with git (this script commits only unstaged changes)."
+  echo "  It is tracked as 100644; tracking it as executable is a change of its own (see #450)."
 fi
 
 if [[ "${#CANDIDATE[@]}" -eq 0 ]]; then
