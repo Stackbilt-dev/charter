@@ -85,6 +85,8 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
     writeFile('packages/cli/src/a.ts', 'export const a = 1;\n');
     writeFile('README.md', '# fixture\n');
     git('add', '-A');
+    // Tracked executable, as a hook should be ('file modes' below covers 100644).
+    git('update-index', '--chmod=+x', '.githooks/pre-commit');
     git('commit', '-q', '-m', 'chore: init', '--no-verify');
   }, SPAWN_TIMEOUT);
 
@@ -329,6 +331,13 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
     const modeOf = (file: string) => git('ls-tree', 'HEAD', '--', file).split(/\s/)[0];
     const committed = () => git('show', '--name-only', '--format=', 'HEAD').trim().split('\n');
 
+    // The hook tracked as 100644, not executable on disk (as in Charter's own repo).
+    beforeEach(() => {
+      git('update-index', '--chmod=-x', '.githooks/pre-commit');
+      git('commit', '-q', '-m', 'chore: hook as 100644', '--no-verify');
+      fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o644);
+    });
+
     it('never commits the mode change its own chmod of a non-executable hook makes', () => {
       expect(modeOf('.githooks/pre-commit')).toBe('100644');
       writeFile('packages/cli/src/a.ts', 'export const a = 5;\n');
@@ -337,6 +346,8 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
       expect(committed()).toEqual(['packages/cli/src/a.ts']);
       expect(modeOf('.githooks/pre-commit')).toBe('100644');
       expect(hookRuns()).toBe(1);
+      // The hook had to be made executable to run; that mode change stays uncommitted.
+      expect(git('status', '--porcelain').trim()).toBe('M .githooks/pre-commit');
     });
 
     it('commits a mode change the user made (chmod +x), whatever the git version', () => {
