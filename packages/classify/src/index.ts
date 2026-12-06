@@ -59,7 +59,8 @@ const NEAR = String.raw`(?:${SEP}\w+){0,6}${SEP}`;
 
 /**
  * Verbs that turn a named contract surface into a contract break. "changes" is
- * left out: in commit text it is usually the noun ("evidence JSON changes").
+ * left out, because in commit text it is usually the noun; it counts only
+ * right after the contract noun ("MCP tool changes", see `nearVerb`).
  */
 const BREAKING_VERB = String.raw`\b(?:renam(?:e|es|ed|ing)|remov(?:e|es|ed|ing|al)|drop(?:s|ped|ping)?|delet(?:e|es|ed|ing)|deprecat(?:e|es|ed|ing)|replac(?:e|es|ed|ing)|chang(?:e|ed|ing)|restructur(?:e|es|ed|ing)|reshap(?:e|es|ed|ing))\b`;
 
@@ -68,10 +69,10 @@ const CONNECTIVE = String.raw`(?:and|or|of|to|in|into|for|from|when|with|on|inst
 
 /**
  * The end of a head noun. The next word, if any, is a connective or a change
- * verb ("evidence JSON drops verdict"), not a noun that this one modifies
- * ("JSON parser", "subcommand helper", "MCP tool calls").
+ * verb ("evidence JSON drops verdict", "MCP tool changes"), not a noun that
+ * this one modifies ("JSON parser", "subcommand helper", "MCP tool calls").
  */
-const HEAD_END = String.raw`(?![\w-]|\.\w|[ \t]+(?!${CONNECTIVE}|${BREAKING_VERB})[a-z])`;
+const HEAD_END = String.raw`(?![\w-]|\.\w|[ \t]+(?!${CONNECTIVE}|${BREAKING_VERB}|changes\b)[a-z])`;
 
 /**
  * The word `json`, not part of a file name or identifier (`package.json`,
@@ -147,29 +148,56 @@ const VERB_CONTRACT_NOUNS: ReadonlyArray<{ label: string; concept: ContractConce
 ];
 
 /**
- * `verb … noun` or `noun … verb`, at most six words apart on one line. The
- * noun is captured (group 1 or 2), so a hit records where the contract surface
- * is, not the words between it and the verb.
+ * `verb … noun` or `noun … verb`, at most six words apart on one line, or the
+ * noun followed directly by "changes" ("MCP tool changes"). The noun is
+ * captured (group 1, 2 or 3), so a hit records where the contract surface is,
+ * not the words between it and the verb.
  */
 function nearVerb(noun: string): RegExp {
-  return new RegExp(String.raw`${BREAKING_VERB}${NEAR}(${noun})|(${noun})${NEAR}${BREAKING_VERB}`, 'gi');
+  return new RegExp(String.raw`${BREAKING_VERB}${NEAR}(${noun})|(${noun})${NEAR}${BREAKING_VERB}|(${noun})[ \t]+changes\b`, 'gi');
 }
 
 /**
- * The Conventional Commits breaking-change marker on any line outside a ```
- * fence, so a squashed body line "* feat(cli)!: drop --json flag" counts:
+ * The Conventional Commits breaking-change marker on any line outside a fenced
+ * code block, so a squashed body line "* feat(cli)!: drop --json flag" counts:
  * `feat!:`, `feat(cli)!:`, `feat(a)(b)!:`, `feat(cli) !:`, `[skip ci] feat!:`,
  * `- feat!:`. Only the Conventional Commits types count, so "TODO!:" and
  * "Note!:" do not.
  */
 const BREAKING_MARKER = /^[ \t]*(?:[*-][ \t]+)?(?:\[[^\]\n\r]*\][ \t]*)*(?:feat|fix|refactor|perf|build|ci|chore|docs|style|test|revert)(?:\([^)\n\r]*\))*[ \t]*!:/gim;
 
-/** A fenced code block, to the closing fence or the end of the text. */
-const FENCED_BLOCK = /^[ \t]*```[^\n]*\n[\s\S]*?(?:^[ \t]*```|(?![\s\S]))/gm;
+/** A CommonMark fence opener: three or more backticks or tildes; a backtick fence's info string has no backtick. */
+const FENCE_OPEN = /^[ \t]{0,3}(`{3,}|~{3,})([\s\S]*)$/;
 
-/** The text with fenced code blocks blanked out, offsets unchanged. */
+/** A fence closer: only fence characters and trailing whitespace. */
+const FENCE_CLOSE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/;
+
+/**
+ * The text with fenced code blocks blanked out, offsets unchanged. Fences
+ * follow CommonMark: the closer uses the opener's character, at least as many
+ * of them, and nothing after it. A fence that is never closed hides nothing,
+ * so malformed text errs toward escalation.
+ */
 function withoutFences(text: string): string {
-  return text.includes('```') ? text.replace(FENCED_BLOCK, block => block.replace(/[^\n]/g, ' ')) : text;
+  if (!text.includes('```') && !text.includes('~~~')) return text;
+  const lines = text.split('\n');
+  let fence: { char: string; length: number; first: number } | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i];
+    if (!fence) {
+      const open = FENCE_OPEN.exec(line);
+      if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+        fence = { char: open[1][0], length: open[1].length, first: i };
+      }
+      continue;
+    }
+    const close = FENCE_CLOSE.exec(line);
+    if (close && close[1][0] === fence.char && close[1].length >= fence.length) {
+      for (let j = fence.first; j <= i; j++) lines[j] = lines[j].replace(/[^\r]/g, ' ');
+      fence = null;
+    }
+  }
+  return lines.join('\n');
 }
 
 /**
@@ -264,7 +292,7 @@ const CONTRACT_PATTERNS: ReadonlyArray<ContractPattern> = [
   },
 ];
 
-const BREAKING_VERB_RE = new RegExp(BREAKING_VERB, 'i');
+const BREAKING_VERB_RE = new RegExp(String.raw`${BREAKING_VERB}|\bchanges\b`, 'i');
 
 /**
  * Conventional-commit types that cannot change behaviour (docs, tests, style,
@@ -291,10 +319,10 @@ function findContract(
   const start = match.index;
   const end = start + match[0].length;
   if (!verbBound) return { start, end };
-  // Group 1 ends the `verb … noun` alternative; group 2 starts the `noun … verb` one.
+  // Group 1 ends the `verb … noun` alternative; group 2 or 3 starts the others.
   return match[1] !== undefined
     ? { start: end - match[1].length, end }
-    : { start, end: start + (match[2] ?? match[0]).length };
+    : { start, end: start + (match[2] ?? match[3] ?? match[0]).length };
 }
 
 /** Where a cross-cutting or contract signal matched, and which concept it stands for. */

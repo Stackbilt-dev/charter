@@ -151,6 +151,18 @@ describe('heuristicClassify contract changes (#446)', () => {
     ['feat: drop verdict\n\nBREAKING-CHANGE: verdict removed', 'BREAKING CHANGE footer'],
     ['feat: drop verdict\n\nBREAKING CHANGES: verdict removed', 'BREAKING CHANGE footer'],
     ['feat: drop verdict\n\n    BREAKING CHANGE: verdict removed', 'BREAKING CHANGE footer'],
+    // only CommonMark fences hide a footer or marker
+    ['fix(cli): tidy\n\n```charter classify --ci``` now exits\n\nBREAKING CHANGE: --ci renamed to --check', 'BREAKING CHANGE footer'],
+    ['fix(cli): tidy\n\n````\n```\ninner\n````\n\nBREAKING CHANGE: --ci renamed', 'BREAKING CHANGE footer'],
+    ['fix(cli): tidy\n\n```js\nx\n```bash\nmore\n```\n\nBREAKING CHANGE: --ci renamed', 'BREAKING CHANGE footer'],
+    ['fix(cli): tidy\n\n~~~\nx\n```\nstill inside\n~~~\nfeat!: real', 'conventional-commit breaking marker (type!:)'],
+    // a contract noun followed directly by "changes"
+    ['JSON output changes', 'JSON field/key/property/schema/output'],
+    ['evidence JSON field changes', 'JSON field/key/property/schema/output'],
+    ['evidence JSON changes', 'breaking verb + JSON'],
+    ['MCP tool changes', 'breaking verb + MCP tool'],
+    ['CLI flag changes', 'breaking verb + CLI flag'],
+    ['exit code changes for usage errors', 'breaking verb + exit code'],
   ])('classifies %j as CROSS_CUTTING via %s', (subject, label) => {
     const result = heuristicClassify(subject);
     expect(result.suggestedClass).toBe('CROSS_CUTTING');
@@ -244,6 +256,8 @@ describe('heuristicClassify contract changes (#446)', () => {
     ['chore(deps): bump x\n\n* feat(cli)!: drop --json flag', 'breaking verb + CLI flag'],
     ['docs: x\n\n    BREAKING CHANGE: drop --json', '--format json / --json'],
     ['docs: fix typo\n\n```\nfeat!: example\n```\nfeat!: real', 'conventional-commit breaking marker (type!:)'],
+    // a fence that is never closed hides nothing
+    ['docs: fix typo\n\n```\nfeat!: example', 'conventional-commit breaking marker (type!:)'],
   ])('still raises a non-behaviour commit with a breaking marker: %j', (subject, label) => {
     const result = heuristicClassify(subject);
     expect(result.suggestedClass).toBe('CROSS_CUTTING');
@@ -256,7 +270,11 @@ describe('heuristicClassify contract changes (#446)', () => {
     ['docs: x\n\nWARNING!: do not merge', 'LOCAL'],
     ['docs: x\n\nhttp!: x', 'LOCAL'],
     ['docs: fix typo\n\n```\nfeat!: example\n```', 'SURFACE'],
-    ['docs: fix typo\n\n```\nfeat!: example', 'SURFACE'],
+    ['docs: x\n\n   ```sh\nfeat!: example\n   ```', 'LOCAL'],
+    ['docs: x\n\n```\r\nfeat!: example\r\n```\r\n', 'LOCAL'],
+    ['docs: x\n\n~~~\nfeat!: example\n~~~', 'LOCAL'],
+    ['docs: x\n\n~~~~\nfeat!: example\n~~~\n~~~~', 'LOCAL'],
+    ['docs: x\n\n```\nBREAKING CHANGE: example\n```', 'LOCAL'],
   ])('does not take %j as a breaking marker (stays %s)', (subject, expected) => {
     const result = heuristicClassify(subject);
     expect(result.suggestedClass).toBe(expected);
@@ -331,8 +349,8 @@ describe('heuristicClassify contract changes (#446)', () => {
     ['fix: log exit code in 2 places', 'LOCAL'],
     ['fix: show exit code and stderr for 3 retries', 'LOCAL'],
     ['fix(ui): show exit code in 2 columns', 'LOCAL'],
-    // "changes" is the noun here, not the verb
-    ['evidence JSON changes', 'LOCAL'],
+    // "changes" counts only right after the contract noun
+    ['changes in evidence JSON', 'LOCAL'],
     ['fix: changes to the exit code docs', 'LOCAL'],
     // "exported", "subcommand" and "MCP tool" as modifiers, not the thing changed
     ['fix(report): exported CSV drops header row', 'LOCAL'],
@@ -489,6 +507,8 @@ describe('heuristicClassify runs in linear time (#446)', () => {
     ['* feat!: x… (99,000 chars)', '* feat!: x\n'.repeat(9000)],
     ['```… (99,000 chars)', '```\n'.repeat(24750)],
     ['an open fence then 99,000 chars', 'docs: x\n\n```\n' + 'feat!: x\n'.repeat(11000)],
+    ['~~~ fences… (99,000 chars)', 'docs: x\n\n' + '~~~~\n~~~\nfeat!: x\n'.repeat(5500)],
+    ['a 99,000-character fence opener line', 'docs: x\n\n' + '`'.repeat(99000)],
     ['exit code a a a… (99,000 chars)', 'exit code a a a a '.repeat(5500)],
     ['a 65,536-character body (the GitHub PR-body cap)', ('feat: x\n\n' + phrase.repeat(Math.ceil(65536 / phrase.length))).slice(0, 65536)],
   ])(`classifies %s in under ${BOUND_MS} ms`, (_name, input) => {
