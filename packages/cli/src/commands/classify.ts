@@ -18,16 +18,18 @@ const GLOBAL_VALUE_FLAGS = new Set(['--format', '--config']);
  * would add `json` to the subject and change the classification (#446).
  * A quoted argument with whitespace is subject text even if it starts with `--`.
  *
- * run() reads each value with getFlag: the argument after the flag, even one
- * that is itself a flag. So every argument after `--format` or `--config` is a
- * value, and a value that is `--format` still has a value of its own:
- * `--config --format json` sets the format to json, and `json` is not a word.
+ * run() reads each value with getFlag: the argument after the first occurrence
+ * of the flag, even one that is itself a flag. Exactly those arguments are
+ * dropped, so `--config --format json` sets the format to json and `json` is
+ * not a word, while the argument after a second `--format` is subject text,
+ * because run() never reads it.
  */
 export function classifySubject(args: string[]): string {
   const values = new Set<number>();
-  args.forEach((arg, i) => {
-    if (GLOBAL_VALUE_FLAGS.has(arg) && i + 1 < args.length) values.add(i + 1);
-  });
+  for (const flag of GLOBAL_VALUE_FLAGS) {
+    const i = args.indexOf(flag);
+    if (i !== -1 && i + 1 < args.length) values.add(i + 1);
+  }
   return args
     .filter((arg, i) => !values.has(i) && !(arg.startsWith('--') && !/\s/.test(arg)))
     .join(' ');

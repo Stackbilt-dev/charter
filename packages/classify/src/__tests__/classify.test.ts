@@ -527,6 +527,67 @@ describe('heuristicClassify never lowers what the cross-cutting patterns give (#
   });
 });
 
+describe('heuristicClassify keeps every match of the earlier flag and exported nouns (#446)', () => {
+  // The flag and exported-symbol nouns grew to take a whole flag or quoted name,
+  // so a verb can follow them. They must still match everything the shorter
+  // nouns matched before that change (commit 40991bd), copied here.
+  const VERB = String.raw`\b(?:renam(?:e|es|ed|ing)|remov(?:e|es|ed|ing|al)|drop(?:s|ped|ping)?|delet(?:e|es|ed|ing)|deprecat(?:e|es|ed|ing)|replac(?:e|es|ed|ing)|chang(?:e|ed|ing)|restructur(?:e|es|ed|ing)|reshap(?:e|es|ed|ing))\b`;
+  const SEP = String.raw`[^\w\n\r\u2028\u2029]+`;
+  const NEAR = String.raw`(?:${SEP}\w+){0,6}${SEP}`;
+  const EARLIER_NOUNS = [
+    String.raw`\b(?:flags?|options?)[ \t]+\x60?--[a-z]`,
+    String.raw`(?<![\w-])--[a-z][\w-]*\x60?[ \t]+(?:to|with|into|by)[ \t]+\x60?--[a-z]`,
+    String.raw`(?<![\w-])exported[ \t]+\x60`,
+  ].map(noun => new RegExp(String.raw`${VERB}${NEAR}(${noun})|(${noun})${NEAR}${VERB}|(${noun})[ \t]+changes\b`, 'i'));
+
+  it.each([
+    'refactor: rename exported ``heuristicClassify``',
+    'refactor: rename exported ` heuristicClassify`',
+    'refactor: rename exported `@stackbilt/classify default`',
+    'refactor: remove exported `@stackbilt/classify',
+    'refactor: remove exported `$state',
+    'refactor: deprecate exported `(subject) => Result` signature',
+  ])('classifies %j as CROSS_CUTTING via breaking verb + exported symbol', (subject) => {
+    const result = heuristicClassify(subject);
+    expect(result.suggestedClass).toBe('CROSS_CUTTING');
+    expect(result.signals).toContain('Contract pattern: breaking verb + exported symbol');
+  });
+
+  it.each([
+    'refactor: option --a-replace',
+    'refactor: the --a- to --b--drop',
+    'feat: --c-d to --b--replace',
+  ])('still classifies %j, a verb inside the flag after a one-letter part, as CROSS_CUTTING', (subject) => {
+    const result = heuristicClassify(subject);
+    expect(result.suggestedClass).toBe('CROSS_CUTTING');
+    expect(result.signals).toContain('Contract pattern: breaking verb + CLI flag');
+  });
+
+  it('is CROSS_CUTTING wherever an earlier flag or exported noun matched', () => {
+    const verbs = ['rename', 'removed', 'deprecate', 'changes'];
+    const heads = ['exported `', 'exported ``', 'exported ` ', 'exported ', 'option ', 'options `', 'flag `', 'flags ', 'option --', '--a to ', '--a with `'];
+    const bodies = ['name', '@x/y z', '$s', '(a) => b', '--config', '--c-d', '--c`', '--', '-', 'a b', '`x`', 'a.b()', '!', '', '--x--', '--a-drop', '--b--rename', '"x"', "'x'"];
+    const tails = ['', '`', '``', ' ', ' renamed', ' changes', '` renamed', ' x renamed', '-', '.', ' and --b removed', ' to --b'];
+    const missed: string[] = [];
+    let earlier = 0;
+    for (const verb of verbs) {
+      for (const head of heads) {
+        for (const body of bodies) {
+          for (const tail of tails) {
+            for (const subject of [`refactor: ${verb} ${head}${body}${tail}`, `refactor: ${head}${body}${tail} ${verb}`]) {
+              if (!EARLIER_NOUNS.some(p => p.test(subject))) continue;
+              earlier++;
+              if (heuristicClassify(subject).suggestedClass !== 'CROSS_CUTTING') missed.push(subject);
+            }
+          }
+        }
+      }
+    }
+    expect(earlier).toBeGreaterThan(1000);
+    expect(missed).toEqual([]);
+  });
+});
+
 describe('heuristicClassify runs in linear time (#446)', () => {
   // The bounds are loose so a loaded CI runner cannot fail them; the quadratic
   // patterns these tests caught took 5-17 seconds on the 99,000-character inputs.

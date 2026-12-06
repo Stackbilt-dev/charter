@@ -83,6 +83,21 @@ describe('classifyCommand', () => {
     vi.restoreAllMocks();
   });
 
+  it('classifies the text after a second --format, which run() does not read as the format (#446)', async () => {
+    const logs: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((msg: string) => logs.push(msg));
+
+    await classifyCommand(
+      { ...baseOptions, format: 'json' },
+      ['readme', '--format', 'json', '--format', 'rename verdict in evidence JSON']
+    );
+
+    const output = JSON.parse(logs[0]);
+    expect(output.suggestedClass).toBe('CROSS_CUTTING');
+
+    vi.restoreAllMocks();
+  });
+
   it.each([
     'fix(cli): rename verdict to status in adf evidence JSON',
     'fix(cli): exit 2 instead of 1 when evidence ceiling exceeded',
@@ -113,16 +128,19 @@ describe('classifySubject', () => {
   });
 
   it.each([
-    [['rename local variable', '--config', '--format', 'json'], 'json'],
-    [['rename local variable', '--format', '--config', '.charter'], '--config'],
-    [['--config', '--format', 'json', 'rename local variable'], 'json'],
-  ])('drops the values run() reads with getFlag, even after a flag-shaped value: %j', (args, format) => {
-    // run() reads --config and --format with getFlag, which takes the next argument whatever it is.
-    expect(getFlag(args, '--format')).toBe(format);
+    ['rename local variable', '--config', '--format', 'json'],
+    ['--config', '--format', 'json', 'rename local variable'],
+  ])('drops the argument getFlag takes after --config even when it is --format, and --format\'s own value: %j', (...args) => {
+    // getFlag takes the argument after the first occurrence of a flag, whatever it is.
+    expect(getFlag(args, '--config')).toBe('--format');
+    expect(getFlag(args, '--format')).toBe('json');
     expect(classifySubject(args)).toBe('rename local variable');
   });
 
-  it('drops the value of every --format, not only the first', () => {
-    expect(classifySubject(['--format', 'json', 'readme', '--format', 'text'])).toBe('readme');
+  it('keeps the argument after a second --format, which getFlag never reads', () => {
+    const args = ['readme', '--format', 'json', '--format', 'rename verdict in evidence JSON'];
+    expect(getFlag(args, '--format')).toBe('json');
+    expect(classifySubject(args)).toBe('readme rename verdict in evidence JSON');
+    expect(classifySubject(['--config', 'a', 'readme', '--config', 'b'])).toBe('readme b');
   });
 });

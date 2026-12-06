@@ -98,13 +98,15 @@ const JSON_DOCUMENT = String.raw`${JSON_WORD}[ \t]+(?:reports?|payloads?|respons
  * argument in a build or CI command line ("drop --frozen-lockfile"), not this
  * project's CLI. A noun that ends in a flag takes the whole flag, so a verb
  * can follow it ("option --config renamed"); `(?![\w-])` stops the flag from
- * giving characters back to the separator after it.
+ * giving characters back to the separator after it. The rest of the flag is
+ * optional, so a verb inside the flag still counts after a one-letter part
+ * ("option --a-replace": noun `option --a`), as before the flag was taken whole.
  */
 const CLI_FLAG = [
   String.raw`(?<![\w-])--[a-z][\w-]*\x60?[ \t]+(?:flags?|options?|switch(?:es)?)${HEAD_END}`,
-  String.raw`\b(?:flags?|options?)[ \t]+\x60?--[a-z][\w-]*(?![\w-])\x60?`,
+  String.raw`\b(?:flags?|options?)[ \t]+\x60?--[a-z](?:[\w-]*(?![\w-])\x60?)?`,
   String.raw`\b(?:cli|command[- ]line)[ \t]+(?:flags?|options?|arguments?|args?)${HEAD_END}`,
-  String.raw`(?<![\w-])--[a-z][\w-]*\x60?[ \t]+(?:to|with|into|by)[ \t]+\x60?--[a-z][\w-]*(?![\w-])\x60?`,
+  String.raw`(?<![\w-])--[a-z][\w-]*\x60?[ \t]+(?:to|with|into|by)[ \t]+\x60?--[a-z](?:[\w-]*(?![\w-])\x60?)?`,
   String.raw`${JSON_WORD}[ \t]+(?:flags?|options?)${HEAD_END}`,
 ].join('|');
 
@@ -139,10 +141,11 @@ const VERB_CONTRACT_NOUNS: ReadonlyArray<{ label: string; concept: ContractConce
   { label: 'MCP tool', concept: 'mcp', noun: String.raw`\bmcp(?:[ \t]+\x60?[\w-]+\x60?)?[ \t]+tools?${HEAD_END}` },
   {
     // "exported `name`" takes the whole quoted name (or, unclosed, one word), so a
-    // verb can follow it ("exported `heuristicClassify` renamed").
+    // verb can follow it ("exported `heuristicClassify` renamed"). The name is
+    // optional, so a verb before "exported `" matches whatever is quoted after it.
     label: 'exported symbol',
     concept: 'exported',
-    noun: String.raw`(?<![\w-])(?:exported|public)[ \t]+(?:functions?|types?|methods?|class(?:es)?|interfaces?|exports?|symbols?|consts?|constants?|enums?|hooks?|components?)\b|(?<![\w-])exported[ \t]+\x60(?:[^\x60\s]+\x60|\w+(?![\w\x60]))`,
+    noun: String.raw`(?<![\w-])(?:exported|public)[ \t]+(?:functions?|types?|methods?|class(?:es)?|interfaces?|exports?|symbols?|consts?|constants?|enums?|hooks?|components?)\b|(?<![\w-])exported[ \t]+\x60(?:[^\x60\s]+\x60|\w+(?![\w\x60]))?`,
   },
   {
     label: 'API response',
