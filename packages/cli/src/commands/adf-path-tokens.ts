@@ -122,8 +122,9 @@ function canonicalPath(p: string): string {
  * that holds its first segment when `cwd` does not
  * (`packages/adf/src/new-file.ts` from `packages/cli`); it may also be a new
  * file under `cwd`, which `relativizeFileReadings` reports as a second
- * reading. Otherwise, if `cwd` itself is outside the root, the relative path
- * is taken as already repo-relative (unless it climbs out with `../`).
+ * reading. When `cwd` itself is outside the root, it is ignored: the path is
+ * read from `project`, else the root, where it (or its first segment)
+ * exists, and from `project` otherwise (unless it climbs out with `../`).
  */
 export function relativizeFilePath(filePath: string, root: string, cwd: string = root, project: string = root): string | null {
   return relativizeFileReadings(filePath, root, cwd, project)[0] ?? null;
@@ -161,30 +162,37 @@ export function relativizeFileReadings(filePath: string, root: string, cwd: stri
 
   if (flavor.isAbsolute(filePath)) return list(clean(fromRoot(filePath)));
 
+  const bases = [...new Set([project, root])];
+  const under = (base: string): string => flavor.resolve(base, filePath);
+  const first = filePath.split(/[\\/]+/).find(s => s && s !== '.');
+  const startsAt = (base: string): boolean => first !== undefined && first !== '..' && fs.existsSync(flavor.resolve(base, first));
+
+  if (fromRoot(cwd) === null) {
+    // A cwd outside the repo (an MCP server started elsewhere) says nothing
+    // about which file is meant, even when it holds the same path (#460):
+    // read it from the `.ai/` parent, else the root, where it exists or
+    // where its first segment does; otherwise from the `.ai/` parent.
+    const base = (native ? bases.find(b => fs.existsSync(under(b))) ?? bases.find(startsAt) : undefined) ?? project;
+    return list(clean(fromRoot(under(base))));
+  }
+
   const fromCwd = flavor.resolve(cwd, filePath);
   if (native && !fs.existsSync(fromCwd)) {
-    const bases = [...new Set([project, root])];
-    const existing = bases.find(b => fs.existsSync(flavor.resolve(b, filePath)));
+    const existing = bases.find(b => fs.existsSync(under(b)));
     if (existing !== undefined) {
-      const rel = clean(fromRoot(flavor.resolve(existing, filePath)));
+      const rel = clean(fromRoot(under(existing)));
       if (rel !== null) return [rel];
     }
-    const first = filePath.split(/[\\/]+/).find(s => s && s !== '.');
-    const holdsFirst = (base: string): boolean => first !== undefined && first !== '..' &&
-      fs.existsSync(flavor.resolve(base, first)) && !fs.existsSync(flavor.resolve(cwd, first));
+    const holdsFirst = (base: string): boolean => startsAt(base) && !fs.existsSync(flavor.resolve(cwd, first ?? ''));
     const guess = existing === undefined ? bases.find(holdsFirst) : undefined;
     if (guess !== undefined) {
       // A new file: repo-relative is likelier, but a new file under cwd is possible too.
-      const rel = clean(fromRoot(flavor.resolve(guess, filePath)));
+      const rel = clean(fromRoot(under(guess)));
       if (rel !== null) return list(rel, clean(fromRoot(fromCwd)));
     }
   }
-  const rel = fromRoot(fromCwd);
-  if (rel !== null) return list(clean(rel));
-  // Resolved outside the root. From a cwd inside the root that is a real
-  // escape; from a cwd outside it, take the path as already repo-relative.
-  if (fromRoot(cwd) !== null) return [];
-  return list(clean(flavor.normalize(filePath)));
+  // From a cwd inside the root, a path that resolves outside it is a real escape.
+  return list(clean(fromRoot(fromCwd)));
 }
 
 /**

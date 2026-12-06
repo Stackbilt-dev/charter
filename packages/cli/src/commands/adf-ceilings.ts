@@ -150,9 +150,21 @@ export function computeFileCeilings(
   return results;
 }
 
-/** POSIX path of `abs` relative to `root`; absolute when outside it. */
+/**
+ * POSIX path of `abs` relative to `root`; absolute when outside it. When the
+ * two are spelled through different links (an `--ai-dir` reached through a
+ * symlink or junction, against git's real top level), their real paths are
+ * compared too.
+ */
 export function displayFrom(root: string, abs: string): string {
-  const rel = path.relative(root, abs);
-  const shown = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : abs;
-  return shown.split(path.sep).join('/');
+  const inside = (rel: string): boolean => rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  let rel = path.relative(root, abs);
+  if (!inside(rel)) {
+    try {
+      rel = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(abs));
+    } catch {
+      // Missing path: keep the spelling as given.
+    }
+  }
+  return (inside(rel) ? rel : abs).split(path.sep).join('/');
 }

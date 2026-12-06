@@ -214,7 +214,8 @@ interface UnreadableLike {
  * near its ceiling, read the rules that bind it, classify the version bump,
  * run the first test. Only actions the evidence supports; empty when none.
  * Rules of a module in `taskModules` (loaded only for the task, #460) are
- * listed after the binding ones and say so, since they do not bind the files.
+ * listed after the binding ones and say so, since they do not bind the files;
+ * so does the fix action for such a module that cannot be parsed.
  */
 export function preflightNextActions(
   rules: RuleLike[],
@@ -236,7 +237,10 @@ export function preflightNextActions(
   const forTask = [...byModule].filter(([mod]) => taskModules.includes(mod));
   for (const [mod, list] of byModule) if (!taskModules.includes(mod)) out.push(follow(mod, list));
   for (const [mod, list] of forTask) out.push(`${follow(mod, list)}, loaded for the task (they do not bind these files)`);
-  for (const u of unreadable) out.push(`Fix ${u.module} so its rules can be read: ${u.reason}`);
+  for (const u of unreadable) {
+    const note = taskModules.includes(u.module) ? ' (loaded for the task; it does not bind these files)' : '';
+    out.push(`Fix ${u.module} so its rules can be read${note}: ${u.reason}`);
+  }
   const { contract, testsByFile } = parts;
   if (contract.pinned === true) {
     const what = contract.surfaces.length > 0 ? contract.surfaces.join(' and ') : 'behaviour';

@@ -140,6 +140,16 @@ describe('1. task-only modules are not Binds (#460)', () => {
     ]);
   });
 
+  it('an unreadable task-only module\'s fix action says it is loaded for the task', () => {
+    flatProject();
+    fs.writeFileSync(path.join('.ai', 'billing.adf'), 'ADF: 9.9\nCONSTRAINTS [load-bearing]:\n  - x\n');
+    const out = runJson(['--files', 'src/plain.yml', '--keywords', 'billing']);
+    expect(out.binds).toBe(false);
+    expect(out.nextActions).toEqual([
+      expect.stringMatching(/^Fix billing\.adf so its rules can be read \(loaded for the task; it does not bind these files\): .*Unsupported ADF version/),
+    ]);
+  });
+
   it('several files where nothing binds them but the task loads a module', () => {
     flatProject();
     write('src/other.yml', 'y: 2\n');
@@ -273,6 +283,61 @@ describe('2. .ai/ one level below the git root (#460)', () => {
     // gitRoot/src/billing/ledger.ts is a different file, which no METRICS source names.
     expect(out.ceilings).toEqual([]);
   });
+
+  it('a cwd outside the repo that holds the same path is ignored: MCP and the CLI read the project\'s file', () => {
+    const { project } = nestedRepo();
+    // A module only the `web` path token (apps/web/...) triggers.
+    const manifestPath = path.join(project, '.ai', 'manifest.adf');
+    fs.writeFileSync(manifestPath, fs.readFileSync(manifestPath, 'utf-8')
+      .replace('  - empty.adf (Triggers on: docs)', '  - empty.adf (Triggers on: docs)\n  - web.adf (Triggers on: web)'));
+    write(path.join(project, '.ai', 'web.adf'), 'ADF: 0.1\nCONSTRAINTS [load-bearing]:\n  - Web rule\n');
+    const aiDir = path.join(project, '.ai');
+    process.chdir(project);
+    const reference = runJson(['--files', 'src/billing/ledger.ts']);
+    expect(reference.keywords).toEqual(['web', 'billing', 'ledger']);
+    expect(reference.resolvedModules).toEqual(['core.adf', 'billing.adf', 'web.adf']);
+    expect(values(reference.ceilings)).toHaveLength(1);
+
+    // Another project, as an MCP client's cwd, with the same relative path and a src/ dir.
+    const other = tempDir('charter-460-other-project-');
+    write(path.join(other, 'src', 'billing', 'ledger.ts'), 'not this one\n');
+    process.chdir(other);
+    const pinnedFile = (r: { contract?: unknown }) => (r.contract as { files: Array<{ file: string }> }).files[0].file;
+
+    const mcp = resolveProjectContext(aiDir, undefined, ['src/billing/ledger.ts']);
+    expect(mcp.keywords).toEqual(reference.keywords);
+    expect(mcp.bundle.resolvedModules).toEqual(reference.resolvedModules);
+    expect(mcp.preflight?.ceilings).toEqual(reference.ceilings);
+    const fields = JSON.parse(projectContextContent(mcp).at(-1)?.text ?? '{}') as Record<string, unknown>;
+    expect(fields.ceilings).toEqual(reference.ceilings);
+    expect(pinnedFile(fields)).toBe('apps/web/src/billing/ledger.ts');
+
+    const cli = runJson(['--files', 'src/billing/ledger.ts', '--ai-dir', aiDir]);
+    for (const key of ['keywords', 'resolvedModules', 'ceilings', 'rules']) expect(cli[key], key).toEqual(reference[key]);
+
+    // A new file: the other project has src/ but not this file.
+    const fresh = resolveProjectContext(aiDir, undefined, ['src/billing/new.ts']);
+    expect(fresh.keywords).toEqual(['web', 'billing', 'new']);
+    expect(fresh.bundle.resolvedModules).toEqual(reference.resolvedModules);
+    expect(pinnedFile(fresh.preflight ?? {})).toBe('apps/web/src/billing/new.ts');
+    expect(runJson(['--files', 'src/billing/new.ts', '--ai-dir', aiDir]).keywords).toEqual(['web', 'billing', 'new']);
+  }, 30_000);
+
+  it('an --ai-dir reached through a junction or symlink shows locations relative to the git root', (ctx) => {
+    const real = tempDir('charter-460-real-');
+    execFileSync('git', ['init', '-q'], { cwd: real, stdio: 'ignore' });
+    writeProject(real);
+    const link = path.join(tempDir('charter-460-link-'), 'repo');
+    try {
+      fs.symlinkSync(real, link, 'junction');
+    } catch {
+      ctx.skip();
+    }
+    process.chdir(real);
+    const out = runJson(['--files', 'src/billing/ledger.ts', '--ai-dir', path.join(link, '.ai')]);
+    expect((out.ceilings as FileCeiling[]).map(c => c.file)).toEqual(['src/billing/ledger.ts']);
+    expect((out.rules as Array<{ file: string }>)[0].file).toBe('.ai/billing.adf');
+  }, 30_000);
 });
 
 describe('3. Git Bash / MSYS paths on Windows (#460)', () => {
@@ -393,6 +458,22 @@ ON_DEMAND:
     // MCP gives the same modules.
     expect(resolveProjectContext(path.join(root, '.ai'), undefined, ['scripts/gen.mjs']).bundle.resolvedModules)
       .toEqual(['core.adf', 'cli-dev.adf']);
+  });
+
+  it('from a cwd outside the repo holding the same path, a file is read repo-relative (MCP and CLI)', () => {
+    const root = monorepo();
+    process.chdir(root);
+    const atRoot = runJson(['--files', 'packages/adf/src/new-file.ts']);
+    const other = tempDir('charter-460-other-mono-');
+    write(path.join(other, 'packages', 'adf', 'src', 'new-file.ts'), 'not this one\n');
+    write(path.join(other, 'packages', 'adf', 'src', 'manifest.ts'), 'not this one\n');
+    process.chdir(other);
+    for (const file of ['packages/adf/src/new-file.ts', 'packages/adf/src/manifest.ts']) {
+      const mcp = resolveProjectContext(path.join(root, '.ai'), undefined, [file]);
+      expect(mcp.bundle.resolvedModules, file).toEqual(atRoot.resolvedModules);
+      expect((mcp.preflight?.contract.files ?? [])[0]?.file, file).toBe(file);
+      expect(runJson(['--files', file, '--ai-dir', path.join(root, '.ai')]).resolvedModules, file).toEqual(atRoot.resolvedModules);
+    }
   });
 
   it('this repo: new files from packages/cli under root-only dirs keep the cli keyword', () => {
