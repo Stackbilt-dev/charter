@@ -13,7 +13,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CLIOptions } from '../index';
 import { adfContextCommand, filePathToKeywords as contextFilePathToKeywords } from '../commands/adf-context';
 import { filePathToKeywords } from '../commands/adf-path-tokens';
-import { locate, sectionHeaderRe } from '../commands/adf-preflight';
+import { locate, readFailureReason, sectionHeaderRe } from '../commands/adf-preflight';
 import type { BindingRule, UnreadableModule } from '../commands/adf-preflight';
 import type { FileCeiling } from '../commands/adf-ceilings';
 import { registerTools } from '../commands/serve';
@@ -175,7 +175,7 @@ describe('this repo: absolute paths through the preflight', { timeout: PREFLIGHT
   });
 });
 
-describe('a module the ADF parser rejects', () => {
+describe('a module the ADF parser rejects', { timeout: PREFLIGHT_TIMEOUT }, () => {
   it('is reported as unreadable with the reason, and exit code stays 0', () => {
     setupRepo();
     fs.writeFileSync(path.join('.ai', 'billing.adf'), 'ADF: 9.9\nCONSTRAINTS [load-bearing]:\n  - x\n');
@@ -193,7 +193,29 @@ describe('a module the ADF parser rejects', () => {
   });
 });
 
-describe('an ON_DEMAND module the manifest lists but that cannot be read (#461)', () => {
+describe('an ON_DEMAND module the manifest lists but that cannot be read (#461)', { timeout: PREFLIGHT_TIMEOUT }, () => {
+  it('read errors give a short reason by code, never the absolute path Node puts in the message', () => {
+    const err = (code: string) => Object.assign(new Error(`${code}: operation failed, open 'C:\Users\me\repo\.ai\billing.adf'`), { code });
+    expect(readFailureReason(err('ENOENT'))).toBe('not found');
+    expect(readFailureReason(err('ENOTDIR'))).toBe('not found');
+    expect(readFailureReason(err('EACCES'))).toBe('permission denied (EACCES)');
+    expect(readFailureReason(err('EPERM'))).toBe('permission denied (EPERM)');
+    expect(readFailureReason(err('EISDIR'))).toBe('not a file');
+    expect(readFailureReason(err('ELOOP'))).toBe('read failed (ELOOP)');
+    expect(readFailureReason(new Error('no code here /home/me/x'))).toBe('read failed');
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('an unreadable file (chmod 000): "permission denied (EACCES)", no path', () => {
+    setupRepo();
+    fs.chmodSync(path.join('.ai', 'billing.adf'), 0o000);
+    try {
+      const out = runJson(['--files', 'src/billing/ledger.ts']);
+      expect(out.unreadable).toEqual([{ module: 'billing.adf', file: '.ai/billing.adf', reason: 'permission denied (EACCES)' }]);
+    } finally {
+      fs.chmodSync(path.join('.ai', 'billing.adf'), 0o644);
+    }
+  });
+
   it('missing file: reported as unreadable "not found", never "(no load-bearing rules)", exit 0', () => {
     setupRepo();
     fs.rmSync(path.join('.ai', 'billing.adf'));

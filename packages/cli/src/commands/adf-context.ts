@@ -145,7 +145,7 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
 /**
  * Preflight fields for `--files` (#447): live ceiling headroom (#443), the
  * load-bearing rules of resolved on-demand modules with source locations,
- * modules that could not be parsed (`unreadable`), `binds` (false means
+ * modules that are missing, unreadable or could not be parsed (`unreadable`), `binds` (false means
  * Charter has nothing file-specific to add), then `contract` (#445), `tests`
  * and `testsUnknown` (#444), `fresh` (#440) and `nextActions`. Additive:
  * present only with --files; the existing keys keep their order.

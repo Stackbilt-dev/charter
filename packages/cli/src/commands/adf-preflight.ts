@@ -28,7 +28,7 @@ export interface BindingRule {
   line: number;
 }
 
-/** A resolved on-demand module the ADF parser rejected; its rules are unknown. */
+/** A resolved on-demand module that is missing, unreadable or rejected by the ADF parser; its rules are unknown. */
 export interface UnreadableModule {
   module: string;
   file: string;
@@ -179,21 +179,31 @@ export function readBindingRules(
   return out;
 }
 
-/** The module's text, or why it can't be read: `not found`, `not a file`, or the read error. */
+/**
+ * Why a module read failed, without the absolute path Node puts in its error
+ * messages (the answer stays the same on every machine).
+ */
+export function readFailureReason(err: unknown): string {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  if (code === 'ENOENT' || code === 'ENOTDIR') return 'not found';
+  if (code === 'EACCES' || code === 'EPERM') return `permission denied (${code})`;
+  if (code === 'EISDIR') return 'not a file';
+  return code ? `read failed (${code})` : 'read failed';
+}
+
+/** The module's text, or why it can't be read: `not found`, `not a file`, `permission denied`, or the error code. */
 function readModuleText(modPath: string): string | { reason: string } {
   let stat: fs.Stats;
   try {
     stat = fs.statSync(modPath);
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return { reason: 'not found' };
-    return { reason: err instanceof Error ? err.message : String(err) };
+    return { reason: readFailureReason(err) };
   }
   if (!stat.isFile()) return { reason: 'not a file' };
   try {
     return fs.readFileSync(modPath, 'utf-8');
   } catch (err) {
-    return { reason: err instanceof Error ? err.message : String(err) };
+    return { reason: readFailureReason(err) };
   }
 }
 
