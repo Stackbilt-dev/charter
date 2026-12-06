@@ -152,6 +152,29 @@ gitq() {
   git -c core.quotePath=false "$@"
 }
 
+HOOK=.githooks/pre-commit
+
+# The hook's mode in <rev>, or nothing if it isn't there.
+hook_mode_in() {
+  git ls-tree "$1" -- "$HOOK" 2>/dev/null | cut -d' ' -f1
+}
+
+# After staging: if the hook is staged as executable only because of the chmod
+# above (HEAD, and MERGE_HEAD during a merge, track it as 100644 or not at
+# all), stage it with its tracked mode again. Its content is kept.
+restore_hook_index_mode() {
+  local staged head theirs
+  staged="$(git ls-files -s -- "$HOOK" | cut -d' ' -f1)"
+  [[ "$staged" == '100755' ]] || return 0
+  head="$(hook_mode_in HEAD)"
+  [[ "$head" == '100644' ]] || return 0
+  if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    theirs="$(hook_mode_in MERGE_HEAD)"
+    [[ -z "$theirs" || "$theirs" == '100644' ]] || return 0
+  fi
+  git update-index --chmod=-x -- "$HOOK"
+}
+
 
 if [[ "$MERGE" -eq 1 ]]; then
   if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
@@ -171,6 +194,7 @@ if [[ "$MERGE" -eq 1 ]]; then
   fi
   # Include resolved tracked files, leaving unrelated untracked work alone.
   git add -u
+  restore_hook_index_mode
   if [[ -n "$CUSTOM_MESSAGE" ]]; then
     printf '%s\n' "$CUSTOM_MESSAGE" | git commit -F -
   else
@@ -205,11 +229,14 @@ if [[ -n "$MESSAGE_FILE_REL" && -n "${CANDIDATE[$MESSAGE_FILE_REL]:-}" ]]; then
 fi
 
 # The chmod above, not the user, made a tracked hook's mode-only change: never
-# commit it. A content change to the hook is still committed.
-if [[ -n "${CANDIDATE[.githooks/pre-commit]:-}" ]] \
-  && git ls-files --error-unmatch -- .githooks/pre-commit >/dev/null 2>&1 \
-  && git -c core.fileMode=false diff --quiet -- .githooks/pre-commit; then
-  unset 'CANDIDATE[.githooks/pre-commit]'
+# commit it. A content change to the hook is still committed, with its tracked
+# mode (restore_hook_index_mode).
+if [[ -n "${CANDIDATE[$HOOK]:-}" ]] \
+  && git ls-files --error-unmatch -- "$HOOK" >/dev/null 2>&1 \
+  && git -c core.fileMode=false diff --quiet -- "$HOOK"; then
+  unset 'CANDIDATE[$HOOK]'
+  echo "Not committing $HOOK: only its mode differs (made executable so it can run)."
+  echo "  To track it as executable: git update-index --chmod=+x $HOOK, then commit that."
 fi
 
 if [[ "${#CANDIDATE[@]}" -eq 0 ]]; then
@@ -225,11 +252,14 @@ is_substantive_change() {
   fi
 
   if git ls-files --error-unmatch -- "$file" >/dev/null 2>&1; then
-    if ! git diff -w --quiet -- "$file"; then
+    # Content first, modes ignored: older git ignores a mode-only change under
+    # -w and newer git doesn't.
+    if ! git -c core.fileMode=false diff -w --quiet -- "$file"; then
       return 0
     fi
-    # Older git ignores a mode-only change under -w and newer git doesn't;
-    # either way a mode change (e.g. chmod +x) is substantive.
+    # The hook's mode is the chmod above, never the user's change.
+    [[ "$file" != "$HOOK" ]] || return 1
+    # Any other mode change (e.g. chmod +x) is substantive on every git.
     local summary
     summary="$(gitq diff --summary -- "$file")"
     [[ "$summary" == *' mode change '* ]]
@@ -383,6 +413,7 @@ if [[ -n "$CUSTOM_MESSAGE" ]]; then
   done
   mapfile -t files < <(printf '%s' "$ALL_FILES" | sed '/^$/d')
   git add -A -- "${files[@]}"
+  restore_hook_index_mode
   if git diff --cached --quiet; then
     git reset -q -- "${files[@]}"
     echo 'Nothing to commit after staging.'
@@ -420,6 +451,7 @@ for group in "${GROUP_ORDER_FOR_COMMITS[@]}"; do
   fi
 
   git add -A -- "${files[@]}"
+  restore_hook_index_mode
 
   if git diff --cached --quiet; then
     git reset -q -- "${files[@]}"

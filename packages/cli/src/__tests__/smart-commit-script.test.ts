@@ -375,6 +375,56 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
       const r = runScript('-m', 'chore: edit the hook');
       expect(r.status, r.stderr).toBe(0);
       expect(committed()).toEqual(['.githooks/pre-commit']);
+      // The content is committed, with the mode the repo tracks, not the script's chmod.
+      expect(modeOf('.githooks/pre-commit')).toBe('100644');
+      expect(git('show', 'HEAD:.githooks/pre-commit')).toContain('# edited');
+    });
+
+    it('says it left the hook out, on the grouped path too', () => {
+      writeFile('README.md', '# fixture\n\nGrouped.\n');
+      const r = runScript();
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain('Not committing .githooks/pre-commit: only its mode differs');
+      expect(git('show', '--summary', '--format=', 'HEAD')).not.toContain('mode change');
+      expect(modeOf('.githooks/pre-commit')).toBe('100644');
+    });
+
+    it('ignores a whitespace-only edit to the hook, as for any file', () => {
+      const hook = path.join(repo, '.githooks', 'pre-commit');
+      // Trailing spaces on an existing line (git diff -w ignores those, not added blank lines).
+      fs.writeFileSync(hook, fs.readFileSync(hook, 'utf-8').replace('#!/usr/bin/env bash\n', '#!/usr/bin/env bash   \n'));
+      const before = git('rev-parse', 'HEAD').trim();
+      const r = runScript('-m', 'chore: nothing');
+      expect(r.status, r.stderr).toBe(0);
+      expect(git('rev-parse', 'HEAD').trim()).toBe(before);
+    });
+
+    it('--merge never commits the chmod, and keeps a mode the other side set', () => {
+      git('checkout', '-q', '-b', 'topic');
+      writeFile('topic.txt', 'topic\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'feat: topic', '--no-verify');
+      git('checkout', '-q', 'main');
+      git('merge', '-q', '--no-ff', '--no-commit', 'topic');
+      fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o644);
+      const r = runScript('--merge', '-m', 'merge: topic');
+      expect(r.status, r.stderr).toBe(0);
+      expect(git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(' ')).toHaveLength(3);
+      expect(git('diff', '--summary', 'HEAD^1', 'HEAD')).not.toContain('mode change');
+      expect(modeOf('.githooks/pre-commit')).toBe('100644');
+
+      // The other side made the hook executable on purpose: the merge keeps that.
+      git('checkout', '-q', '-b', 'exec');
+      git('update-index', '--chmod=+x', '.githooks/pre-commit');
+      git('commit', '-q', '-m', 'chore: hook executable', '--no-verify');
+      git('checkout', '-q', 'main');
+      writeFile('main.txt', 'main\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'feat: main', '--no-verify');
+      git('merge', '-q', '--no-ff', '--no-commit', 'exec');
+      const m = runScript('--merge', '-m', 'merge: exec');
+      expect(m.status, m.stderr).toBe(0);
+      expect(modeOf('.githooks/pre-commit')).toBe('100755');
     });
   });
 });
