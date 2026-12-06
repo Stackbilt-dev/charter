@@ -63,12 +63,19 @@ const HTTP_METHODS = ['get', 'post', 'put', 'delete', 'patch', 'options', 'head'
 export const SURFACE_SCOPES = ['implemented', 'generated', 'fixture', 'example', 'template'] as const;
 export type SurfaceScope = (typeof SURFACE_SCOPES)[number];
 
+// File-name infixes are singular only: `email.templates.ts` or
+// `user.samples.ts` is a module about templates or samples, often one that
+// serves them, while `server.example.ts` is an example of a server.
 const PATH_SCOPES: Array<{ scope: SurfaceScope; dir: RegExp; infix: RegExp }> = [
-  { scope: 'fixture', dir: /^_*(?:fixtures?|testdata)_*$/i, infix: /\.fixtures?\./i },
-  { scope: 'example', dir: /^_*(?:examples?|samples?|demos?)_*$/i, infix: /\.(?:examples?|samples?)\./i },
-  { scope: 'template', dir: /^_*(?:templates?)_*$/i, infix: /\.(?:templates?|tmpl)\./i },
+  { scope: 'fixture', dir: /^_*(?:fixtures?|testdata)_*$/i, infix: /\.fixture\./i },
+  { scope: 'example', dir: /^_*(?:examples?|samples?|demos?)_*$/i, infix: /\.(?:example|sample)\./i },
+  { scope: 'template', dir: /^_*(?:templates?)_*$/i, infix: /\.(?:template|tmpl)\./i },
 ];
-/** Directories that hold workspace packages: `packages/<name>/` is a package root. */
+/**
+ * Directories that hold workspace packages: `packages/<name>/` is a package
+ * root even when no package.json is passed in. extractSurface also treats
+ * every directory with a package.json as a package root (`workers/api/`).
+ */
 const WORKSPACE_CONTAINERS = /^(?:packages|apps|libs|services|modules|plugins)$/i;
 /** Test directories a fixtures directory may sit in: `test/fixtures/`. */
 const TEST_DIRS = /^(?:tests?|spec|e2e)$/i;
@@ -77,13 +84,18 @@ const TEST_DIRS = /^(?:tests?|spec|e2e)$/i;
  * Classify a path (relative to the scan root) by its file name and by where it
  * sits. A fixtures, examples or templates directory only counts at the repo
  * root or a package root (`examples/`, `packages/x/templates/`), or directly
- * inside a test directory there (`test/fixtures/`). Under an app's own source
- * tree (`src/routes/templates/`, `src/fixtures/`) those are ordinary resource
+ * inside a test directory there (`test/fixtures/`). A package root is
+ * `<container>/<name>/` for the containers `packages`, `apps`, `libs`,
+ * `services`, `modules` and `plugins`, plus any directory in `packageRoots`
+ * (scan-root-relative paths with `/`; extractSurface passes every directory
+ * that holds a package.json). Under an app's own source tree
+ * (`src/routes/templates/`, `src/fixtures/`) those are ordinary resource
  * names, so the path stays `implemented`. A path outside the scan root (with
  * `..`, or absolute) is judged by its file name only, so directories above the
- * root never count.
+ * root never count. File names count at any depth by their singular infix:
+ * `*.fixture.*`, `*.example.*`, `*.sample.*`, `*.template.*`, `*.tmpl.*`.
  */
-export function classifyPathScope(relPath: string): SurfaceScope {
+export function classifyPathScope(relPath: string, packageRoots?: ReadonlySet<string>): SurfaceScope {
   const normalized = relPath.replace(/\\/g, '/');
   const segments = normalized.split('/').filter((s) => s.length > 0 && s !== '.');
   const fileName = segments.pop() ?? '';
@@ -92,6 +104,13 @@ export function classifyPathScope(relPath: string): SurfaceScope {
   if (!outside) {
     const bases = [0];
     if (segments.length > 2 && WORKSPACE_CONTAINERS.test(segments[0])) bases.push(2);
+    if (packageRoots && packageRoots.size > 0) {
+      let prefix = '';
+      for (let k = 1; k < segments.length; k++) {
+        prefix = k === 1 ? segments[0] : `${prefix}/${segments[k - 1]}`;
+        if (packageRoots.has(prefix) && !bases.includes(k)) bases.push(k);
+      }
+    }
     for (const b of bases) {
       if (b >= segments.length) continue;
       anchored.push(segments[b]);
@@ -220,7 +239,8 @@ function walkFiles(
   extensions: Set<string>,
   ignoreDirs: Set<string>,
   excludeGlobs: string[],
-  out: string[] = []
+  out: string[] = [],
+  packageRoots?: Set<string>
 ): string[] {
   let entries: fs.Dirent[];
   try {
@@ -234,9 +254,12 @@ function walkFiles(
     const rel = path.relative(root, full).replace(/\\/g, '/');
     if (excludeGlobs.length > 0 && excludeGlobs.some((g) => matchGlob(g, rel))) continue;
     if (entry.isDirectory()) {
-      walkFiles(full, root, extensions, ignoreDirs, excludeGlobs, out);
+      walkFiles(full, root, extensions, ignoreDirs, excludeGlobs, out, packageRoots);
     } else if (entry.isFile()) {
       if (extensions.has(path.extname(entry.name))) out.push(full);
+      if (packageRoots && entry.name === 'package.json' && dir !== root) {
+        packageRoots.add(path.relative(root, dir).replace(/\\/g, '/'));
+      }
     }
   }
   return out;
@@ -258,25 +281,36 @@ function walkFiles(
  * registration that sits inside a string literal (code a generator emits) is
  * scoped `generated`; a file under a top-level or package-level fixtures,
  * examples or templates directory gives its routes that scope (see
- * classifyPathScope). Pass `filePath` relative to the scan root.
+ * classifyPathScope, which also reads `packageRoots`). Pass `filePath`
+ * relative to the scan root.
  *
- * `generated` is only claimed on firm evidence, because calling a real route
- * "not served" misleads more than listing an emitted one:
- *   - the registration is inside a quoted or template string that opens and
- *     closes on its own line, or
- *   - it is inside a multi-line template literal that the whole-file scan
- *     closed cleanly, that opens where an expression can start (after `=`,
- *     `(`, `,`, `:`, `return`, ...), and that holds no other registration.
- * Anything less certain stays `implemented`.
+ * `generated` comes from a lexical heuristic, not a parser, and it leans
+ * towards `implemented`, because calling a real route "not served" misleads
+ * more than listing an emitted one. A registration is `generated` when all of
+ * it (`app.get('/path'`) sits:
+ *   - inside a quoted or template string that opens and closes on its own
+ *     line (a template only when the whole-file scan saw the same template
+ *     open and close there), or
+ *   - inside a multi-line template literal that the whole-file scan closed
+ *     cleanly and that holds no other registration, that opens where an
+ *     expression can start (after `=`, `(`, `,`, `:`, `return`, ..., also as
+ *     a tagged template such as dedent`...` or String.raw`...` there), and
+ *     whose closing backtick is followed by something that can follow an
+ *     expression (`;`, `)`, `,`, `.`, an operator or a line break).
+ * A quote that directly follows a word other than a keyword (`It's` in JSX
+ * text) does not open a string, and a line that starts with `/` gets no
+ * same-line claim (regex or division depends on the line before). JSX text
+ * holding quotes or backticks on the same line as a route can still fool it.
+ * Runs in time linear in the length of the source.
  */
-export function extractRoutes(source: string, filePath: string): Route[] {
+export function extractRoutes(source: string, filePath: string, packageRoots?: ReadonlySet<string>): Route[] {
   const routes: Route[] = [];
   // Strip block comments and line comments before scanning, preserving line
   // numbers, and note which characters sit inside template literals.
   const scan = scanSource(source);
   const { stripped } = scan;
   const lines = stripped.split('\n');
-  const pathScope = classifyPathScope(filePath);
+  const pathScope = classifyPathScope(filePath, packageRoots);
 
   // Detect basePath (applies to this router within the file)
   let basePath: string | undefined;
@@ -301,12 +335,23 @@ export function extractRoutes(source: string, filePath: string): Route[] {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     routePattern.lastIndex = 0;
+    // The line's own string spans, read once and only for a line with a
+    // match, then walked in step with the matches (both come in order), so a
+    // minified bundle with thousands of registrations on one line stays linear.
+    let spans: Array<[number, number]> | undefined;
+    let s = 0;
     let match: RegExpExecArray | null;
     while ((match = routePattern.exec(line)) !== null) {
-      const template = scan.templateAt[lineStart + match.index] - 1;
+      if (spans === undefined) spans = lineStringSpans(line, lineStart, scan);
+      const start = match.index;
+      const last = start + match[0].length - 1; // the path's closing quote
+      while (s < spans.length && spans[s][1] <= start) s++;
+      const onLine = s < spans.length && spans[s][0] < start && last < spans[s][1];
+      let template = scan.templateAt[lineStart + start] - 1;
+      if (template >= 0 && scan.templateAt[lineStart + last] - 1 !== template) template = -1;
       if (template >= 0) perTemplate.set(template, (perTemplate.get(template) ?? 0) + 1);
       found.push({
-        onLine: inStringOnLine(line, match.index),
+        onLine,
         template,
         route: {
           method: match[2].toUpperCase(),
@@ -324,7 +369,12 @@ export function extractRoutes(source: string, filePath: string): Route[] {
   for (const { route, onLine, template } of found) {
     const t = template >= 0 ? scan.templates[template] : undefined;
     const inCleanTemplate =
-      t !== undefined && scan.balanced && t.end !== -1 && t.opensExpression && perTemplate.get(template) === 1;
+      t !== undefined &&
+      scan.balanced &&
+      t.end !== -1 &&
+      t.opensExpression &&
+      perTemplate.get(template) === 1 &&
+      closesExpression(stripped, t.end);
     const emitted = onLine || inCleanTemplate;
     route.scope = pathScope !== 'implemented' ? pathScope : emitted ? 'generated' : 'implemented';
     routes.push(route);
@@ -337,23 +387,30 @@ export function extractRoutes(source: string, filePath: string): Route[] {
 const REGEX_PRECEDERS = new Set(['', '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', ';', '+', '-', '*', '%', '~', '^']);
 /** Keywords after which a `/` starts a regex literal. */
 const REGEX_KEYWORDS = new Set(['return', 'typeof', 'case', 'in', 'of', 'await', 'yield', 'void', 'else', 'delete', 'throw', 'new', 'do']);
+/** Keywords a string literal may directly follow, as minified code writes them (`return"x"`, `from"hono"`). */
+const QUOTE_KEYWORDS = new Set([...REGEX_KEYWORDS, 'instanceof', 'from', 'import', 'export', 'default', 'extends', 'as', 'satisfies']);
 /** Characters or keywords after which a template literal can open an expression. */
 const TEMPLATE_PRECEDERS = new Set(['(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '+', '=>']);
 const TEMPLATE_KEYWORDS = new Set(['return', 'yield', 'await', 'case', 'default', 'export']);
 
+const WORD_CHAR = /[A-Za-z0-9_$]/;
+const SPACE = /\s/;
+
 /**
  * The last significant token before `end` in `text`: an operator character
  * (`=>` as one token), a keyword or identifier, or `a` for a closing bracket,
- * quote or number, after which a `/` divides.
+ * quote or number, after which a `/` divides. It reads back only over
+ * whitespace and one word, so the callers, which call it at a `/`, a quote or
+ * a backtick, read each character a bounded number of times.
  */
 function lastToken(text: string | string[], end: number): string {
   let j = end - 1;
-  while (j >= 0 && /\s/.test(text[j])) j--;
+  while (j >= 0 && SPACE.test(text[j])) j--;
   if (j < 0) return '';
   const ch = text[j];
   if (/[A-Za-z_$]/.test(ch)) {
     let k = j;
-    while (k > 0 && /[A-Za-z0-9_$]/.test(text[k - 1])) k--;
+    while (k > 0 && WORD_CHAR.test(text[k - 1])) k--;
     let word = '';
     for (let m = k; m <= j; m++) word += text[m];
     return word;
@@ -374,52 +431,151 @@ function startsRegex(text: string | string[], i: number, rawPrev: string, next: 
   return REGEX_PRECEDERS.has(tok) || tok === '=>' || REGEX_KEYWORDS.has(tok);
 }
 
-/** Index just past the regex literal starting at `i`, or -1 when none closes on its line. */
-function regexEnd(source: string, i: number): number {
-  let j = i + 1;
-  let inClass = false;
-  while (j < source.length && source[j] !== '\n') {
-    if (source[j] === '\\') {
-      j += 2;
-      continue;
-    }
-    if (source[j] === '[') inClass = true;
-    else if (source[j] === ']') inClass = false;
-    else if (source[j] === '/' && !inClass) return j + 1;
-    j++;
-  }
-  return -1;
+/**
+ * Whether a quote at `i` can open a string. In JavaScript a string never
+ * directly follows an identifier or a number except after a keyword, so the
+ * quote in JSX text such as `It's` or `Don't` is text, not a string.
+ */
+function opensQuote(text: string | string[], i: number): boolean {
+  const prev = text[i - 1];
+  if (prev === undefined || !WORD_CHAR.test(prev)) return true;
+  return QUOTE_KEYWORDS.has(lastToken(text, i));
 }
 
 /**
- * Whether `col` of a comment-stripped line sits inside a quoted or template
- * string that opens and closes on that same line (template `${...}` parts
- * count as string). Reads the line on its own, so a mistake elsewhere in the
- * file cannot change the answer.
+ * Whether a backtick at `end` opens a template where an expression starts:
+ * after `=`, `(`, `,`, `return` and the like, or as a tagged template
+ * (dedent`...`, String.raw`...`) whose tag sits there.
  */
-function inStringOnLine(line: string, col: number): boolean {
-  let i = 0;
-  while (i < line.length && i <= col) {
-    const ch = line[i];
-    if (ch === '/' && line[i + 1] === '/') return false;
-    if (ch === '/' && startsRegex(line, i, line[i - 1] ?? '', line[i + 1] ?? '')) {
-      const end = regexEnd(line, i);
-      if (end !== -1) {
-        i = end;
+function opensTemplateExpression(text: string | string[], end: number): boolean {
+  const tok = lastToken(text, end);
+  if (TEMPLATE_PRECEDERS.has(tok) || TEMPLATE_KEYWORDS.has(tok)) return true;
+  if (!/^[A-Za-z_$]/.test(tok) || QUOTE_KEYWORDS.has(tok)) return false;
+  // Walk back over the tag, `a.b.c`, to what precedes it.
+  let j = end - 1;
+  for (;;) {
+    while (j >= 0 && SPACE.test(text[j])) j--;
+    while (j >= 0 && WORD_CHAR.test(text[j])) j--;
+    let k = j;
+    while (k >= 0 && SPACE.test(text[k])) k--;
+    if (k >= 0 && text[k] === '.') {
+      j = k - 1;
+      continue;
+    }
+    break;
+  }
+  const before = lastToken(text, j + 1);
+  return TEMPLATE_PRECEDERS.has(before) || TEMPLATE_KEYWORDS.has(before);
+}
+
+/**
+ * Whether what follows the closing backtick at `end` can follow an
+ * expression: `;`, `)`, `,`, `.`, an operator, or a line break before
+ * anything but `<` or `{`. A backtick in JSX text that the scan took for a
+ * closing one is usually followed by more text or by `</tag>`.
+ */
+function closesExpression(text: string, end: number): boolean {
+  let j = end + 1;
+  let newline = false;
+  while (j < text.length && SPACE.test(text[j])) {
+    if (text[j] === '\n') newline = true;
+    j++;
+  }
+  if (j >= text.length) return true;
+  const c = text[j];
+  if (c === '<' || c === '{') return false;
+  return newline || /[;),.\]}:+?=!&|]/.test(c);
+}
+
+/**
+ * A function giving the index just past the regex literal that starts at `i`
+ * of `text`, or -1 when none closes on its line. Results are shared between
+ * calls, keyed by position and character-class state, so a line full of `/`
+ * that never close (`(/[` repeated) is still read once, not once per `/`.
+ */
+function regexEnds(text: string): (i: number) => number {
+  // memo[j * 2 + inClass] is the answer from that state, or -2 when unknown;
+  // allocated on the first call, since most texts never need it.
+  let memo: Int32Array | undefined;
+  return (i: number): number => {
+    if (memo === undefined) memo = new Int32Array(2 * (text.length + 2)).fill(-2);
+    const visited: number[] = [];
+    let j = i + 1;
+    let inClass = 0;
+    let result = -1;
+    while (j < text.length && text[j] !== '\n') {
+      const key = j * 2 + inClass;
+      const known = memo[key];
+      if (known !== -2) {
+        result = known;
+        break;
+      }
+      visited.push(key);
+      const c = text[j];
+      if (c === '\\') {
+        j += 2;
         continue;
       }
+      if (c === '[') inClass = 1;
+      else if (c === ']') inClass = 0;
+      else if (c === '/' && inClass === 0) {
+        result = j + 1;
+        break;
+      }
+      j++;
     }
-    if (ch === '"' || ch === "'" || ch === '`') {
+    for (const key of visited) memo[key] = result;
+    return result;
+  };
+}
+
+/**
+ * The quoted and template strings that open and close on a comment-stripped
+ * line, as [opening, closing] index pairs in order (template `${...}` parts
+ * count as string). The line is read on its own, so a mistake elsewhere in
+ * the file cannot add a span; a template span also needs the whole-file scan
+ * to have seen the same template open and close there. Reading stops where
+ * the line cannot be read further with confidence: at `//`, at a string that
+ * does not close on the line, or at a `/` that starts the line. One pass, so
+ * linear in the length of the line.
+ */
+function lineStringSpans(line: string, lineStart: number, scan: SourceScan): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  const regexEnd = regexEnds(line);
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === '/') {
+      const next = line[i + 1] ?? '';
+      if (next === '/') break;
+      if (next !== '>' && lastToken(line, i) === '') break;
+      if (startsRegex(line, i, line[i - 1] ?? '', next)) {
+        const end = regexEnd(i);
+        if (end !== -1) {
+          i = end;
+          continue;
+        }
+      }
+      i++;
+      continue;
+    }
+    if (ch === '`' || ((ch === '"' || ch === "'") && opensQuote(line, i))) {
       let j = i + 1;
       while (j < line.length && line[j] !== ch) j += line[j] === '\\' ? 2 : 1;
-      if (j >= line.length) return false; // unterminated on this line: no claim
-      if (col > i && col < j) return true;
+      if (j >= line.length) break; // unterminated on this line: no claim from here on
+      if (ch !== '`' || sameTemplate(scan, lineStart + i, lineStart + j)) spans.push([i, j]);
       i = j + 1;
       continue;
     }
     i++;
   }
-  return false;
+  return spans;
+}
+
+/** Whether the whole-file scan saw one template open at `open` and close at `close`. */
+function sameTemplate(scan: SourceScan, open: number, close: number): boolean {
+  const t = scan.templates[scan.templateAt[open] - 1];
+  return t !== undefined && t.start === open && t.end === close;
 }
 
 interface TemplateSpan {
@@ -427,8 +583,15 @@ interface TemplateSpan {
   start: number;
   /** Index of the closing backtick, or -1 when the file ends first. */
   end: number;
-  /** The backtick follows `=`, `(`, `,`, `return` and the like, where an expression starts. */
+  /** The backtick follows `=`, `(`, `,`, `return` and the like (or is a tagged template there), where an expression starts. */
   opensExpression: boolean;
+}
+
+interface SourceScan {
+  stripped: string;
+  templateAt: Int32Array;
+  templates: TemplateSpan[];
+  balanced: boolean;
 }
 
 /**
@@ -436,20 +599,17 @@ interface TemplateSpan {
  * length by replacing comment bodies with whitespace, and record the template
  * literals: `templateAt[i]` is the 1-based template whose body holds character
  * `i` (outside `${...}` interpolations), or 0. Quoted strings end at a newline,
- * as in JavaScript, and regex literals are skipped. `balanced` is false when
- * the file ends inside a template or an interpolation, a sign the scan lost
- * track somewhere, so its templates should not be trusted.
+ * as in JavaScript, a quote right after a non-keyword word opens none, and
+ * regex literals are skipped. `balanced` is false when the file ends inside a
+ * template or an interpolation, a sign the scan lost track somewhere, so its
+ * templates should not be trusted. Linear in the length of the source.
  */
-function scanSource(source: string): {
-  stripped: string;
-  templateAt: Int32Array;
-  templates: TemplateSpan[];
-  balanced: boolean;
-} {
+function scanSource(source: string): SourceScan {
   const n = source.length;
   const out: string[] = [];
   const templateAt = new Int32Array(n + 1);
   const templates: TemplateSpan[] = [];
+  const regexEnd = regexEnds(source);
   // Brace depth and template at each open `${`; the template resumes at the
   // `}` that brings the depth back to that value.
   const interpolations: Array<{ depth: number; template: number }> = [];
@@ -509,14 +669,14 @@ function scanSource(source: string): {
       continue;
     }
     if (ch === '/' && startsRegex(out, out.length, source[i - 1] ?? '', next)) {
-      const end = regexEnd(source, i);
+      const end = regexEnd(i);
       if (end !== -1) {
         emit(source.slice(i, end));
         i = end;
         continue;
       }
     }
-    if (ch === '"' || ch === "'") {
+    if ((ch === '"' || ch === "'") && opensQuote(out, out.length)) {
       let j = i + 1;
       while (j < n && source[j] !== ch && source[j] !== '\n') j += source[j] === '\\' ? 2 : 1;
       const end = j < n && source[j] === ch ? j + 1 : Math.min(j, n);
@@ -525,9 +685,8 @@ function scanSource(source: string): {
       continue;
     }
     if (ch === '`') {
-      const tok = lastToken(out, out.length);
       const template = templates.length;
-      templates.push({ start: out.length, end: -1, opensExpression: TEMPLATE_PRECEDERS.has(tok) || TEMPLATE_KEYWORDS.has(tok) });
+      templates.push({ start: out.length, end: -1, opensExpression: opensTemplateExpression(out, out.length) });
       emit(ch, template);
       i++;
       scanTemplate(template);
@@ -574,7 +733,7 @@ function detectFramework(source: string): Route['framework'] {
  *   - NOT NULL, PRIMARY KEY, UNIQUE, DEFAULT
  *   - Multi-column PRIMARY KEY, FOREIGN KEY clauses (flagged but not parsed as columns)
  */
-export function extractSchema(source: string, filePath: string): SchemaTable[] {
+export function extractSchema(source: string, filePath: string, packageRoots?: ReadonlySet<string>): SchemaTable[] {
   const tables: SchemaTable[] = [];
   // Match CREATE TABLE (with IF NOT EXISTS) ... ( ... );
   // Use a simple bracket-matching approach since SQL parens can nest.
@@ -592,7 +751,7 @@ export function extractSchema(source: string, filePath: string): SchemaTable[] {
       columns,
       file: filePath,
       line: lineNumber,
-      scope: classifyPathScope(filePath),
+      scope: classifyPathScope(filePath, packageRoots),
     });
   }
   return tables;
@@ -771,7 +930,8 @@ export function extractSurface(options: ExtractOptions = {}): Surface {
   const excludeGlobs = options.excludeGlobs ?? [];
 
   // Routes
-  const sourceFiles = walkFiles(root, root, extensions, ignoreDirs, excludeGlobs);
+  const packageRoots = new Set<string>();
+  const sourceFiles = walkFiles(root, root, extensions, ignoreDirs, excludeGlobs, [], packageRoots);
   const routes: Route[] = [];
   for (const file of sourceFiles) {
     // Skip test/spec files — their route strings are fixtures, not real routes
@@ -786,7 +946,7 @@ export function extractSurface(options: ExtractOptions = {}): Surface {
     }
     // Skip files that obviously don't contain route registrations
     if (!/\.(get|post|put|delete|patch|options|head|all)\s*\(/i.test(content)) continue;
-    const fileRoutes = extractRoutes(content, path.relative(root, file));
+    const fileRoutes = extractRoutes(content, path.relative(root, file), packageRoots);
     routes.push(...fileRoutes);
   }
 
@@ -804,7 +964,7 @@ export function extractSurface(options: ExtractOptions = {}): Surface {
     } catch {
       continue;
     }
-    const tables = extractSchema(content, path.relative(root, schemaFile));
+    const tables = extractSchema(content, path.relative(root, schemaFile), packageRoots);
     schemas.push(...tables);
   }
 

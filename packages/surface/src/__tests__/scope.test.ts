@@ -199,7 +199,123 @@ describe('extractRoutes recognizes generator templates', () => {
   });
 });
 
+// The second round of review counterexamples: each used to mark a real route
+// `generated`.
+describe('extractRoutes keeps real routes implemented next to JSX text and line-leading division', () => {
+  const scopes = (lines: string[], file = 'src/index.tsx') =>
+    extractRoutes(lines.join('\n'), file).map((r) => `${r.path} ${r.scope}`);
+
+  it('an apostrophe in JSX text before a route on the same line', () => {
+    expect(scopes(["const Home = () => <h1>It's home</h1>; app.get('/', h)"])).toEqual(['/ implemented']);
+    expect(scopes(["app.get('/a', c => c.html(<p>It's A</p>)); app.get('/b', h)"])).toEqual([
+      '/a implemented',
+      '/b implemented',
+    ]);
+    expect(scopes(['const el = <p>It\'s</p>; app.get("/c", h); const t = <p>Don\'t</p>'])).toEqual(['/c implemented']);
+  });
+
+  it('a line that starts with a division continued from the line before', () => {
+    expect(scopes(['const half = total', "/ 2; const s = 'x/'; app.get('/a', h)"], 'src/index.ts')).toEqual([
+      '/a implemented',
+    ]);
+    expect(scopes(['const half = total', "/ 2; const s = 'x/'; app.get(\"/b\", h); const t = 'y'"], 'src/index.ts')).toEqual([
+      '/b implemented',
+    ]);
+  });
+
+  it('a template that closes and another that opens on the route line', () => {
+    expect(scopes(['const a = `', 'hello', '`; app.get("/a", h); const b = `', 'bye', '`;'], 'src/index.ts')).toEqual([
+      '/a implemented',
+    ]);
+  });
+
+  it('a short template between two single backticks in JSX text', () => {
+    for (const close of [' to close</p>', '</p>']) {
+      expect(
+        scopes([
+          'const a = <p>Press ` to open</p>',
+          'const label = `Usage:`',
+          "app.get('/x', h)",
+          `const b = <p>Press \`${close}`,
+        ])
+      ).toEqual(['/x implemented']);
+    }
+  });
+});
+
+describe('extractRoutes recognizes tagged generator templates', () => {
+  it('dedent`...`, String.raw`...` and ts`...` opening an expression', () => {
+    const src = [
+      'const a = dedent`',
+      "  app.get('/dedent', h)",
+      '`;',
+      'const b = String.raw`',
+      "  app.post('/raw', h)",
+      '`;',
+      'export default ts`',
+      "  app.put('/ts', h)",
+      '`',
+      "app.get('/real', h);",
+    ].join('\n');
+    expect(extractRoutes(src, 'src/gen.ts').map((r) => `${r.path} ${r.scope}`)).toEqual([
+      '/dedent generated',
+      '/raw generated',
+      '/ts generated',
+      '/real implemented',
+    ]);
+  });
+});
+
+// A minified bundle puts thousands of matches on one line. Reading the line
+// again for every match made 1 MB take about 40 s.
+describe('extractRoutes on a long minified line', () => {
+  const oneLine = (unit: (k: number) => string, bytes: number) => {
+    const parts: string[] = [];
+    let len = 0;
+    for (let k = 0; len < bytes; k++) {
+      parts.push(unit(k));
+      len += parts[parts.length - 1].length;
+    }
+    return parts.join('');
+  };
+
+  it('stays linear with thousands of registrations on a 2 MB line', { timeout: 120000 }, () => {
+    const src = oneLine((k) => `t.get("/api/v1/r${k}",{params:e});`, 2_000_000);
+    const started = Date.now();
+    const routes = extractRoutes(src, 'dist/bundle.js');
+    const elapsed = Date.now() - started;
+    expect(routes.length).toBeGreaterThan(50_000);
+    expect(routes.every((r) => r.scope === 'implemented')).toBe(true);
+    expect(elapsed).toBeLessThan(5000);
+  });
+
+  it('stays linear when every `/` starts a regex that never closes', { timeout: 120000 }, () => {
+    const src = oneLine((k) => `x=(/[a;t.get("/r${k}",h);`, 2_000_000);
+    const started = Date.now();
+    const routes = extractRoutes(src, 'dist/bundle.js');
+    expect(routes.length).toBeGreaterThan(50_000);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+});
+
 describe('classifyPathScope', () => {
+  it('counts only singular file-name infixes, at any depth', () => {
+    expect(classifyPathScope('src/email.templates.ts')).toBe('implemented');
+    expect(classifyPathScope('src/user.samples.ts')).toBe('implemented');
+    expect(classifyPathScope('src/db.fixtures.ts')).toBe('implemented');
+    expect(classifyPathScope('src/deep/user.sample.ts')).toBe('example');
+    expect(classifyPathScope('src/deep/page.tmpl.ts')).toBe('template');
+    expect(classifyPathScope('src/deep/db.fixture.ts')).toBe('fixture');
+  });
+
+  it('anchors at any package root it is given', () => {
+    const roots = new Set(['workers/api']);
+    expect(classifyPathScope('workers/api/templates/page.ts', roots)).toBe('template');
+    expect(classifyPathScope('workers/api/test/fixtures/app.ts', roots)).toBe('fixture');
+    expect(classifyPathScope('workers/api/src/templates/page.ts', roots)).toBe('implemented');
+    expect(classifyPathScope('workers/api/templates/page.ts')).toBe('implemented');
+  });
+
   it('reads anchored directory segments and file-name infixes, never the file stem alone', () => {
     expect(classifyPathScope('src/index.ts')).toBe('implemented');
     expect(classifyPathScope('src/examples.ts')).toBe('implemented');
@@ -270,6 +386,18 @@ describe('extractSurface scope', () => {
     expect(implemented[0].file.replace(/\\/g, '/')).toBe('src/index.ts');
     const tables = Object.fromEntries(checked.schemas.map((t) => [t.name, t.scope]));
     expect(tables).toEqual({ users: 'implemented', demo: 'example' });
+  });
+
+  it('treats every directory with a package.json as a package root', () => {
+    write('workers/api/package.json', '{"name":"api"}');
+    write('workers/api/templates/page.ts', "app.get('/page', h);\n");
+    write('workers/api/src/templates/index.ts', "app.get('/api/templates', h);\n");
+    write('workers/api/examples/schema.sql', 'CREATE TABLE demo (id TEXT PRIMARY KEY);');
+    write('tools/gen/templates/page.ts', "app.get('/tool', h);\n");
+    const surface = extractSurface({ root: tmpRoot });
+    const scopes = Object.fromEntries(surface.routes.map((r) => [r.path, r.scope]));
+    expect(scopes).toEqual({ '/page': 'template', '/api/templates': 'implemented', '/tool': 'implemented' });
+    expect(surface.schemas.map((t) => `${t.name} ${t.scope}`)).toEqual(['demo example']);
   });
 
   it('labels out-of-scope routes and tables in markdown', () => {

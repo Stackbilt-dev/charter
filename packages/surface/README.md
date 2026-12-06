@@ -92,7 +92,7 @@ Scans a project directory and returns its full API surface (routes + schemas).
 
 Automatically ignores `node_modules`, `dist`, `build`, `.git`, `.next`, `.turbo`, `.wrangler`, `.claude`, `coverage`, `__tests__`, `__mocks__`, `__fixtures__`, and all `*.test.*` / `*.spec.*` files.
 
-### `extractRoutes(source: string, filePath: string): Route[]`
+### `extractRoutes(source: string, filePath: string, packageRoots?: ReadonlySet<string>): Route[]`
 
 Extracts HTTP routes from a single source file.
 
@@ -102,15 +102,16 @@ Extracts HTTP routes from a single source file.
 - Framework import detection: Hono, Express, itty-router
 - Strips block and line comments before scanning (jsdoc examples don't match)
 - Requires route paths to start with `/` to avoid matching unrelated method calls like `list.post(item)`
-- Scopes a registration as `generated` only on firm evidence: it sits inside a string or template literal that opens and closes on its own line, or inside a multi-line template literal that the whole-file scan closed cleanly, that opens where an expression starts (after `=`, `(`, `,`, `:`, `return`, ...), and that holds no other registration. Anything less certain stays `implemented`. The scan ends quoted strings at the line, follows `${...}` interpolations, and never reads `</tag>` or `/>` as a regex.
+- Scopes a registration as `generated` with a lexical heuristic (not a parser) that leans towards `implemented`: the whole registration must sit inside a string or template literal that opens and closes on its own line (a template only when the whole-file scan saw the same template there), or inside a multi-line template literal that the whole-file scan closed cleanly, that holds no other registration, that opens where an expression starts (after `=`, `(`, `,`, `:`, `return`, ..., or as a tagged template such as ``dedent`…` `` or ``String.raw`…` `` there), and whose closing backtick is followed by what can follow an expression (`;`, `)`, `,`, `.`, an operator or a line break). Anything less certain stays `implemented`, including a generator template that holds several registrations. The scan ends quoted strings at the line, follows `${...}` interpolations, never reads `</tag>` or `/>` as a regex, does not read the quote in JSX text such as `It's` as a string, and makes no same-line claim on a line that starts with `/`. JSX text with quotes or backticks on the same line as a route can still fool it.
+- Runs in time linear in the source length, so a minified bundle with thousands of registrations on one line is fine.
 
-**Returns:** `{ method, path, file, line, framework, prefix?, scope? }[]` (`scope` is always set; pass `filePath` relative to the scan root, since its directories decide `fixture`/`example`/`template`)
+**Returns:** `{ method, path, file, line, framework, prefix?, scope? }[]` (`scope` is always set; pass `filePath` relative to the scan root, since its directories decide `fixture`/`example`/`template`). The optional third argument `packageRoots` is passed on to `classifyPathScope`.
 
-### `classifyPathScope(relPath: string): SurfaceScope`
+### `classifyPathScope(relPath: string, packageRoots?: ReadonlySet<string>): SurfaceScope`
 
-Returns `fixture`, `example` or `template` when the path sits in a `fixtures`/`fixture`/`testdata`, `examples`/`example`/`samples`/`sample`/`demo`/`demos`, or `templates`/`template` directory (leading/trailing underscores allowed) at the scan root or a package root (`packages|apps|libs|services|modules|plugins/<name>/`), or directly inside a `test`/`tests`/`spec`/`e2e` directory there, or when the file name has a `.fixture.`, `.example.`/`.sample.`, or `.template.`/`.tmpl.` infix; otherwise `implemented`. The same directory names deeper in a source tree (`src/routes/templates/`) are resource names and do not count, and a path outside the root (`..` or absolute) is judged by its file name only. `SURFACE_SCOPES` lists the five values, and `describeScopeCounts(items)` renders the non-implemented counts (`17 generated, 2 example`).
+Returns `fixture`, `example` or `template` when the path sits in a `fixtures`/`fixture`/`testdata`, `examples`/`example`/`samples`/`sample`/`demo`/`demos`, or `templates`/`template` directory (leading/trailing underscores allowed) at the scan root or a package root, or directly inside a `test`/`tests`/`spec`/`e2e` directory there, or when the file name has a singular `.fixture.`, `.example.`/`.sample.`, or `.template.`/`.tmpl.` infix at any depth (`email.templates.ts` does not count); otherwise `implemented`. A package root is `packages|apps|libs|services|modules|plugins/<name>/`, or any directory in `packageRoots` (scan-root-relative, `/`-separated; `extractSurface` passes every directory under the root that holds a `package.json`, so `workers/api/templates/` counts there). The same directory names deeper in a source tree (`src/routes/templates/`) are resource names and do not count, and a path outside the root (`..` or absolute) is judged by its file name only. `SURFACE_SCOPES` lists the five values, and `describeScopeCounts(items)` renders the non-implemented counts (`17 generated, 2 example`).
 
-### `extractSchema(source: string, filePath: string): SchemaTable[]`
+### `extractSchema(source: string, filePath: string, packageRoots?: ReadonlySet<string>): SchemaTable[]`
 
 Parses `CREATE TABLE` statements from a SQL source string.
 

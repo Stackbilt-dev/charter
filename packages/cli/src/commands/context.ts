@@ -78,6 +78,23 @@ function toPosix(p: string): string {
   return p.replace(/\\/g, '/');
 }
 
+/**
+ * One short line for an analysis error, fit for the brief: the first line of
+ * the message, with `root` written as `.` and any other absolute path as
+ * `<path>`, capped at 160 characters. A raw message can span lines or show
+ * where the user's files live.
+ */
+export function describeAnalysisError(err: unknown, root: string): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const firstLine = message.split(/\r?\n/).find((l) => l.trim().length > 0)?.trim() ?? '';
+  const rootPosix = toPosix(root).replace(/\/+$/, '');
+  const relative = rootPosix.length > 1 ? toPosix(firstLine).split(rootPosix).join('.') : toPosix(firstLine);
+  const scrubbed = relative.replace(/(?<![\w.~-])(?:[A-Za-z]:)?\/[^\s'"`()<>,;]+/g, '<path>');
+  const code = (err as { code?: unknown } | null)?.code;
+  const line = scrubbed || (typeof code === 'string' ? code : 'unknown error');
+  return line.length > 160 ? `${line.slice(0, 157)}...` : line;
+}
+
 /** `1 route`, `2 routes`. */
 function count(n: number, noun: string): string {
   return `${n} ${noun}${n === 1 ? '' : 's'}`;
@@ -461,7 +478,7 @@ export async function generateBrief(options?: BriefOptions): Promise<BriefResult
       }));
     }
   } catch (err) {
-    hotspotError = `analysis unavailable (${err instanceof Error ? err.message : String(err)})`;
+    hotspotError = `analysis unavailable (${describeAnalysisError(err, root)})`;
   }
 
   // ---- ADF manifest ----

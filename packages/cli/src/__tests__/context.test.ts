@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CLIOptions } from '../index';
-import { generateBrief, contextCommand } from '../commands/context';
+import { generateBrief, contextCommand, describeAnalysisError } from '../commands/context';
 import cliPkg from '../../package.json';
 
 const options: CLIOptions = {
@@ -378,5 +378,23 @@ describe('generateBrief hotspots and stack on a CLI monorepo (#449)', () => {
     writeFile(tmp, 'package.json', JSON.stringify({ name: 'empty', version: '1.0.0' }));
     const { markdown } = await generateBrief({ configPath: '.charter', aiDir: '.ai' });
     expect(markdown).toContain('Hotspots: analysis unavailable (no JS/TS source files found)');
+  });
+});
+
+describe('describeAnalysisError', () => {
+  it('keeps one line and hides where the files live', () => {
+    const root = path.join(os.tmpdir(), 'some-repo');
+    const inside = path.join(root, 'src', 'a.ts');
+    const err = Object.assign(new Error(`EACCES: permission denied, open '${inside}'\n    at readFileSync (node:fs:1:1)`), {
+      code: 'EACCES',
+    });
+    const line = describeAnalysisError(err, root);
+    expect(line).toBe("EACCES: permission denied, open './src/a.ts'");
+
+    const elsewhere = describeAnalysisError(new Error('Cannot read /home/someone/secret/x.ts or C:\\Users\\someone\\y.ts'), root);
+    expect(elsewhere).toBe('Cannot read <path> or <path>');
+    expect(describeAnalysisError(new Error('a/b and ./c/d stay'), root)).toBe('a/b and ./c/d stay');
+    expect(describeAnalysisError(Object.assign(new Error(''), { code: 'ELOOP' }), root)).toBe('ELOOP');
+    expect(describeAnalysisError(new Error('x'.repeat(400)), root)).toHaveLength(160);
   });
 });
