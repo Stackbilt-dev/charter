@@ -41,10 +41,21 @@ Classifies a change description by matching against built-in pattern sets.
 | ChangeClass | Meaning | Example triggers |
 |---|---|---|
 | `SURFACE` | Cosmetic or documentation-only | readme, doc, typo, spelling, rename, `.md`/`.txt`/`.json` |
-| `CROSS_CUTTING` | Multi-system or architectural | schema, API, migration, auth, infrastructure, integration |
+| `CROSS_CUTTING` | Multi-system, architectural, or a contract change | schema, API, migration, auth, infrastructure, integration; contract changes (below) |
 | `LOCAL` | Single-module (default) | No strong pattern match detected |
 
-Confidence is `HIGH` when two or more patterns match, `MEDIUM` for one, `LOW` when defaulting to `LOCAL`.
+Any cross-cutting or contract match wins over surface matches, so a contract change is never `SURFACE` or `LOCAL`. Contract patterns cover:
+
+- JSON fields, keys, properties and output (`rename verdict to status in evidence JSON`, `JSON field`, `key in ... output`)
+- `--format json` / `--json` and output format (`output format`, `machine-readable`)
+- exit and status codes (`exit code`, `exitCode`, `exit 2 instead of 1`, `exits non-zero`, `status code`)
+- a rename, removal or change of a CLI flag (`--ci`, `CLI option`), subcommand, MCP tool, exported or public symbol, or output field
+- API and MCP response shapes (`response payload`, `MCP ... response`)
+- breaking-change markers: `type!:` / `type(scope)!:` and `BREAKING CHANGE` / `BREAKING-CHANGE` (pass the commit body to have the footer seen)
+
+`json` counts only as a word of its own, so `package.json`, `parseJson`, `JSON parser` and `JSON.parse` do not match, and a plain rename (`rename local variable`) is still `SURFACE`. Each contract match is reported in `signals` as `Contract pattern: <label>`.
+
+Confidence is `HIGH` when two or more cross-cutting or contract patterns match (or, for `SURFACE`, two or more surface patterns), `MEDIUM` for one, `LOW` when defaulting to `LOCAL`.
 
 ### `determineRecommendation(changeClass, governanceStatus, mitigationsRequired)`
 

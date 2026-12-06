@@ -58,9 +58,12 @@ Classifies a subject or change request into a governance scope.
 | `LOCAL` | Contained to one module |
 | `CROSS_CUTTING` | Touches multiple systems, requires ADR |
 
+A subject that names a machine-facing contract change is always `CROSS_CUTTING`, even when it also matches a `SURFACE` word such as "rename": a JSON field, key or property, `--format json` or the output format, an exit or status code, a renamed or removed CLI flag, subcommand, MCP tool or exported symbol, an API or MCP response shape, or a breaking-change marker (`feat!:`, `BREAKING CHANGE`). Each such match is listed in `signals` as `Contract pattern: <what matched>`. Only the text you pass is read, so a `BREAKING CHANGE:` footer counts only if you pass the commit body too. The values of `--format` and `--config` are not part of the subject.
+
 ```bash
 npx charter classify "add OAuth callback flow"
 npx charter classify "migrate auth provider" --format json
+npx charter classify "fix(cli): rename verdict to status in adf evidence JSON"   # CROSS_CUTTING
 ```
 
 ### charter hook

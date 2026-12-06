@@ -9,8 +9,31 @@ import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { heuristicClassify, determineRecommendation } from '@stackbilt/classify';
 
+/** Global flags that take a value (see run() in index.ts). */
+const GLOBAL_VALUE_FLAGS = new Set(['--format', '--config']);
+
+/**
+ * The words of the subject: every argument except flags and the values of
+ * `--format` and `--config`. Without dropping those values, `--format json`
+ * would add `json` to the subject and change the classification (#446).
+ * A quoted argument with whitespace is subject text even if it starts with `--`.
+ */
+export function classifySubject(args: string[]): string {
+  const words: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (GLOBAL_VALUE_FLAGS.has(arg)) {
+      i++;
+      continue;
+    }
+    if (arg.startsWith('--') && !/\s/.test(arg)) continue;
+    words.push(arg);
+  }
+  return words.join(' ');
+}
+
 export async function classifyCommand(options: CLIOptions, args: string[]): Promise<number> {
-  const subject = args.filter((a) => !a.startsWith('--')).join(' ');
+  const subject = classifySubject(args);
 
   if (!subject) {
     throw new CLIError(

@@ -47,6 +47,100 @@ describe('heuristicClassify', () => {
   });
 });
 
+describe('heuristicClassify contract changes (#446)', () => {
+  it('classifies a rename inside evidence JSON as CROSS_CUTTING, not SURFACE', () => {
+    const result = heuristicClassify('fix(cli): rename verdict to status in adf evidence JSON');
+    expect(result.suggestedClass).toBe('CROSS_CUTTING');
+    expect(result.signals).toContain('Contract pattern: rename/remove/change + JSON');
+    // The rename pattern still matches and is still reported; it is outranked.
+    expect(result.signals.some(s => s.startsWith('Surface pattern:'))).toBe(true);
+  });
+
+  it('classifies an exit-code change as CROSS_CUTTING, not LOCAL', () => {
+    const result = heuristicClassify('fix(cli): exit 2 instead of 1 when evidence ceiling exceeded');
+    expect(result.suggestedClass).toBe('CROSS_CUTTING');
+    expect(result.signals).toContain('Contract pattern: exit with a code');
+  });
+
+  it.each([
+    // JSON fields, keys, properties and output
+    ['rename `verdict` JSON field to `status`', 'JSON field/key/property/schema/output'],
+    ['remove riskOffenders key from validate output', 'field/key/property in JSON, output or response'],
+    ['drop verdict property in evidence JSON', 'field/key/property in JSON, output or response'],
+    ['rename verdict output field to status', 'rename/remove/change + output field'],
+    ['evidence JSON: drop verdict', 'rename/remove/change + JSON'],
+    ['renamed verdict to status in evidence json', 'rename/remove/change + JSON'],
+    ['Fix(CLI): Rename Verdict To Status In ADF Evidence Json', 'rename/remove/change + JSON'],
+    ['change JSON keys of audit report', 'JSON field/key/property/schema/output'],
+    // output format
+    ['fix: --format json emits a trailing banner', '--format json / --json'],
+    ['fix: --format=json prints two documents', '--format json / --json'],
+    ['change output format of charter audit', 'output format'],
+    ['switch validate to machine-readable output', 'output format'],
+    // exit codes
+    ['fix(validate): return exit code 1 on warnings', 'exit/status code'],
+    ['fix(cli): renaming exit codes', 'exit/status code'],
+    ['fix: set process.exitCode to 2 on violations', 'exit/status code'],
+    ['fix: exits non-zero when config is missing', 'exit with a code'],
+    ['doctor exits with code 1 on warnings', 'exit with a code'],
+    ['fix: correct HTTP status code for missing tenant', 'exit/status code'],
+    // CLI flags and commands
+    ['remove the --json flag', 'rename/remove/change + CLI flag'],
+    ['rename `--ci` flag', 'rename/remove/change + CLI flag'],
+    ['rename CLI option to config-dir', 'rename/remove/change + CLI flag'],
+    ['rename adf evidence subcommand', 'rename/remove/change + CLI command'],
+    // MCP tools and API responses
+    ['rename getProjectContext MCP tool', 'rename/remove/change + MCP tool'],
+    ['fix(serve): MCP getProjectState response omits measured', 'MCP tool output'],
+    ['trim response payload of /evidence', 'API response shape'],
+    // exported symbols
+    ['refactor: rename exported type ChangeClass', 'rename/remove/change + exported symbol'],
+    ['chore: remove public function parseLegacy', 'rename/remove/change + exported symbol'],
+    // explicit breaking markers
+    ['feat(cli)!: rename --ci to --check', 'conventional-commit breaking marker (type!:)'],
+    ['refactor!: drop node 18 support', 'conventional-commit breaking marker (type!:)'],
+    ['FEAT(CLI)!: Drop Legacy Output', 'conventional-commit breaking marker (type!:)'],
+    ['feat: new evidence layout\n\nBREAKING CHANGE: verdict is now status', 'BREAKING CHANGE'],
+    ['feat: drop verdict\n\nBREAKING-CHANGE: verdict removed', 'BREAKING CHANGE'],
+  ])('classifies %j as CROSS_CUTTING via %s', (subject, label) => {
+    const result = heuristicClassify(subject);
+    expect(result.suggestedClass).toBe('CROSS_CUTTING');
+    expect(result.signals).toContain(`Contract pattern: ${label}`);
+  });
+
+  it('reports HIGH confidence when several contract patterns match', () => {
+    const result = heuristicClassify('remove riskOffenders key from validate --format json output');
+    expect(result.suggestedClass).toBe('CROSS_CUTTING');
+    expect(result.confidence).toBe('HIGH');
+  });
+
+  it.each([
+    ['refactor: rename local variable', 'SURFACE'],
+    ['rename helper function', 'SURFACE'],
+    ['refactor: rename options parameter', 'SURFACE'],
+    ['refactor: rename internal option', 'SURFACE'],
+    ['refactor: rename unexported helper', 'SURFACE'],
+    ['fix(cli): rename internal helper in classify command', 'SURFACE'],
+    ['rename test file', 'SURFACE'],
+    ['rename CHANGELOG headings', 'SURFACE'],
+    ['fix typo in package.json', 'SURFACE'],
+    ['rename config.json to settings.json', 'SURFACE'],
+    ['refactor: rename variable in JSON parser', 'SURFACE'],
+    ['rename parseJson helper', 'SURFACE'],
+    ['rename JSON.parse wrapper', 'SURFACE'],
+    ['fix exit button label', 'SURFACE'],
+    ['exit early from loop when list is empty', 'LOCAL'],
+    ['add --dry-run flag to adf tidy', 'LOCAL'],
+    ['chore: remove unused flag variable', 'LOCAL'],
+    ['fix: handle ! in names', 'LOCAL'],
+    ['update changelog', 'LOCAL'],
+  ])('leaves %j as %s (no contract pattern)', (subject, expected) => {
+    const result = heuristicClassify(subject);
+    expect(result.suggestedClass).toBe(expected);
+    expect(result.signals.some(s => s.startsWith('Contract pattern:'))).toBe(false);
+  });
+});
+
 describe('formatChangeClassification export boundary', () => {
   it('is exported as a function', () => {
     expect(typeof formatChangeClassification).toBe('function');

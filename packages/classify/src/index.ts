@@ -34,6 +34,89 @@ const CROSS_CUTTING_PATTERNS = [
   /\b(multi[- ]?service|cross[- ]?cutting|system[- ]?wide)\b/i,
 ];
 
+/**
+ * Machine-facing contract changes: JSON fields and output, exit codes, output
+ * formats, CLI flags, MCP tool output, API responses, exported symbols, and
+ * explicit breaking-change markers. Under semver these are contract changes,
+ * so a match makes the change CROSS_CUTTING whatever surface pattern also
+ * matched ("rename X in evidence JSON" is not a cosmetic rename).
+ *
+ * `json` counts only as a word of its own: `package.json` and `parseJson` do
+ * not match, and neither does `JSON` naming an implementation detail such as
+ * `JSON parser` or `JSON.parse`.
+ */
+const JSON_WORD = String.raw`(?<![.\w])json\b(?!\.)(?![\s-]+(?:pars\w*|helpers?|utils?|utilit\w*|lib\w*|serializ\w*|readers?|loaders?|files?|imports?|modules?)\b)`;
+
+/** Verbs that turn a named contract surface into a contract break. */
+const BREAKING_VERB = String.raw`\b(?:renam(?:e|es|ed|ing)|remov(?:e|es|ed|ing|al)|drop(?:s|ped|ping)?|delet(?:e|es|ed|ing)|deprecat(?:e|es|ed|ing)|replac(?:e|es|ed|ing)|chang(?:e|es|ed|ing)|restructur(?:e|es|ed|ing)|reshap(?:e|es|ed|ing))\b`;
+
+/**
+ * Contract surfaces that are a break only together with a verb from
+ * BREAKING_VERB, in either order ("rename X in evidence JSON", "evidence JSON:
+ * drop X"). Each one reports its own signal.
+ */
+const VERB_CONTRACT_NOUNS: ReadonlyArray<{ label: string; noun: string }> = [
+  { label: 'JSON', noun: JSON_WORD },
+  {
+    label: 'CLI flag',
+    noun: String.raw`(?:^|[\s\x60'"(])--[a-z][\w-]*|\b(?:cli|command[- ]line)\s+(?:flags?|options?|arguments?|args?)\b`,
+  },
+  { label: 'CLI command', noun: String.raw`\bsub-?commands?\b|\bcli\s+commands?\b` },
+  { label: 'MCP tool', noun: String.raw`\bmcp\s+tools?\b` },
+  {
+    label: 'exported symbol',
+    noun: String.raw`\bexported\b|\bpublic\s+(?:functions?|types?|methods?|class(?:es)?|interfaces?|exports?|symbols?)\b`,
+  },
+  { label: 'output field', noun: String.raw`\boutput\s+(?:fields?|keys?|propert(?:y|ies))\b` },
+];
+
+const CONTRACT_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
+  {
+    label: 'conventional-commit breaking marker (type!:)',
+    pattern: /^\s*[a-z]+(?:\([^)]*\))?!:/i,
+  },
+  {
+    label: 'BREAKING CHANGE',
+    pattern: /\bbreaking[ -]changes?\b/i,
+  },
+  {
+    label: 'JSON field/key/property/schema/output',
+    pattern: new RegExp(String.raw`(?<![.\w])json[ -](?:fields?|keys?|propert(?:y|ies)|schemas?|outputs?|shapes?|payloads?|responses?|envelopes?|structures?|formats?|contracts?)\b`, 'i'),
+  },
+  {
+    label: 'field/key/property in JSON, output or response',
+    pattern: /\b(?:fields?|keys?|propert(?:y|ies))\s+(?:in|of|from|to)\s+(?:the\s+)?(?:[\w-]+\s+){0,3}(?:json|outputs?|responses?|payloads?|envelopes?)\b/i,
+  },
+  {
+    label: '--format json / --json',
+    pattern: /--(?:format[= ]json|json)\b/i,
+  },
+  {
+    label: 'output format',
+    pattern: /\b(?:output[- ]formats?|machine[- ]readable)\b/i,
+  },
+  {
+    label: 'exit/status code',
+    pattern: /\b(?:exit[- ]?(?:codes?|status(?:es)?)|(?:status|return)[- ]?codes?)\b/i,
+  },
+  {
+    label: 'exit with a code',
+    pattern: /\bexit(?:s|ed|ing)?\s+(?:with\s+)?(?:code\s+)?(?:\d+|non[- ]?zero|zero)\b/i,
+  },
+  {
+    label: 'API response shape',
+    pattern: /\bresponses?\s+(?:shapes?|schemas?|bod(?:y|ies)|payloads?|formats?|fields?|keys?|envelopes?)\b/i,
+  },
+  {
+    label: 'MCP tool output',
+    pattern: /\bmcp\b(?:[\s-]+[\w-]+){0,3}?[\s-]+(?:outputs?|responses?|results?|schemas?|payloads?)\b/i,
+  },
+  ...VERB_CONTRACT_NOUNS.map(({ label, noun }) => ({
+    label: `rename/remove/change + ${label}`,
+    pattern: new RegExp(String.raw`^(?=[\s\S]*${BREAKING_VERB})(?=[\s\S]*(?:${noun}))`, 'i'),
+  })),
+];
+
 // ============================================================================
 // Public API
 // ============================================================================
@@ -41,6 +124,11 @@ const CROSS_CUTTING_PATTERNS = [
 /**
  * Heuristic classification based on subject content.
  * Returns a suggested classification with confidence and signal list.
+ *
+ * Precedence: any cross-cutting or contract pattern gives CROSS_CUTTING, so a
+ * contract change is never SURFACE or LOCAL; otherwise any surface pattern
+ * gives SURFACE; otherwise LOCAL. The subject may include the commit body, in
+ * which case a `BREAKING CHANGE:` footer is seen too.
  */
 export function heuristicClassify(subject: string): {
   suggestedClass: ChangeClass;
@@ -61,8 +149,17 @@ export function heuristicClassify(subject: string): {
     }
   }
 
+  for (const { label, pattern } of CONTRACT_PATTERNS) {
+    if (pattern.test(subject)) {
+      signals.push(`Contract pattern: ${label}`);
+    }
+  }
+
   const surfaceSignals = signals.filter(s => s.startsWith('Surface'));
-  const crossCuttingSignals = signals.filter(s => s.startsWith('Cross-cutting'));
+  // A contract change outranks every surface pattern, so it counts as cross-cutting.
+  const crossCuttingSignals = signals.filter(
+    s => s.startsWith('Cross-cutting') || s.startsWith('Contract')
+  );
 
   if (crossCuttingSignals.length > 0) {
     return {

@@ -292,6 +292,8 @@ Classify a change as `SURFACE`, `LOCAL`, or `CROSS_CUTTING`.
 charter classify "update button color"
 ```
 
+A subject that names a contract change (a JSON field or output, `--format json`, an exit code, a renamed or removed CLI flag, subcommand, MCP tool or exported symbol, a response shape, or `feat!:` / `BREAKING CHANGE`) is always `CROSS_CUTTING`, even when it says "rename". `signals` lists each such match as `Contract pattern: <what matched>`.
+
 ### `charter hook`
 
 Install git hooks for commit-time governance ergonomics.
