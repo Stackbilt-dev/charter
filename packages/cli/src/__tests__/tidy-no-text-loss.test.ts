@@ -78,7 +78,7 @@ const WITHOUT_ENV = CLAUDE_OLD.split('## Environment')[0];
 describe('comments and table rows moved into .ai/', () => {
   const FENCED = ['<!-- keep me -->', '| a | b |', 'make deploy   ', '', '## not a heading'];
 
-  it.each([['```'], ['~~~'], ['````']])('keep a %s block byte for byte, through a second tidy and adf fmt', async fence => {
+  it.each([['```'], ['~~~'], ['````']])('keep every line of a %s block, through a second tidy and adf fmt', async fence => {
     for (const eol of ['\n', '\r\n']) {
       scaffold();
       const block = `${fence}sh\n${FENCED.join('\n')}\n${fence}`;
@@ -96,8 +96,8 @@ describe('comments and table rows moved into .ai/', () => {
       for (const line of ['Intro words <!-- inline note -->', '<!-- standalone comment -->', '| col | val |', '| x   | y   |']) {
         expect(after).toContain(line);
       }
-      // The block's lines are unchanged apart from their indent, trailing spaces included.
-      expect(after).toContain(item.split('\n').slice(1, 4).join('\n'));
+      // The block's lines are unchanged apart from their indent; line ends are trimmed, as before 3.0.0.
+      expect(after).toContain(item.split('\n').slice(1, 4).map(l => l.trimEnd()).join('\n'));
       expect(after).toContain(`    ${fence}\n`);
       rewriteModules();
       expect(ai()).toBe(after);
@@ -142,7 +142,6 @@ describe('near-duplicates', () => {
     ['make', 'Makefile tabs', 'build:\n\tpnpm run build', 'build:\n    pnpm run build'],
     ['yaml', 'YAML nesting', 'jobs:\n  test:\n    steps: 2', 'jobs:\n  test:\n  steps: 2'],
     ['sh', 'spaces in a quoted string', 'echo "a  b"', 'echo "a b"'],
-    ['sh', 'a trailing space', 'make deploy', 'make deploy '],
   ])('moves a %s block that differs from .ai/ only in %s', async (lang, _name, inAi, inVendor) => {
     for (const eol of ['\n', '\r\n']) {
       scaffold();
@@ -155,12 +154,12 @@ describe('near-duplicates', () => {
     }
   });
 
-  it('drops the same code block, line endings and the list indent aside', async () => {
+  it('drops the same code block, line endings, line ends and the list indent aside', async () => {
     for (const eol of ['\n', '\r\n']) {
       scaffold();
       const code = 'build:\n\tpnpm run build\n\n  if [ -n "$X" ]; then  echo  "x"; fi';
       write('.ai/core.adf', `ADF: 0.1\n\n📋 CONTEXT:\n  - TypeScript monorepo\n  - \`\`\`make\n    ${code.replace(/\n(?=.)/g, '\n    ')}\n    \`\`\`\n`);
-      write('CLAUDE.md', `${CLAUDE_OLD}\n## Context\n\n\`\`\`make\n${code}\n\`\`\`\n\n- A new rule.\n`.replace(/\n/g, eol));
+      write('CLAUDE.md', `${CLAUDE_OLD}\n## Context\n\n\`\`\`make\n${code.replace('build:', 'build:  ')}\n\`\`\`\n\n- A new rule.\n`.replace(/\n/g, eol));
       await tidy('CLAUDE.md');
       expect(ai().split('pnpm run build'), eol).toHaveLength(2);
       expect(ai(), eol).toContain('A new rule.');

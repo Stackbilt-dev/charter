@@ -39,7 +39,7 @@ describe('formatAdf keeps every line of a text section', () => {
     ['backticks', '```'],
     ['tildes', '~~~'],
     ['a longer fence', '````'],
-  ])('keeps a fenced block byte for byte: %s', (_name, fence) => {
+  ])('keeps every line of a fenced block, trailing whitespace trimmed as before 3.0.0: %s', (_name, fence) => {
     const text = [
       'ADF: 0.1',
       '',
@@ -63,14 +63,14 @@ describe('formatAdf keeps every line of a text section', () => {
     ].join('\n');
     const doc = parseAdf(text);
     expect(doc.sections.find(s => s.key === 'CONTEXT')?.content.type).toBe('text');
-    // The first rewrite only gives an empty line the section's indent; after that nothing changes.
+    // The first rewrite trims line ends and gives an empty line the section's indent; after that nothing changes.
     const once = reformat(text);
-    expect(once).toBe(text.replace(/\n\n\n\n/, '\n  \n  \n  \n'));
+    expect(once).toBe(text.replace('make deploy   ', 'make deploy').replace('\n      \n\n\n\n', '\n  \n  \n  \n  \n'));
     expect(reformat(once)).toBe(once);
     expect(reformat(text.replace(/\n/g, '\r\n'))).toBe(once);
   });
 
-  it('still trims whitespace outside a fence, and keeps a fence that is never closed', () => {
+  it('trims whitespace at line ends, and keeps a fence that is never closed', () => {
     const text = 'ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  First line   \n  ```sh\n  <!-- open -->\n  | a |\n';
     expect(reformat(text)).toBe('ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  First line\n  ```sh\n  <!-- open -->\n  | a |\n');
   });
@@ -79,17 +79,21 @@ describe('formatAdf keeps every line of a text section', () => {
     expect(reformat('ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  - - - Product\n')).toBe('ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  - Product\n');
   });
 
-  it('trims a fence cut short by a less-indented line on the first rewrite, so adf fmt --write is done in one pass', () => {
-    const text = 'ADF: 0.1\n\nNOTES:\n  Example:\n\t```sh\n  make build   \n  done\n\nSTATE:\n  CURRENT: x\n';
+  // One adf fmt --write leaves a file adf fmt --check passes, whatever its fences (#448 reviews).
+  it.each([
+    ['a fence cut short by a less-indented line', 'ADF: 0.1\n\nNOTES:\n  Example:\n\t```sh\n  make build   \n  done\n\nSTATE:\n  CURRENT: x\n'],
+    ['a fence that opens in one section and closes in another', 'ADF: 0.1\n\nNOTES:\n  Build:\n  ```sh\n  make build\n\nCONTEXT:\n  Example output:  \n  ```\n  ok\n  ```\n'],
+    ['an open fence that pairs with a later closer once sections are sorted', 'ADF: 0.1\n\nZETA:\n  Run:\n  ```sh\n  make build  \n  ```\n\nCONTEXT:\n  Note\n  ```\n  open fence\n'],
+    ['a fence that swallows a later section', 'ADF: 0.1\n\nZETA:\n  ```sh\n  make build  \n  ```\n\nCONTEXT:\n  Use ~~~ like this:\n  ~~~\n'],
+    ['a fence indented four spaces', 'ADF: 0.1\n\nCONTEXT:\n    ```sh\n    make build  \n    ```\n'],
+    ['a fence indented with a tab', 'ADF: 0.1\n\nCONTEXT:\n\t```sh\n\tmake build  \n\t```\n'],
+    ['a tab opener under prose', 'ADF: 0.1\n\nCONTEXT:\n  Build:\n\t```sh\n\tmake build  \n\t```\n'],
+    ['a tab opener over a table row', 'ADF: 0.1\n\nNOTES:\n\t```sh\n  | a | b |  \n    ```\n\ttext  \n'],
+    ['a file already in canonical order', 'ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  Note\n  ```\n  open fence\n\nZETA:\n  Run:\n  ```sh\n  make build  \n  ```\n'],
+    ['a fenced list item', 'ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  - ```yaml\n    a: 1  \n    FOO: bar  \n    ```\n'],
+  ])('trims %s on the first write, and the second changes nothing', (_name, text) => {
     const once = reformat(text);
-    expect(once).toContain('  make build\n');
-    expect(reformat(once)).toBe(once);
-  });
-
-  it('trims a fence that opens in one section and closes in another, which a rewrite reorders', () => {
-    const text = 'ADF: 0.1\n\nNOTES:\n  Build:\n  ```sh\n  make build\n\nCONTEXT:\n  Example output:  \n  ```\n  ok\n  ```\n';
-    const once = reformat(text);
-    expect(once).toContain('  Example output:\n');
+    expect(once.split('\n').filter(l => l !== l.trimEnd() && l.trim() !== '')).toEqual([]);
     expect(reformat(once)).toBe(once);
   });
 });
@@ -99,8 +103,14 @@ describe('formatAdf keeps every line of a text section', () => {
 // ============================================================================
 
 describe('property: formatAdf(parseAdf(x)) is a fixed point', () => {
+  // mulberry32: every bit of the state mixes in, so the picks do not fall into short cycles.
   let seed = 448;
-  const rnd = (): number => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const rnd = (): number => {
+    seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
   const pick = <T>(a: readonly T[]): T => a[Math.floor(rnd() * a.length)];
   const indent = (): string => pick(['', ' ', '  ', '   ', '    ', '\t', '\t  ', '      ']);
   const fence = (): string => pick(['```', '~~~', '````']);
@@ -246,7 +256,7 @@ describe('isExactDuplicate', () => {
     expect(isExactDuplicate('Never push\nto main', 'Never push\n  to main')).toBe(false);
   });
 
-  it('compares code line for line: only line endings, fences and the list indent are ignored', () => {
+  it('compares code line for line: only line endings, line ends, fences and the list indent are ignored', () => {
     const item = (body: string, by = '  ') => `\`\`\`py\n${body.replace(/\n(?=.)/g, `\n${by}`).replace(/^/, by)}\n${by}\`\`\``;
     const py = 'if x:\n    deploy()\ncleanup()';
     expect(isExactDuplicate(item(py), `\`\`\`py\n${py}\n\`\`\``)).toBe(true);
@@ -258,7 +268,8 @@ describe('isExactDuplicate', () => {
     expect(isExactDuplicate('```sh\n    make\n    ```', '```sh\nmake\n```')).toBe(false);
     expect(isExactDuplicate('```make\n\tpnpm build\n```', '```make\n    pnpm build\n```')).toBe(false);
     expect(isExactDuplicate('```sh\necho "a  b"\n```', '```sh\necho "a b"\n```')).toBe(false);
-    expect(isExactDuplicate('```sh\nmake deploy \n```', '```sh\nmake deploy\n```')).toBe(false);
+    // Line ends never count: parseAdf trims them, so .ai/ cannot hold them.
+    expect(isExactDuplicate('```sh\nmake deploy \n```', '```sh\nmake deploy\n```')).toBe(true);
     expect(isExactDuplicate('```sh\nmake\n```', '```bash\nmake\n```')).toBe(false);
     expect(isExactDuplicate('```sh\nmake\n```', 'make')).toBe(false);
   });
@@ -299,8 +310,10 @@ describe('buildMigrationPlan drops only exact duplicates', () => {
   });
 
   it('moves code that differs only in whitespace', () => {
-    expect(decisions([code(`  ${flags}`), code(flags.replace(/ /g, '  ')), code(`${flags} `), code(`${flags}\n`)]))
-      .toEqual(['MIGRATE', 'MIGRATE', 'MIGRATE', 'MIGRATE']);
+    expect(decisions([code(`  ${flags}`), code(flags.replace(/ /g, '  ')), code(`${flags}\n`)]))
+      .toEqual(['MIGRATE', 'MIGRATE', 'MIGRATE']);
+    // Except at line ends, which parseAdf trims, so .ai/ cannot hold them.
+    expect(decisions([code(`${flags} `)])).toEqual(['STAY']);
   });
 
   it('finds an item inside a text section, but not a code line that only looks like one', () => {
