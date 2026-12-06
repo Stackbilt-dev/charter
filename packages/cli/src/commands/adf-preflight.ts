@@ -245,7 +245,7 @@ export function buildPreflight(
     ceilings,
     unreadable,
     ...parts,
-    nextActions: preflightNextActions(rules, ceilings, unreadable, parts),
+    nextActions: preflightNextActions(rules, ceilings, unreadable, parts, taskModules),
     taskModules,
   };
 }
@@ -322,8 +322,13 @@ export function formatPreflight(
   const taskLines = p.taskModules.flatMap(mod => moduleLines(mod, p, ''));
   const forTask = labelled('For task:  ', taskLines);
   if (!preflightBinds(manifest, resolvedModules, p)) {
-    const head = `Nothing binds ${files.join(', ')}: no on-demand module or ceiling applies.`;
-    return taskLines.length === 0 ? [`${head} Default modules only.`] : [head, ...forTask];
+    const list = files.join(', ');
+    if (taskLines.length === 0) return [`Nothing binds ${list}: no on-demand module or ceiling applies. Default modules only.`];
+    // Nothing binds the files, but the task loads modules of its own (#460).
+    const head = files.length > 1
+      ? `Nothing binds ${list} themselves (no module their paths trigger, no ceiling, no contract pin). The task loads:`
+      : `Nothing binds ${list} itself (no module its path triggers, no ceiling, no contract pin). The task loads:`;
+    return [head, ...forTask];
   }
   const out: string[] = [];
   // With several files, name the file(s) each module and ceiling applies to.

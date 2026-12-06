@@ -137,7 +137,7 @@ describe('adf context --files preflight (fixture)', () => {
     // Loaded by --keywords only, it is listed for the task, not as binding the file (#460).
     const kw = capture(() => adfContextCommand(textOptions, ['--files', 'src/plain.yml', '--keywords', 'docs']));
     expect(kw.slice(0, 2)).toEqual([
-      'Nothing binds src/plain.yml: no on-demand module or ceiling applies.',
+      'Nothing binds src/plain.yml itself (no module its path triggers, no ceiling, no contract pin). The task loads:',
       'For task:  empty.adf (no load-bearing rules)',
     ]);
   });

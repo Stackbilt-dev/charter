@@ -213,12 +213,15 @@ interface UnreadableLike {
  * What to do next, strongest first: make room before writing into a file
  * near its ceiling, read the rules that bind it, classify the version bump,
  * run the first test. Only actions the evidence supports; empty when none.
+ * Rules of a module in `taskModules` (loaded only for the task, #460) are
+ * listed after the binding ones and say so, since they do not bind the files.
  */
 export function preflightNextActions(
   rules: RuleLike[],
   ceilings: FileCeiling[],
   unreadable: UnreadableLike[],
   parts: PreflightParts,
+  taskModules: string[] = [],
 ): string[] {
   const out: string[] = [];
   for (const c of ceilings) {
@@ -228,9 +231,11 @@ export function preflightNextActions(
   }
   const byModule = new Map<string, RuleLike[]>();
   for (const r of rules) byModule.set(r.module, [...(byModule.get(r.module) ?? []), r]);
-  for (const [mod, list] of byModule) {
-    out.push(`Follow the ${list.length} load-bearing rule${list.length === 1 ? '' : 's'} in ${mod} (${list[0].file})`);
-  }
+  const follow = (mod: string, list: RuleLike[]) =>
+    `Follow the ${list.length} load-bearing rule${list.length === 1 ? '' : 's'} in ${mod} (${list[0].file})`;
+  const forTask = [...byModule].filter(([mod]) => taskModules.includes(mod));
+  for (const [mod, list] of byModule) if (!taskModules.includes(mod)) out.push(follow(mod, list));
+  for (const [mod, list] of forTask) out.push(`${follow(mod, list)}, loaded for the task (they do not bind these files)`);
   for (const u of unreadable) out.push(`Fix ${u.module} so its rules can be read: ${u.reason}`);
   const { contract, testsByFile } = parts;
   if (contract.pinned === true) {

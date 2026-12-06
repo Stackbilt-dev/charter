@@ -10,7 +10,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseAdf, validateConstraints } from '@stackbilt/adf';
 import type { Manifest, MetricSource, ConstraintStatus } from '@stackbilt/adf';
-import { aiParentDir, fromMsysPath, relativizeFilePath, resolvePathTokenRoot } from './adf-path-tokens';
+import { aiParentDir, fromMsysPath, relativizeFileReadings, resolvePathTokenRoot } from './adf-path-tokens';
 
 export interface AutoMeasurement {
   metric: string;
@@ -68,15 +68,16 @@ function pathKey(base: string, p: string): string {
 }
 
 /**
- * Comparison key for one path: its repo-relative form from
- * `relativizeFilePath` (the same resolver path tokens and rule locations
- * use, so every part of the answer reads a file the same way from any cwd),
- * or its absolute form when it lies outside the repo.
+ * Comparison keys for one path: its repo-relative forms from
+ * `relativizeFileReadings` (the same resolver path tokens and rule locations
+ * use, so every part of the answer reads a file the same way from any cwd;
+ * both readings of an ambiguous new file), or its absolute form when it
+ * lies outside the repo.
  */
-function fileKey(root: string, cwd: string, project: string, p: string): string {
-  const rel = relativizeFilePath(p, root, cwd, project);
-  if (rel === null) return `abs:${pathKey(cwd, p)}`;
-  return `rel:${process.platform === 'win32' ? rel.toLowerCase() : rel}`;
+function fileKeys(root: string, cwd: string, project: string, p: string): string[] {
+  const rels = relativizeFileReadings(p, root, cwd, project);
+  if (rels.length === 0) return [`abs:${pathKey(cwd, p)}`];
+  return rels.map(rel => `rel:${process.platform === 'win32' ? rel.toLowerCase() : rel}`);
 }
 
 /**
@@ -105,9 +106,9 @@ export function computeFileCeilings(
   const root = options.root ?? resolvePathTokenRoot(aiDir, cwd);
   // Requested files missing under cwd are looked up from metricBase first,
   // so a path written the way METRICS writes it finds its source from any cwd.
-  const key = (p: string): string => fileKey(root, cwd, metricBase, p);
-  const wanted = new Set(files.map(key));
-  const sources = manifest.metrics.filter((ms) => wanted.has(key(path.resolve(metricBase, ms.path))));
+  const keys = (p: string): string[] => fileKeys(root, cwd, metricBase, p);
+  const wanted = new Set(files.flatMap(keys));
+  const sources = manifest.metrics.filter((ms) => keys(path.resolve(metricBase, ms.path)).some(k => wanted.has(k)));
   if (sources.length === 0) return [];
 
   const modules = [...new Set([...manifest.defaultLoad, ...manifest.onDemand.map((m) => m.path)])];

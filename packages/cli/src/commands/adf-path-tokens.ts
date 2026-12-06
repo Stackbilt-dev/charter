@@ -118,13 +118,27 @@ function canonicalPath(p: string): string {
  * it is looked up under `project` (the directory holding `.ai/`, which
  * METRICS paths are written from), then under the root (a repo-relative
  * path passed from a subdirectory), and the first base it exists under is
- * used. A file that does not exist yet goes to the first of those bases
+ * used. A file that does not exist yet is read from the first of those bases
  * that holds its first segment when `cwd` does not
- * (`packages/adf/src/new-file.ts` from `packages/cli`). Otherwise, if `cwd`
- * itself is outside the root, the relative path is taken as already
- * repo-relative (unless it climbs out with `../`).
+ * (`packages/adf/src/new-file.ts` from `packages/cli`); it may also be a new
+ * file under `cwd`, which `relativizeFileReadings` reports as a second
+ * reading. Otherwise, if `cwd` itself is outside the root, the relative path
+ * is taken as already repo-relative (unless it climbs out with `../`).
  */
 export function relativizeFilePath(filePath: string, root: string, cwd: string = root, project: string = root): string | null {
+  return relativizeFileReadings(filePath, root, cwd, project)[0] ?? null;
+}
+
+/**
+ * Every repo-relative reading of `filePath`; empty when it lies outside the
+ * root. Normally one: what `relativizeFilePath` returns. A file that exists
+ * nowhere yet, whose first segment exists under the `.ai/` parent or the
+ * root but not under `cwd`, has two: the repo-relative reading first (used
+ * for labels, contract, tests and freshness), then the cwd-relative one.
+ * Routing and ceilings use both (#460), so the ambiguity can only add
+ * modules to the answer, never drop one.
+ */
+export function relativizeFileReadings(filePath: string, root: string, cwd: string = root, project: string = root): string[] {
   filePath = fromMsysPath(filePath);
   const flavor = isWindowsStyle(filePath) || isWindowsStyle(root) || isWindowsStyle(cwd) ? path.win32 : path.posix;
   // Only touch the filesystem when the paths are in this host's own format.
@@ -142,27 +156,35 @@ export function relativizeFilePath(filePath: string, root: string, cwd: string =
   };
   const clean = (rel: string | null): string | null =>
     rel === null || !inside(rel) ? null : rel.split(/[\\/]+/).filter(s => s && s !== '.').join('/');
+  const list = (...rels: Array<string | null>): string[] =>
+    [...new Set(rels.filter((r): r is string => r !== null))];
 
-  if (flavor.isAbsolute(filePath)) return clean(fromRoot(filePath));
+  if (flavor.isAbsolute(filePath)) return list(clean(fromRoot(filePath)));
 
   const fromCwd = flavor.resolve(cwd, filePath);
   if (native && !fs.existsSync(fromCwd)) {
     const bases = [...new Set([project, root])];
+    const existing = bases.find(b => fs.existsSync(flavor.resolve(b, filePath)));
+    if (existing !== undefined) {
+      const rel = clean(fromRoot(flavor.resolve(existing, filePath)));
+      if (rel !== null) return [rel];
+    }
     const first = filePath.split(/[\\/]+/).find(s => s && s !== '.');
     const holdsFirst = (base: string): boolean => first !== undefined && first !== '..' &&
       fs.existsSync(flavor.resolve(base, first)) && !fs.existsSync(flavor.resolve(cwd, first));
-    const base = bases.find(b => fs.existsSync(flavor.resolve(b, filePath))) ?? bases.find(holdsFirst);
-    if (base !== undefined) {
-      const rel = clean(fromRoot(flavor.resolve(base, filePath)));
-      if (rel !== null) return rel;
+    const guess = existing === undefined ? bases.find(holdsFirst) : undefined;
+    if (guess !== undefined) {
+      // A new file: repo-relative is likelier, but a new file under cwd is possible too.
+      const rel = clean(fromRoot(flavor.resolve(guess, filePath)));
+      if (rel !== null) return list(rel, clean(fromRoot(fromCwd)));
     }
   }
   const rel = fromRoot(fromCwd);
-  if (rel !== null) return clean(rel);
+  if (rel !== null) return list(clean(rel));
   // Resolved outside the root. From a cwd inside the root that is a real
   // escape; from a cwd outside it, take the path as already repo-relative.
-  if (fromRoot(cwd) !== null) return null;
-  return clean(flavor.normalize(filePath));
+  if (fromRoot(cwd) !== null) return [];
+  return list(clean(flavor.normalize(filePath)));
 }
 
 /**
@@ -251,11 +273,12 @@ export function tokensFromRelativePaths(relPaths: Array<string | null>): string[
 
 /**
  * Derive routing tokens from the file paths' own segments, after making each
- * path relative to the repo root (see `relativizeFilePath`).
+ * path relative to the repo root (see `relativizeFileReadings`: a path with
+ * two readings contributes the tokens of both).
  * Returns deduplicated lowercase tokens with generic segments removed.
  */
 export function filePathToTokens(filePaths: string[], options: PathTokenOptions = {}): string[] {
-  return tokensFromRelativePaths(relativizeFilePaths(filePaths, options));
+  return tokensFromRelativePaths(fileReadings(filePaths, options).flat());
 }
 
 /**
@@ -291,12 +314,21 @@ export function filePathToKeywords(filePaths: string[]): string[] {
  * Every routing keyword `--files` contributes: extension and directory
  * signals plus path tokens, all taken from the repo-relative path. A path
  * outside the repo keeps only its extension signals (its file name alone).
- * Each path is relativized once.
+ * A path with two readings (`relativizeFileReadings`) routes on both. Each
+ * path is relativized once.
  */
 export function filePathRoutingKeywords(filePaths: string[], options: PathTokenOptions = {}): string[] {
-  const relPaths = relativizeFilePaths(filePaths, options);
-  const forSignals = relPaths.map((rel, i) => rel ?? (filePaths[i].split(/[\\/]+/).pop() ?? ''));
+  const readings = fileReadings(filePaths, options);
+  const relPaths = readings.flat();
+  const forSignals = readings.flatMap((rels, i) => rels.length > 0 ? rels : [filePaths[i].split(/[\\/]+/).pop() ?? '']);
   return [...new Set([...filePathToKeywords(forSignals), ...tokensFromRelativePaths(relPaths)])];
+}
+
+/** `relativizeFileReadings` over a list, with `options` defaulted as in `relativizeFilePaths`. */
+function fileReadings(filePaths: string[], options: PathTokenOptions): string[][] {
+  const cwd = options.cwd ?? process.cwd();
+  const root = options.root ?? cwd;
+  return filePaths.map(fp => relativizeFileReadings(fp, root, cwd, options.project ?? root));
 }
 
 /**

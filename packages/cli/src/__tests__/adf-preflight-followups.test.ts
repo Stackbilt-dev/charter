@@ -15,7 +15,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CLIOptions } from '../index';
 import { adfContextCommand } from '../commands/adf-context';
-import { fromMsysPath, relativizeFilePath } from '../commands/adf-path-tokens';
+import { fromMsysPath, relativizeFilePath, relativizeFileReadings } from '../commands/adf-path-tokens';
 import type { FileCeiling } from '../commands/adf-ceilings';
 import { projectContextContent, resolveProjectContext } from '../commands/project-context';
 
@@ -68,6 +68,8 @@ function values(ceilings: unknown): Array<Omit<FileCeiling, 'file'>> {
   return (ceilings as FileCeiling[]).map(({ file: _file, ...rest }) => rest);
 }
 
+const PLAIN_HEAD = 'Nothing binds src/plain.yml itself (no module its path triggers, no ceiling, no contract pin). The task loads:';
+
 const BILLING_RULES = [
   'billing.adf → "Amounts are integer cents"  (.ai/billing.adf:3)',
   'billing.adf → "Never delete ledger rows"  (.ai/billing.adf:4)',
@@ -111,12 +113,39 @@ describe('1. task-only modules are not Binds (#460)', () => {
 
     const text = run('text', ['--files', 'src/plain.yml', '--keywords', 'billing']).out;
     expect(text.slice(0, 3)).toEqual([
-      'Nothing binds src/plain.yml: no on-demand module or ceiling applies.',
+      PLAIN_HEAD,
       `For task:  ${BILLING_RULES[0]}`,
       `           ${BILLING_RULES[1]}`,
     ]);
-    // The module detail still follows, since --keywords asked for it.
+    // The module detail still follows, since --keywords asked for it; the
+    // Headroom, Contract, Run first and Fresh lines do not (nothing binds the file).
     expect(text).toContain('    billing.adf (ON_DEMAND)');
+    expect(text.some(l => /^(Headroom|Contract|Run first|Fresh):/.test(l))).toBe(false);
+  });
+
+  it('nextActions say a task module\'s rules are for the task, after the binding ones', () => {
+    flatProject();
+    expect(runJson(['--files', 'src/plain.yml', '--keywords', 'billing']).nextActions).toEqual([
+      'Follow the 2 load-bearing rules in billing.adf (.ai/billing.adf), loaded for the task (they do not bind these files)',
+    ]);
+    write(path.join('.ai', 'notes.adf'), 'ADF: 0.1\nCONSTRAINTS [load-bearing]:\n  - Notes are append-only\n');
+    const manifest = fs.readFileSync(path.join('.ai', 'manifest.adf'), 'utf-8')
+      .replace('  - billing.adf (Triggers on: billing)', '  - notes.adf (Triggers on: notes)\n  - billing.adf (Triggers on: billing)');
+    fs.writeFileSync(path.join('.ai', 'manifest.adf'), manifest);
+    // The task module is listed first in the manifest; the binding one still comes first.
+    expect(runJson(['--files', 'src/billing/ledger.ts', '--keywords', 'notes']).nextActions).toEqual([
+      'Keep src/billing/ledger.ts within 8 more lines (ledger_loc 4/12), or extract first',
+      'Follow the 2 load-bearing rules in billing.adf (.ai/billing.adf)',
+      'Follow the 1 load-bearing rule in notes.adf (.ai/notes.adf), loaded for the task (they do not bind these files)',
+    ]);
+  });
+
+  it('several files where nothing binds them but the task loads a module', () => {
+    flatProject();
+    write('src/other.yml', 'y: 2\n');
+    expect(run('text', ['--files', 'src/plain.yml,src/other.yml', '--keywords', 'billing']).out[0]).toBe(
+      'Nothing binds src/plain.yml, src/other.yml themselves (no module their paths trigger, no ceiling, no contract pin). The task loads:',
+    );
   });
 
   it('--bundle: same binds and taskModules in JSON, and the For task block on stderr', () => {
@@ -125,7 +154,7 @@ describe('1. task-only modules are not Binds (#460)', () => {
     expect(json).toMatchObject({ binds: false, taskModules: ['billing.adf'] });
     expect(json.content).toContain('Amounts are integer cents');
     const text = run('text', ['--files', 'src/plain.yml', '--keywords', 'billing', '--bundle']);
-    expect(text.err.slice(0, 2)).toEqual(['Nothing binds src/plain.yml: no on-demand module or ceiling applies.', `For task:  ${BILLING_RULES[0]}`]);
+    expect(text.err.slice(0, 2)).toEqual([PLAIN_HEAD, `For task:  ${BILLING_RULES[0]}`]);
     expect(text.out.join('\n')).toMatch(/^ADF: 0\.1/);
   });
 
@@ -181,7 +210,7 @@ describe('1. task-only modules are not Binds (#460)', () => {
     expect(json.resolvedModules).toContain('adf-dev.adf');
     expect(json.taskModules).toEqual(['adf-dev.adf']);
     const text = run('text', ['--files', ci, '--keywords', 'adf']).out;
-    expect(text[0]).toBe(`Nothing binds ${ci}: no on-demand module or ceiling applies.`);
+    expect(text[0]).toBe(`Nothing binds ${ci} itself (no module its path triggers, no ceiling, no contract pin). The task loads:`);
     expect(text[1]).toMatch(/^For task: {2}adf-dev\.adf → "/);
     expect(text.some(l => l.startsWith('Binds:'))).toBe(false);
     const mcp = resolveProjectContext(path.join(repoRoot, '.ai'), 'adf', [ci]);
@@ -259,6 +288,10 @@ describe('3. Git Bash / MSYS paths on Windows (#460)', () => {
     expect(fromMsysPath('src/a.ts', 'win32')).toBe('src/a.ts');
     expect(fromMsysPath('C:\\x\\a.ts', 'win32')).toBe('C:\\x\\a.ts');
     expect(fromMsysPath('/c/Users/x/a.ts', 'linux')).toBe('/c/Users/x/a.ts');
+    // UNC paths and WSL mounts are not MSYS drive spellings.
+    expect(fromMsysPath('//server/share/a.ts', 'win32')).toBe('//server/share/a.ts');
+    expect(fromMsysPath('\\\\server\\share\\a.ts', 'win32')).toBe('\\\\server\\share\\a.ts');
+    expect(fromMsysPath('/mnt/c/Users/x/a.ts', 'win32')).toBe('/mnt/c/Users/x/a.ts');
   });
 
   it.runIf(onWindows)('relativizeFilePath reads an MSYS path as the drive path it names', () => {
@@ -314,7 +347,7 @@ ON_DEMAND:
     return root;
   }
 
-  it('gives the same keywords, modules and answer as from the repo root', () => {
+  it('gets the repo root reading\'s keywords, modules and rules, plus the cwd reading\'s, labelled repo-relative', () => {
     const root = monorepo();
     const fromRoot = (files: string) => { process.chdir(root); return runJson(['--files', files]); };
     const fromSub = (files: string) => { process.chdir(path.join(root, 'packages', 'cli')); return runJson(['--files', files, '--ai-dir', '../../.ai']); };
@@ -322,22 +355,51 @@ ON_DEMAND:
     const atRoot = fromRoot('packages/adf/src/new-file.ts');
     expect(atRoot.keywords).toEqual(['adf', 'new', 'file']);
     expect(atRoot.resolvedModules).toEqual(['core.adf', 'adf-dev.adf']);
-    process.chdir(root);
-    const rootText = run('text', ['--files', 'packages/adf/src/new-file.ts']).out;
+    const rootFile = (atRoot.contract as { files: Array<{ file: string }> }).files[0].file;
+    expect(rootFile).toBe('packages/adf/src/new-file.ts');
 
     const spellings = ['packages/adf/src/new-file.ts', './packages/adf/src/new-file.ts', ...(onWindows ? ['packages\\adf\\src\\new-file.ts'] : [])];
     for (const spelling of spellings) {
       const sub = fromSub(spelling);
-      expect(sub.keywords, spelling).toEqual(atRoot.keywords);
-      expect(sub.resolvedModules, spelling).toEqual(atRoot.resolvedModules);
-      expect(sub.rules, spelling).toEqual(atRoot.rules);
-      expect(run('text', ['--files', spelling, '--ai-dir', '../../.ai']).out, spelling).toEqual(rootText);
+      // Before #460 the cwd reading alone gave cli, adf, new, file but read the
+      // file as packages/cli/packages/adf/...; now the root reading comes first.
+      expect(sub.keywords, spelling).toEqual(['adf', 'new', 'file', 'cli']);
+      expect(sub.resolvedModules, spelling).toEqual(['core.adf', 'adf-dev.adf', 'cli-dev.adf']);
+      expect(sub.rules, spelling).toEqual(expect.arrayContaining(atRoot.rules as unknown[]));
+      expect((sub.contract as { files: Array<{ file: string }> }).files[0].file, spelling).toBe(rootFile);
     }
     // Several files, one of them new.
     expect(fromSub('packages/adf/src/new-file.ts,src/local.ts').keywords).toEqual(['adf', 'new', 'file', 'cli', 'local']);
     // MCP from the subdirectory, absolute aiDir.
     process.chdir(path.join(root, 'packages', 'cli'));
-    expect(resolveProjectContext(path.join(root, '.ai'), undefined, ['packages/adf/src/new-file.ts']).keywords).toEqual(atRoot.keywords);
+    expect(resolveProjectContext(path.join(root, '.ai'), undefined, ['packages/adf/src/new-file.ts']).bundle.resolvedModules)
+      .toEqual(['core.adf', 'adf-dev.adf', 'cli-dev.adf']);
+  }, 30_000);
+
+  it('a new file under the cwd whose first segment is also a root dir still binds through the cwd reading', () => {
+    const root = monorepo();
+    fs.mkdirSync(path.join(root, 'scripts'));
+    write(path.join(root, 'packages', 'cli', 'src', 'index.ts'), 'x\n');
+    process.chdir(path.join(root, 'packages', 'cli'));
+    // Meant: a new packages/cli/scripts/gen.mjs. It could also be a new scripts/gen.mjs at the root.
+    expect(relativizeFileReadings('scripts/gen.mjs', root, process.cwd())).toEqual(['scripts/gen.mjs', 'packages/cli/scripts/gen.mjs']);
+    const out = runJson(['--files', 'scripts/gen.mjs', '--ai-dir', '../../.ai']);
+    expect(out.keywords).toEqual(['scripts', 'gen', 'cli']);
+    expect(out.resolvedModules).toEqual(['core.adf', 'cli-dev.adf']);
+    expect(out.binds).toBe(true);
+    expect(out.taskModules).toEqual([]);
+    const text = run('text', ['--files', 'scripts/gen.mjs', '--ai-dir', '../../.ai']).out;
+    expect(text[0]).toBe('Binds:     cli-dev.adf → "CLI exit codes are a contract"  (.ai/cli-dev.adf:3)');
+    // MCP gives the same modules.
+    expect(resolveProjectContext(path.join(root, '.ai'), undefined, ['scripts/gen.mjs']).bundle.resolvedModules)
+      .toEqual(['core.adf', 'cli-dev.adf']);
+  });
+
+  it('this repo: new files from packages/cli under root-only dirs keep the cli keyword', () => {
+    process.chdir(path.join(repoRoot, 'packages', 'cli'));
+    for (const file of ['scripts/new-tool.mjs', 'docs/new.md', 'harness/new.ts']) {
+      expect(runJson(['--files', file, '--ai-dir', '../../.ai']).keywords, file).toContain('cli');
+    }
   }, 30_000);
 
   it('keeps a new file cwd-relative when its first segment is not at the root, or is also under the cwd', () => {
