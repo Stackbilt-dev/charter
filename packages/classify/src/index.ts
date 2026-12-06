@@ -158,47 +158,13 @@ function nearVerb(noun: string): RegExp {
 }
 
 /**
- * The Conventional Commits breaking-change marker on any line outside a fenced
- * code block, so a squashed body line "* feat(cli)!: drop --json flag" counts:
- * `feat!:`, `feat(cli)!:`, `feat(a)(b)!:`, `feat(cli) !:`, `[skip ci] feat!:`,
- * `- feat!:`. Only the Conventional Commits types count, so "TODO!:" and
- * "Note!:" do not.
+ * The Conventional Commits breaking-change marker on any line, so a squashed
+ * body line "* feat(cli)!: drop --json flag" counts: `feat!:`, `feat(cli)!:`,
+ * `feat(a)(b)!:`, `feat(cli) !:`, `[skip ci] feat!:`, `- feat!:`. Only the
+ * Conventional Commits types count, so "TODO!:" and "Note!:" do not. Code
+ * blocks are not skipped: a quoted example counts, which errs toward escalation.
  */
 const BREAKING_MARKER = /^[ \t]*(?:[*-][ \t]+)?(?:\[[^\]\n\r]*\][ \t]*)*(?:feat|fix|refactor|perf|build|ci|chore|docs|style|test|revert)(?:\([^)\n\r]*\))*[ \t]*!:/gim;
-
-/** A CommonMark fence opener: three or more backticks or tildes; a backtick fence's info string has no backtick. */
-const FENCE_OPEN = /^[ \t]{0,3}(`{3,}|~{3,})([\s\S]*)$/;
-
-/** A fence closer: only fence characters and trailing whitespace. */
-const FENCE_CLOSE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/;
-
-/**
- * The text with fenced code blocks blanked out, offsets unchanged. Fences
- * follow CommonMark: the closer uses the opener's character, at least as many
- * of them, and nothing after it. A fence that is never closed hides nothing,
- * so malformed text errs toward escalation.
- */
-function withoutFences(text: string): string {
-  if (!text.includes('```') && !text.includes('~~~')) return text;
-  const lines = text.split('\n');
-  let fence: { char: string; length: number; first: number } | null = null;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i];
-    if (!fence) {
-      const open = FENCE_OPEN.exec(line);
-      if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
-        fence = { char: open[1][0], length: open[1].length, first: i };
-      }
-      continue;
-    }
-    const close = FENCE_CLOSE.exec(line);
-    if (close && close[1][0] === fence.char && close[1].length >= fence.length) {
-      for (let j = fence.first; j <= i; j++) lines[j] = lines[j].replace(/[^\r]/g, ' ');
-      fence = null;
-    }
-  }
-  return lines.join('\n');
-}
 
 /**
  * The Conventional Commits footer token: uppercase, at the start of a line
@@ -215,8 +181,6 @@ interface ContractPattern {
   requires?: RegExp;
   /** The pattern comes from `nearVerb` and captures the noun. */
   verbBound?: boolean;
-  /** Read the text with fenced code blocks blanked out. */
-  unfenced?: boolean;
 }
 
 /** "feat(mcp): …", "fix(serve,mcp): …": a commit scoped to the MCP server, where "tool" means an MCP tool. */
@@ -224,8 +188,8 @@ const MCP_SCOPE = /^[ \t]*[a-z]+\((?:[\w-]+,[ \t]*)*mcp(?:,[ \t]*[\w-]+)*\)/i;
 
 /** Explicit breaking-change markers; they also lift the non-behaviour commit-type skip. */
 const BREAKING_CONTRACTS: ReadonlyArray<ContractPattern> = [
-  { label: 'conventional-commit breaking marker (type!:)', concept: 'breaking', pattern: BREAKING_MARKER, unfenced: true },
-  { label: 'BREAKING CHANGE footer', concept: 'breaking', pattern: BREAKING_FOOTER, unfenced: true },
+  { label: 'conventional-commit breaking marker (type!:)', concept: 'breaking', pattern: BREAKING_MARKER },
+  { label: 'BREAKING CHANGE footer', concept: 'breaking', pattern: BREAKING_FOOTER },
 ];
 
 const CONTRACT_PATTERNS: ReadonlyArray<ContractPattern> = [
@@ -305,15 +269,14 @@ const NON_BEHAVIOUR_TYPE = /^\s*(?:(docs|test|tests|style|ci)(?:\([^)\n]*\))?|((
 
 /**
  * The first match of a contract pattern, as the span of the contract surface
- * it names. `unfenced` is the text with fenced code blocks blanked out.
+ * it names.
  */
 function findContract(
-  { pattern, verbBound, unfenced: readUnfenced }: ContractPattern,
+  { pattern, verbBound }: ContractPattern,
   text: string,
-  unfenced: string,
 ): { start: number; end: number } | null {
   pattern.lastIndex = 0;
-  const match = pattern.exec(readUnfenced ? unfenced : text);
+  const match = pattern.exec(text);
   pattern.lastIndex = 0;
   if (!match) return null;
   const start = match.index;
@@ -399,15 +362,14 @@ export function heuristicClassify(subject: string): {
   const crossCuttingCount = hits.length;
 
   const nonBehaviour = NON_BEHAVIOUR_TYPE.exec(subject);
-  const unfenced = withoutFences(subject);
-  const breaking = nonBehaviour !== null && BREAKING_CONTRACTS.some(contract => findContract(contract, subject, unfenced) !== null);
+  const breaking = nonBehaviour !== null && BREAKING_CONTRACTS.some(contract => findContract(contract, subject) !== null);
   const skipContract = nonBehaviour !== null && !breaking;
   const hasVerb = BREAKING_VERB_RE.test(subject);
   let skipped = false;
   for (const contract of CONTRACT_PATTERNS) {
     const { label, concept, requires } = contract;
     if (requires && (!hasVerb || !requires.test(subject))) continue;
-    const span = findContract(contract, subject, unfenced);
+    const span = findContract(contract, subject);
     if (!span) continue;
     if (skipContract) {
       skipped = true;

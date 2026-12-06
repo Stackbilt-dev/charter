@@ -151,11 +151,19 @@ describe('heuristicClassify contract changes (#446)', () => {
     ['feat: drop verdict\n\nBREAKING-CHANGE: verdict removed', 'BREAKING CHANGE footer'],
     ['feat: drop verdict\n\nBREAKING CHANGES: verdict removed', 'BREAKING CHANGE footer'],
     ['feat: drop verdict\n\n    BREAKING CHANGE: verdict removed', 'BREAKING CHANGE footer'],
-    // only CommonMark fences hide a footer or marker
+    // a footer or marker counts on every line, whatever code fences are around it (#446 rounds 5 and 6)
     ['fix(cli): tidy\n\n```charter classify --ci``` now exits\n\nBREAKING CHANGE: --ci renamed to --check', 'BREAKING CHANGE footer'],
     ['fix(cli): tidy\n\n````\n```\ninner\n````\n\nBREAKING CHANGE: --ci renamed', 'BREAKING CHANGE footer'],
     ['fix(cli): tidy\n\n```js\nx\n```bash\nmore\n```\n\nBREAKING CHANGE: --ci renamed', 'BREAKING CHANGE footer'],
     ['fix(cli): tidy\n\n~~~\nx\n```\nstill inside\n~~~\nfeat!: real', 'conventional-commit breaking marker (type!:)'],
+    ['fix: tidy\n\n\t```\nBREAKING CHANGE: --ci renamed to --check\n\t```', 'BREAKING CHANGE footer'],
+    ['fix: tidy\n\n\t~~~\nfeat(cli)!: drop the json flag\n~~~', 'conventional-commit breaking marker (type!:)'],
+    ['fix: tidy\n~~~\rcode\r~~~\nBREAKING CHANGE: --ci renamed to --check\n~~~\nz\n~~~', 'BREAKING CHANGE footer'],
+    ['fix: tidy\r\r~~~\rcode\r~~~\rBREAKING CHANGE: --ci renamed to --check', 'BREAKING CHANGE footer'],
+    ['fix: tidy\n\n- ```\n  code\n  ```\nBREAKING CHANGE: --ci renamed to --check\n```\nz\n```', 'BREAKING CHANGE footer'],
+    ['fix: squash\n\n* feat: add x\n  ```\n  ex\n  ```\n* feat(cli)!: drop the json flag\n* docs: y', 'conventional-commit breaking marker (type!:)'],
+    ['fix: tidy\n\n<!--\n```\n-->\nBREAKING CHANGE: --ci renamed to --check\n```', 'BREAKING CHANGE footer'],
+    ['fix: tidy\n\n```code``` text\nBREAKING CHANGE: --ci renamed to --check\n```', 'BREAKING CHANGE footer'],
     // a contract noun followed directly by "changes"
     ['JSON output changes', 'JSON field/key/property/schema/output'],
     ['evidence JSON field changes', 'JSON field/key/property/schema/output'],
@@ -256,8 +264,8 @@ describe('heuristicClassify contract changes (#446)', () => {
     ['chore(deps): bump x\n\n* feat(cli)!: drop --json flag', 'breaking verb + CLI flag'],
     ['docs: x\n\n    BREAKING CHANGE: drop --json', '--format json / --json'],
     ['docs: fix typo\n\n```\nfeat!: example\n```\nfeat!: real', 'conventional-commit breaking marker (type!:)'],
-    // a fence that is never closed hides nothing
     ['docs: fix typo\n\n```\nfeat!: example', 'conventional-commit breaking marker (type!:)'],
+    ['docs: tidy\n\n\t```\nBREAKING CHANGE: --ci renamed to --check\n\t```', 'BREAKING CHANGE footer'],
   ])('still raises a non-behaviour commit with a breaking marker: %j', (subject, label) => {
     const result = heuristicClassify(subject);
     expect(result.suggestedClass).toBe('CROSS_CUTTING');
@@ -269,16 +277,24 @@ describe('heuristicClassify contract changes (#446)', () => {
     ['test: add cases\n\nTODO!: cover windows', 'LOCAL'],
     ['docs: x\n\nWARNING!: do not merge', 'LOCAL'],
     ['docs: x\n\nhttp!: x', 'LOCAL'],
-    ['docs: fix typo\n\n```\nfeat!: example\n```', 'SURFACE'],
-    ['docs: x\n\n   ```sh\nfeat!: example\n   ```', 'LOCAL'],
-    ['docs: x\n\n```\r\nfeat!: example\r\n```\r\n', 'LOCAL'],
-    ['docs: x\n\n~~~\nfeat!: example\n~~~', 'LOCAL'],
-    ['docs: x\n\n~~~~\nfeat!: example\n~~~\n~~~~', 'LOCAL'],
-    ['docs: x\n\n```\nBREAKING CHANGE: example\n```', 'LOCAL'],
   ])('does not take %j as a breaking marker (stays %s)', (subject, expected) => {
     const result = heuristicClassify(subject);
     expect(result.suggestedClass).toBe(expected);
     expect(result.signals.some(s => s.startsWith('Contract pattern:'))).toBe(false);
+  });
+
+  it.each([
+    // Known false hit, kept on purpose: an example marker or footer quoted in a code block counts.
+    ['docs: fix typo\n\n```\nfeat!: example\n```', 'conventional-commit breaking marker (type!:)'],
+    ['docs: x\n\n   ```sh\nfeat!: example\n   ```', 'conventional-commit breaking marker (type!:)'],
+    ['docs: x\n\n```\r\nfeat!: example\r\n```\r\n', 'conventional-commit breaking marker (type!:)'],
+    ['docs: x\n\n~~~\nfeat!: example\n~~~', 'conventional-commit breaking marker (type!:)'],
+    ['docs: x\n\n~~~~\nfeat!: example\n~~~\n~~~~', 'conventional-commit breaking marker (type!:)'],
+    ['docs: x\n\n```\nBREAKING CHANGE: example\n```', 'BREAKING CHANGE footer'],
+  ])('counts the example marker quoted in a code block in %j (known false hit)', (subject, label) => {
+    const result = heuristicClassify(subject);
+    expect(result.suggestedClass).toBe('CROSS_CUTTING');
+    expect(result.signals).toContain(`Contract pattern: ${label}`);
   });
 
   it.each([
