@@ -160,14 +160,17 @@ describe('MCP: task and files, nothing binds the files', () => {
 });
 
 describe('multi-file Binds attribution', () => {
-  it('names the file whose path triggers each module, and the task keywords otherwise', () => {
+  it('names the file whose path triggers each module; a task-only module goes under For task (#460)', () => {
     setupRepo();
     const r = run('text', ['--files', 'src/billing/ledger.ts,src/notes.ts']);
     expect(r.out).toContain('Binds:     billing.adf → "Amounts are integer cents"  (.ai/billing.adf:3) for src/billing/ledger.ts');
     expect(r.out).toContain('           notes.adf → "Notes are append-only"  (.ai/notes.adf:3) for src/notes.ts');
 
     const kw = run('text', ['--files', 'src/plain.yml,src/notes.ts', '--keywords', 'billing']);
-    expect(kw.out).toContain('Binds:     billing.adf → "Amounts are integer cents"  (.ai/billing.adf:3) for the task keywords');
+    expect(kw.out.slice(0, 2)).toEqual([
+      'Binds:     notes.adf → "Notes are append-only"  (.ai/notes.adf:3) for src/notes.ts',
+      'For task:  billing.adf → "Amounts are integer cents"  (.ai/billing.adf:3)',
+    ]);
   });
 
   it('a module every file triggers has no suffix', () => {

@@ -10,7 +10,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseAdf, validateConstraints } from '@stackbilt/adf';
 import type { Manifest, MetricSource, ConstraintStatus } from '@stackbilt/adf';
-import { relativizeFilePath, resolvePathTokenRoot } from './adf-path-tokens';
+import { aiParentDir, fromMsysPath, relativizeFilePath, resolvePathTokenRoot } from './adf-path-tokens';
 
 export interface AutoMeasurement {
   metric: string;
@@ -63,7 +63,7 @@ export interface FileCeilingOptions {
 
 /** Absolute comparison key; case-insensitive on Windows, `\` accepted everywhere. */
 function pathKey(base: string, p: string): string {
-  const abs = path.resolve(base, process.platform === 'win32' ? p : p.replace(/\\/g, '/'));
+  const abs = path.resolve(base, process.platform === 'win32' ? fromMsysPath(p) : p.replace(/\\/g, '/'));
   return process.platform === 'win32' ? abs.toLowerCase() : abs;
 }
 
@@ -73,8 +73,8 @@ function pathKey(base: string, p: string): string {
  * use, so every part of the answer reads a file the same way from any cwd),
  * or its absolute form when it lies outside the repo.
  */
-function fileKey(root: string, cwd: string, p: string): string {
-  const rel = relativizeFilePath(p, root, cwd);
+function fileKey(root: string, cwd: string, project: string, p: string): string {
+  const rel = relativizeFilePath(p, root, cwd, project);
   if (rel === null) return `abs:${pathKey(cwd, p)}`;
   return `rel:${process.platform === 'win32' ? rel.toLowerCase() : rel}`;
 }
@@ -89,7 +89,10 @@ function fileKey(root: string, cwd: string, p: string): string {
  * (with the default `--ai-dir .ai` that is cwd, as for `adf evidence`), so
  * the answer does not change when run from a subdirectory with `--ai-dir ../.ai`.
  * Requested files go through `relativizeFilePath`, so a repo-relative path
- * passed from a subdirectory or over MCP (any cwd) still finds its ceiling.
+ * passed from a subdirectory or over MCP (any cwd) still finds its ceiling,
+ * and so does a path written from the `.ai/` parent when that is below the
+ * git root (a monorepo package with its own `.ai/`, #460). Both sides are
+ * compared in one canonical form: repo-relative, case-folded on Windows.
  */
 export function computeFileCeilings(
   aiDir: string,
@@ -98,10 +101,13 @@ export function computeFileCeilings(
   options: FileCeilingOptions = {},
 ): FileCeiling[] {
   const cwd = options.cwd ?? process.cwd();
-  const metricBase = path.dirname(path.resolve(cwd, aiDir));
+  const metricBase = aiParentDir(aiDir, cwd);
   const root = options.root ?? resolvePathTokenRoot(aiDir, cwd);
-  const wanted = new Set(files.map((f) => fileKey(root, cwd, f)));
-  const sources = manifest.metrics.filter((ms) => wanted.has(fileKey(root, cwd, path.resolve(metricBase, ms.path))));
+  // Requested files missing under cwd are looked up from metricBase first,
+  // so a path written the way METRICS writes it finds its source from any cwd.
+  const key = (p: string): string => fileKey(root, cwd, metricBase, p);
+  const wanted = new Set(files.map(key));
+  const sources = manifest.metrics.filter((ms) => wanted.has(key(path.resolve(metricBase, ms.path))));
   if (sources.length === 0) return [];
 
   const modules = [...new Set([...manifest.defaultLoad, ...manifest.onDemand.map((m) => m.path)])];

@@ -11,7 +11,7 @@
 
 import * as path from 'node:path';
 import type { FileCeiling } from './adf-ceilings';
-import { canonicalRepoFile } from './adf-path-tokens';
+import { canonicalRepoFile, fromMsysPath } from './adf-path-tokens';
 import { CONTRACT_GUIDANCE, detectContractPins, summarizeContractPins } from './contract-pins';
 import type { ContractPin, PinnedState } from './contract-pins';
 import { readGitFingerprint } from './git-fingerprint';
@@ -78,12 +78,19 @@ const PAD = '           ';
 
 /**
  * Contract, first tests and freshness for `files`, resolved against `root`
- * (the repo root) from `cwd`. `labels` are the repo-relative names shown.
+ * (the repo root) from `cwd`, with `project` (the `.ai/` parent) as in
+ * `relativizeFilePath`. `labels` are the repo-relative names shown.
  */
-export function computePreflightParts(root: string, files: string[], labels: string[], cwd: string = process.cwd()): PreflightParts {
+export function computePreflightParts(
+  root: string,
+  files: string[],
+  labels: string[],
+  cwd: string = process.cwd(),
+  project: string = root,
+): PreflightParts {
   // Absolute, on-disk casing under the root where possible, so every part
   // sees the same file however it was spelled (#467).
-  const inputs = files.map(f => canonicalRepoFile(f, root, cwd) ?? path.resolve(cwd, f));
+  const inputs = files.map(f => canonicalRepoFile(f, root, cwd, project) ?? path.resolve(cwd, fromMsysPath(f)));
   const pins = detectContractPins(root, inputs);
   const summary = summarizeContractPins(pins);
   // One graph scan, shared by each file's ranking; none for YAML, Markdown, ...

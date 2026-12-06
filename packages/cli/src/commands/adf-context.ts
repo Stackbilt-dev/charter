@@ -127,7 +127,8 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
         // Preflight answer (#447): what binds the file, before the module detail.
         const answer = preflightAnswer(aiDir, manifest, resolvedModules, files, cwd, root);
         for (const line of answer.lines) console.log(line);
-        if (!answer.binds) return EXIT_CODE.SUCCESS;
+        // One short answer only when the task loads nothing either (#460).
+        if (!answer.binds && answer.preflight.taskModules.length === 0) return EXIT_CODE.SUCCESS;
         console.log('');
       }
       console.log(`  Keywords: ${dedupKeywords.join(', ')}`);
@@ -147,8 +148,9 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
  * load-bearing rules of resolved on-demand modules with source locations,
  * modules that are missing, unreadable or could not be parsed (`unreadable`), `binds` (false means
  * Charter has nothing file-specific to add), then `contract` (#445), `tests`
- * and `testsUnknown` (#444), `fresh` (#440) and `nextActions`. Additive:
- * present only with --files; the existing keys keep their order.
+ * and `testsUnknown` (#444), `fresh` (#440), `nextActions` and `taskModules`
+ * (#460: modules only `--keywords` loaded, which never set `binds`).
+ * Additive: present only with --files; the existing keys keep their order.
  */
 function filesFields(
   aiDir: string,
@@ -160,6 +162,6 @@ function filesFields(
 ): Partial<Preflight> & { binds?: boolean } {
   if (files.length === 0) return {};
   const { preflight, binds } = preflightAnswer(aiDir, manifest, resolvedModules, files, cwd, root);
-  const { rules, ceilings, unreadable, contract, tests, testsUnknown, fresh, nextActions } = preflight;
-  return { ceilings, rules, unreadable, binds, contract, tests, testsUnknown, fresh, nextActions };
+  const { rules, ceilings, unreadable, contract, tests, testsUnknown, fresh, nextActions, taskModules } = preflight;
+  return { ceilings, rules, unreadable, binds, contract, tests, testsUnknown, fresh, nextActions, taskModules };
 }

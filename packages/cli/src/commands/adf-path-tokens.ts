@@ -49,9 +49,33 @@ export interface PathTokenOptions {
   root?: string;
   /** Directory relative paths are resolved against. Defaults to `process.cwd()`. */
   cwd?: string;
+  /**
+   * Directory holding the `.ai/` dir, which manifest METRICS paths are
+   * written from. A relative path missing under `cwd` is looked up here
+   * before the repo root. Defaults to `root`.
+   */
+  project?: string;
 }
 
 const WIN_DRIVE = /^[a-zA-Z]:([\\/]|$)/;
+const MSYS_DRIVE = /^\/(?:cygdrive\/)?([a-zA-Z])(?=\/|$)/;
+
+/**
+ * On Windows, the Windows spelling of a Git Bash / MSYS (`/c/Users/...`) or
+ * Cygwin (`/cygdrive/c/Users/...`) drive path: `C:\Users\...`. Any other
+ * path, and every path on other platforms, is returned unchanged.
+ */
+export function fromMsysPath(p: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform !== 'win32') return p;
+  const m = MSYS_DRIVE.exec(p);
+  if (!m) return p;
+  return `${m[1].toUpperCase()}:\\${p.slice(m[0].length).split('/').filter(Boolean).join('\\')}`;
+}
+
+/** The directory holding the `.ai/` dir: `aiDir` resolved against `cwd`, then its parent. */
+export function aiParentDir(aiDir: string, cwd: string = process.cwd()): string {
+  return path.dirname(path.resolve(cwd, aiDir));
+}
 
 function isWindowsStyle(p: string): boolean {
   return WIN_DRIVE.test(p) || p.includes('\\');
@@ -87,15 +111,21 @@ function canonicalPath(p: string): string {
  * Make one file path relative to the repo root, with `/` separators.
  * Returns null when the path lies outside the root (it then contributes no
  * tokens or directory signals). Handles Windows drive letters, backslashes,
- * `./`, `../`, and roots reached through a symlink or junction.
+ * `./`, `../`, Git Bash / MSYS drive paths on Windows (`/c/Users/...`), and
+ * roots reached through a symlink or junction.
  *
- * A relative path is resolved against `cwd`. When that file does not exist
- * but the same path does exist under the root (an agent passing a
- * repo-relative path from a subdirectory), it is taken as repo-relative. If
- * `cwd` itself is outside the root, the relative path is taken as already
+ * A relative path is resolved against `cwd`. When no such file exists there,
+ * it is looked up under `project` (the directory holding `.ai/`, which
+ * METRICS paths are written from), then under the root (a repo-relative
+ * path passed from a subdirectory), and the first base it exists under is
+ * used. A file that does not exist yet goes to the first of those bases
+ * that holds its first segment when `cwd` does not
+ * (`packages/adf/src/new-file.ts` from `packages/cli`). Otherwise, if `cwd`
+ * itself is outside the root, the relative path is taken as already
  * repo-relative (unless it climbs out with `../`).
  */
-export function relativizeFilePath(filePath: string, root: string, cwd: string = root): string | null {
+export function relativizeFilePath(filePath: string, root: string, cwd: string = root, project: string = root): string | null {
+  filePath = fromMsysPath(filePath);
   const flavor = isWindowsStyle(filePath) || isWindowsStyle(root) || isWindowsStyle(cwd) ? path.win32 : path.posix;
   // Only touch the filesystem when the paths are in this host's own format.
   const native = (flavor === path.win32) === (process.platform === 'win32');
@@ -117,9 +147,13 @@ export function relativizeFilePath(filePath: string, root: string, cwd: string =
 
   const fromCwd = flavor.resolve(cwd, filePath);
   if (native && !fs.existsSync(fromCwd)) {
-    const underRoot = flavor.resolve(root, filePath);
-    if (fs.existsSync(underRoot)) {
-      const rel = clean(fromRoot(underRoot));
+    const bases = [...new Set([project, root])];
+    const first = filePath.split(/[\\/]+/).find(s => s && s !== '.');
+    const holdsFirst = (base: string): boolean => first !== undefined && first !== '..' &&
+      fs.existsSync(flavor.resolve(base, first)) && !fs.existsSync(flavor.resolve(cwd, first));
+    const base = bases.find(b => fs.existsSync(flavor.resolve(b, filePath))) ?? bases.find(holdsFirst);
+    if (base !== undefined) {
+      const rel = clean(fromRoot(flavor.resolve(base, filePath)));
       if (rel !== null) return rel;
     }
   }
@@ -137,8 +171,8 @@ export function relativizeFilePath(filePath: string, root: string, cwd: string =
  * key a directory walk of `root` produced. Null when the path is outside the
  * root. Uses `relativizeFilePath`, so the same inputs are accepted (#467).
  */
-export function canonicalRepoFile(filePath: string, root: string, cwd: string = root): string | null {
-  const rel = relativizeFilePath(filePath, root, cwd);
+export function canonicalRepoFile(filePath: string, root: string, cwd: string = root, project: string = root): string | null {
+  const rel = relativizeFilePath(filePath, root, cwd, project);
   if (rel === null) return null;
   const abs = path.join(root, rel);
   try {
@@ -154,7 +188,7 @@ export function canonicalRepoFile(filePath: string, root: string, cwd: string = 
 export function relativizeFilePaths(filePaths: string[], options: PathTokenOptions = {}): Array<string | null> {
   const cwd = options.cwd ?? process.cwd();
   const root = options.root ?? cwd;
-  return filePaths.map(fp => relativizeFilePath(fp, root, cwd));
+  return filePaths.map(fp => relativizeFilePath(fp, root, cwd, options.project ?? root));
 }
 
 const rootCache = new Map<string, string>();
@@ -166,7 +200,7 @@ const rootCache = new Map<string, string>();
  * per `.ai/` location in a process (including a long-running `charter serve`).
  */
 export function resolvePathTokenRoot(aiDir: string, cwd: string = process.cwd()): string {
-  const aiParent = path.dirname(path.resolve(cwd, aiDir));
+  const aiParent = aiParentDir(aiDir, cwd);
   const cached = rootCache.get(aiParent);
   if (cached !== undefined) return cached;
   let root = aiParent;
@@ -276,5 +310,5 @@ export function fileRoutingKeywords(
   cwd: string = process.cwd(),
   root: string = resolvePathTokenRoot(aiDir, cwd),
 ): string[] {
-  return filePathRoutingKeywords(filePaths, { root, cwd });
+  return filePathRoutingKeywords(filePaths, { root, cwd, project: aiParentDir(aiDir, cwd) });
 }
