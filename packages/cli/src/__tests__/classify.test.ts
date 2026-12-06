@@ -52,14 +52,16 @@ describe('classifyCommand', () => {
     const logs: string[] = [];
     vi.spyOn(console, 'log').mockImplementation((msg: string) => logs.push(msg));
 
+    // Read as subject words, "json" would make "drop verdict json" a JSON contract
+    // change, and "governance.md" would match the surface pattern for .md files.
     await classifyCommand(
       { ...baseOptions, format: 'json' },
-      ['refactor: rename local variable', '--format', 'json', '--config', 'json']
+      ['evidence: drop verdict', '--format', 'json', '--config', 'governance.md']
     );
 
     const output = JSON.parse(logs[0]);
-    expect(output.suggestedClass).toBe('SURFACE');
-    expect(output.signals.some((s: string) => s.startsWith('Contract pattern:'))).toBe(false);
+    expect(output.suggestedClass).toBe('LOCAL');
+    expect(output.signals).toEqual(['No strong patterns detected - defaulting to LOCAL']);
 
     vi.restoreAllMocks();
   });

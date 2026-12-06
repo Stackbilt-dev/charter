@@ -292,7 +292,7 @@ Classify a change as `SURFACE`, `LOCAL`, or `CROSS_CUTTING`.
 charter classify "update button color"
 ```
 
-A subject that names a contract change (a JSON field or output, `--format json`, an exit code, a renamed or removed CLI flag, subcommand, MCP tool or exported symbol, an API response body, or a `feat!:` marker / `BREAKING CHANGE:` footer) is always `CROSS_CUTTING`, even when it says "rename". `signals` lists each such match as `Contract pattern: <what matched>`. Quote a subject that contains flags: `charter classify "rename --ci to --check"`.
+A subject that names a contract change (a JSON field or output, `--format json`, an exit code, a renamed or removed CLI flag, subcommand, MCP tool or exported symbol, an API response body, or a `feat!:` marker / `BREAKING CHANGE:` footer) is always `CROSS_CUTTING`, even when it says "rename". `signals` lists each such match as `Contract pattern: <what matched>`. Commits typed `docs`, `test`, `style`, `ci` or `chore(deps)` are not raised this way unless they carry `!` or a `BREAKING CHANGE:` footer. Quote a subject that contains flags: `charter classify "rename --ci to --check"`. Classifying a whole commit body is noisier than classifying the subject, because bodies explain changes in terms of exit codes, JSON keys and flags.
 
 ### `charter hook`
 

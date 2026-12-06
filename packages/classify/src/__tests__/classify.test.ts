@@ -85,12 +85,17 @@ describe('heuristicClassify contract changes (#446)', () => {
     ['change output format of charter audit', 'output format'],
     ['switch validate to machine-readable output', 'output format'],
     // exit codes
-    ['fix(validate): return exit code 1 on warnings', 'exit/status code'],
-    ['fix(cli): renaming exit codes', 'exit/status code'],
-    ['fix: set process.exitCode to 2 on violations', 'exit/status code'],
+    ['fix(validate): return exit code 1 on warnings', 'return an exit code'],
+    ['fix(cli): renaming exit codes', 'rename/remove/change + exit code'],
+    ['fix: set process.exitCode to 2 on violations', 'set the exit code'],
     ['fix: exits non-zero when config is missing', 'exit with a code'],
     ['doctor exits with code 1 on warnings', 'exit with a code'],
-    ['fix: correct HTTP status code for missing tenant', 'exit/status code'],
+    ['fix: exit code 2 instead of 1 for violations', 'exit code N instead of M'],
+    ['fix: change HTTP status code for missing tenant', 'rename/remove/change + exit code'],
+    // the noun first, the verb after
+    ['adf evidence JSON renames verdict to status', 'rename/remove/change + JSON'],
+    ['evidence JSON drops verdict', 'rename/remove/change + JSON'],
+    ['the getProjectContext MCP tool is removed', 'rename/remove/change + MCP tool'],
     // CLI flags and commands
     ['remove the --json flag', 'rename/remove/change + CLI flag'],
     ['rename `--ci` flag', 'rename/remove/change + CLI flag'],
@@ -119,20 +124,55 @@ describe('heuristicClassify contract changes (#446)', () => {
   });
 
   it('reports HIGH confidence for two independent contract signals', () => {
-    const result = heuristicClassify('fix(cli)!: exit 2 when evidence JSON drops verdict');
+    const result = heuristicClassify('evidence JSON drops verdict; doctor exits 2 on warnings');
     expect(result.suggestedClass).toBe('CROSS_CUTTING');
+    expect(result.signals).toContain('Contract pattern: rename/remove/change + JSON');
+    expect(result.signals).toContain('Contract pattern: exit with a code');
     expect(result.confidence).toBe('HIGH');
   });
 
   it.each([
+    // one concept matched by two patterns
     'add field to json output',
     'remove riskOffenders key from validate --format json output',
-    'fix(validate): return exit code 1 on warnings',
-  ])('counts overlapping patterns for one concept once: %j is MEDIUM', (subject) => {
+    // one phrase matched by two concepts (--json and the flag rule)
+    'remove the --json flag',
+    // an old cross-cutting pattern and a contract pattern on the same words
+    'rename verdict in the evidence JSON schema',
+  ])('counts dependent signals once: %j is MEDIUM', (subject) => {
     const result = heuristicClassify(subject);
     expect(result.suggestedClass).toBe('CROSS_CUTTING');
-    expect(result.signals.filter(s => s.startsWith('Contract pattern:')).length).toBeGreaterThan(1);
+    const raising = result.signals.filter(s => s.startsWith('Contract pattern:') || s.startsWith('Cross-cutting pattern:'));
+    expect(raising.length).toBeGreaterThan(1);
     expect(result.confidence).toBe('MEDIUM');
+  });
+
+  it.each([
+    ['docs: explain exit codes', 'LOCAL'],
+    ['docs(readme): document the --json flag', 'SURFACE'],
+    ['test: assert exit code 2 on bad input', 'LOCAL'],
+    ['test: rename json output fixture', 'SURFACE'],
+    ['style: rename exported type in evidence JSON', 'SURFACE'],
+    ['ci: drop the --json flag from the release job', 'LOCAL'],
+    ['chore(deps): bump json5 and drop --legacy flag', 'LOCAL'],
+  ])('does not raise the non-behaviour commit %j with contract patterns (stays %s)', (subject, expected) => {
+    const result = heuristicClassify(subject);
+    expect(result.suggestedClass).toBe(expected);
+    expect(result.signals.some(s => s.startsWith('Contract pattern:'))).toBe(false);
+  });
+
+  it('says which contract patterns it skipped for a non-behaviour commit type', () => {
+    const result = heuristicClassify('docs(readme): document the --json flag');
+    expect(result.signals).toContain('Contract patterns skipped: a docs commit does not change behaviour');
+  });
+
+  it.each([
+    ['docs!: drop the legacy exit code table', 'conventional-commit breaking marker (type!:)'],
+    ['test: rename fixtures\n\nBREAKING CHANGE: exits 2 on bad input', 'exit with a code'],
+  ])('still raises a non-behaviour commit with a breaking marker: %j', (subject, label) => {
+    const result = heuristicClassify(subject);
+    expect(result.suggestedClass).toBe('CROSS_CUTTING');
+    expect(result.signals).toContain(`Contract pattern: ${label}`);
   });
 
   it.each([
@@ -171,9 +211,22 @@ describe('heuristicClassify contract changes (#446)', () => {
     ['fix: handle malformed JSON responses from backends', 'LOCAL'],
     ['fix: response body parsing', 'LOCAL'],
     ['handle response body', 'LOCAL'],
+    // reading someone else's exit or status code is not changing ours
+    ['fix: handle non-zero exit code from git', 'LOCAL'],
+    ['fix: check return code of spawned process', 'LOCAL'],
+    ['fix(git): read exit status of git log', 'LOCAL'],
+    ['fix: log status code on fetch failure', 'LOCAL'],
+    // "exported", "subcommand" and "MCP tool" as modifiers, not the thing changed
+    ['fix(report): exported CSV drops header row', 'LOCAL'],
+    ['refactor: rename non-exported helper', 'SURFACE'],
+    ['refactor: rename variable in subcommand helper', 'SURFACE'],
+    ['fix: change log level for mcp tool calls', 'LOCAL'],
     // verb and contract noun too far apart, or on different lines
     ['rename the helper that we call after the build finishes in evidence JSON', 'SURFACE'],
     ['feat: rename helper\n\nSee evidence JSON.', 'SURFACE'],
+    ['rename helper\rSee evidence JSON', 'SURFACE'],
+    ['rename helper See evidence JSON', 'SURFACE'],
+    ['rename helper See evidence JSON', 'SURFACE'],
   ])('leaves %j as %s (no contract pattern)', (subject, expected) => {
     const result = heuristicClassify(subject);
     expect(result.suggestedClass).toBe(expected);
@@ -218,6 +271,21 @@ describe('heuristicClassify runs in linear time (#446)', () => {
   it('classifies the Markdown-rule body that used to backtrack for seconds in under 50 ms', () => {
     const start = performance.now();
     heuristicClassify('feat(serve): add tool\n\nThis changes how the MCP\n' + '-'.repeat(72) + '\nNotes.');
+    expect(performance.now() - start).toBeLessThan(50);
+  });
+
+  const phrase = 'rename verdict in evidence JSON field key in the json output --json flag exit 2 mcp tool response body --a--a rename--- a-- ';
+  it.each([
+    ['--a--a… (99,000 chars)', '--a'.repeat(33000)],
+    ['rename---… (99,000 chars)', 'rename---'.repeat(11000)],
+    ['a--… (99,000 chars)', 'a--'.repeat(33000)],
+    ['rename---… then a flag and JSON', 'rename---'.repeat(11000) + ' --x flag json'],
+    ['--a--a… then a verb and an option', '--a'.repeat(33000) + ' rename option --x'],
+    ['a 65,536-character body (the GitHub PR-body cap)', ('feat: x\n\n' + phrase.repeat(Math.ceil(65536 / phrase.length))).slice(0, 65536)],
+  ])('classifies %s in under 50 ms', (_name, input) => {
+    heuristicClassify('warm up the regex engine');
+    const start = performance.now();
+    heuristicClassify(input);
     expect(performance.now() - start).toBeLessThan(50);
   });
 });
