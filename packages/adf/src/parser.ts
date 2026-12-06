@@ -42,8 +42,7 @@ export function parseAdf(input: string): AdfDocument {
 }
 
 /**
- * Every line trimmed at the end, code included: one adf fmt --write is then a
- * fixed point, whatever the fences (#448).
+ * Every line trimmed at the end, code included, as before 3.0.0 (#448).
  */
 function normalizeInput(input: string): string[] {
   return input
