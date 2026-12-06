@@ -362,7 +362,7 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
         '#!/usr/bin/env bash',
         'gd="$(git rev-parse --git-dir)"',
         'echo ran >> "$gd/hook-ran"',
-        'stat -c %a .githooks/pre-commit > "$gd/hook-mode"',
+        'ls -lL .githooks/pre-commit | cut -c1-10 > "$gd/hook-mode"',
         '',
       ].join('\n'));
       fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o644);
@@ -372,7 +372,7 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
       const r = runScript('-m', 'fix(cli): eight');
       expect(r.status, r.stderr).toBe(0);
       expect(hookRuns()).toBe(1);
-      expect(fs.readFileSync(path.join(repo, '.git', 'hook-mode'), 'utf-8').trim()).toBe('644');
+      expect(fs.readFileSync(path.join(repo, '.git', 'hook-mode'), 'utf-8').trim()).toBe('-rw-r--r--');
     });
 
     it('a failing non-executable hook blocks the commit and leaves nothing behind', () => {
@@ -409,15 +409,133 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
       }
     });
 
-    it('commits the hook as executable when the user makes it so, and says so', () => {
+    // Older script versions ran chmod +x on the hook every run, so existing
+    // clones have it executable on disk while it is tracked as 100644.
+    it("never commits a leftover exec bit on the hook, with -m or grouped", () => {
       fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o755);
-      const r = runScript('-m', 'chore: track the hook as executable');
+      writeFile('packages/cli/src/a.ts', 'export const a = 9;\n');
+      const r = runScript('-m', 'fix(cli): a only');
       expect(r.status, r.stderr).toBe(0);
-      // Older script versions left it executable on every run: say what this commits.
-      expect(r.stdout).toContain('Note: .githooks/pre-commit is executable on disk but not in HEAD (content unchanged)');
-      expect(r.stdout).toContain('chmod -x .githooks/pre-commit');
+      expect(r.stdout).toContain("Note: leaving out .githooks/pre-commit's mode on disk, which differs from its tracked mode (100644)");
+      expect(committed()).toEqual(['packages/cli/src/a.ts']);
+      expect(modeOf('.githooks/pre-commit')).toBe('100644');
+      expect(hookRuns()).toBe(1);
+
+      // Nothing else changed: no commit at all.
+      const before = git('rev-parse', 'HEAD').trim();
+      const g = runScript();
+      expect(g.status, g.stderr).toBe(0);
+      expect(git('rev-parse', 'HEAD').trim()).toBe(before);
+    });
+
+    it('commits a content edit to the hook with its tracked mode, not the one on disk', () => {
+      const hook = path.join(repo, '.githooks', 'pre-commit');
+      fs.writeFileSync(hook, `${fs.readFileSync(hook, 'utf-8')}# edited\n`);
+      fs.chmodSync(hook, 0o755);
+      const r = runScript('-m', 'chore: edit the hook');
+      expect(r.status, r.stderr).toBe(0);
       expect(committed()).toEqual(['.githooks/pre-commit']);
+      expect(modeOf('.githooks/pre-commit')).toBe('100644');
+      expect(git('show', 'HEAD:.githooks/pre-commit')).toContain('# edited');
+    });
+
+    it('never demotes a hook tracked as 100755 that lost its exec bit on disk', () => {
+      git('update-index', '--chmod=+x', '.githooks/pre-commit');
+      git('commit', '-q', '-m', 'chore: hook 100755', '--no-verify');
+      fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o644);
+      writeFile('packages/cli/src/a.ts', 'export const a = 10;\n');
+      const r = runScript('-m', 'fix(cli): ten');
+      expect(r.status, r.stderr).toBe(0);
+      expect(committed()).toEqual(['packages/cli/src/a.ts']);
       expect(modeOf('.githooks/pre-commit')).toBe('100755');
+      expect(hookRuns()).toBe(1);
+    });
+
+    it('runs a hook that is a symlink to a non-executable file', () => {
+      const hook = path.join(repo, '.githooks', 'pre-commit');
+      const target = path.join(repo, '.githooks', 'pre-commit.sh');
+      fs.renameSync(hook, target);
+      fs.chmodSync(target, 0o644);
+      fs.symlinkSync('pre-commit.sh', hook);
+      git('add', '-A', '.githooks');
+      git('commit', '-q', '-m', 'chore: hook as symlink', '--no-verify');
+      writeFile('packages/cli/src/a.ts', 'export const a = 11;\n');
+      const r = runScript('-m', 'fix(cli): eleven');
+      expect(r.status, r.stderr).toBe(0);
+      expect(hookRuns()).toBe(1);
+    });
+
+    it('leaves a hook that is disabled (not executable, tracked 100644) disabled', () => {
+      writeFile('.githooks/commit-msg', '#!/usr/bin/env bash\nexit 1\n');
+      fs.chmodSync(path.join(repo, '.githooks', 'commit-msg'), 0o644);
+      git('add', '.githooks/commit-msg');
+      git('commit', '-q', '-m', 'chore: disabled commit-msg', '--no-verify');
+      writeFile('packages/cli/src/a.ts', 'export const a = 12;\n');
+      const r = runScript('-m', 'fix(cli): twelve');
+      expect(r.status, r.stderr).toBe(0);
+      expect(hookRuns()).toBe(1);
+    });
+
+    it('runs another hook tracked as 100755 alongside a non-executable pre-commit', () => {
+      writeFile('.githooks/commit-msg', '#!/usr/bin/env bash\necho msg >> "$(git rev-parse --git-dir)/msg-ran"\n');
+      fs.chmodSync(path.join(repo, '.githooks', 'commit-msg'), 0o755);
+      git('add', '.githooks/commit-msg');
+      git('commit', '-q', '-m', 'chore: commit-msg', '--no-verify');
+      writeFile('packages/cli/src/a.ts', 'export const a = 13;\n');
+      const r = runScript('-m', 'fix(cli): thirteen');
+      expect(r.status, r.stderr).toBe(0);
+      expect(fs.readFileSync(path.join(repo, '.git', 'msg-ran'), 'utf-8').trim()).toBe('msg');
+    });
+
+    it('refuses to commit when it cannot set up the hook (fails closed)', () => {
+      const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'smart-commit-bin-'));
+      try {
+        fs.writeFileSync(path.join(bin, 'mktemp'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+        writeFile('packages/cli/src/a.ts', 'export const a = 14;\n');
+        const before = git('rev-parse', 'HEAD').trim();
+        const r = spawnSync(BASH as string, [SCRIPT, '-m', 'fix(cli): fourteen'], {
+          cwd: repo, encoding: 'utf-8', env: { ...ENV, PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+        });
+        expect(r.status).not.toBe(0);
+        expect(r.stderr).toContain('not committing without it');
+        expect(git('rev-parse', 'HEAD').trim()).toBe(before);
+        expect(hookRuns()).toBe(0);
+      } finally {
+        fs.rmSync(bin, { recursive: true, force: true });
+      }
+    });
+
+    it('passes a shebang argument to the interpreter, as the kernel does', () => {
+      writeFile('.githooks/pre-commit', [
+        '#!/usr/bin/env -S bash -e',
+        'echo ran >> "$(git rev-parse --git-dir)/hook-ran"',
+        '',
+      ].join('\n'));
+      fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o644);
+      git('add', '.githooks/pre-commit');
+      git('commit', '-q', '-m', 'chore: hook with a shebang argument', '--no-verify');
+      writeFile('packages/cli/src/a.ts', 'export const a = 15;\n');
+      const r = runScript('-m', 'fix(cli): fifteen');
+      expect(r.status, r.stderr).toBe(0);
+      expect(hookRuns()).toBe(1);
+    });
+
+    it('--merge never commits a leftover exec bit on the hook, and lists what it commits', () => {
+      git('checkout', '-q', '-b', 'topic');
+      writeFile('topic.txt', 'topic\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'feat: topic', '--no-verify');
+      git('checkout', '-q', 'main');
+      git('merge', '-q', '--no-ff', '--no-commit', 'topic');
+      fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o755);
+      const dry = runScript('--merge', '--dry-run', '-m', 'merge: topic');
+      expect(dry.status, dry.stderr).toBe(0);
+      const listed = dry.stdout.split('\n').filter((l) => l && !l.startsWith('[DRY-RUN]') && !l.startsWith('  |') && !l.startsWith('Note:') && !l.startsWith('  '));
+      expect(listed).toEqual(['topic.txt']);
+      const r = runScript('--merge', '-m', 'merge: topic');
+      expect(r.status, r.stderr).toBe(0);
+      expect(git('diff', '--name-only', 'HEAD^1', 'HEAD').trim()).toBe('topic.txt');
+      expect(modeOf('.githooks/pre-commit')).toBe('100644');
     });
 
     it('commits a mode change the user made (chmod +x), whatever the git version', () => {
@@ -655,7 +773,7 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
         g('init', '-q', '-b', 'main');
         g('config', 'commit.gpgsign', 'false');
         fs.mkdirSync(path.join(fresh, '.githooks'));
-        fs.writeFileSync(path.join(fresh, '.githooks', 'pre-commit'), '#!/usr/bin/env bash\nexit 0\n');
+        fs.writeFileSync(path.join(fresh, '.githooks', 'pre-commit'), '#!/usr/bin/env bash\necho ran >> "$(git rev-parse --git-dir)/hook-ran"\n', { mode: 0o644 });
         fs.writeFileSync(path.join(fresh, 'a.txt'), 'a\n');
         const r = runScriptIn(fresh, '-m', 'chore: first');
         expect(r.status, r.stderr).toBe(0);
@@ -664,6 +782,7 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
         // Committed with its mode on disk; the hook ran through the wrapper.
         expect(g('ls-tree', 'HEAD', '--', '.githooks/pre-commit').stdout.split(/\s/)[0]).toBe('100644');
         expect(g('status', '--porcelain').stdout.trim()).toBe('');
+        expect(fs.readFileSync(path.join(fresh, '.git', 'hook-ran'), 'utf-8').trim()).toBe('ran');
       } finally {
         fs.rmSync(fresh, { recursive: true, force: true });
       }
