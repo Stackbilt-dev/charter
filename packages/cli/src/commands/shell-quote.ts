@@ -3,11 +3,14 @@
  * the evidence gate's Rerun and Measure (#448) and the first test to run
  * (#444, #447).
  *
- * Only a conservative ASCII set is quoted for every shell. bash, PowerShell
- * and cmd read other characters differently: PowerShell treats curly quotes
- * (U+2018-U+201E) as quotes, a `.cmd` shim started from PowerShell drops the
- * double quotes around a word with no space (so `&`, `|`, `<`, `>` and `^`
- * run), and cmd expands `%VAR%` even inside double quotes.
+ * Only characters checked to read the same in bash, PowerShell 5.1 (through
+ * a `.ps1` and a corepack-style `.cmd` shim) and cmd (code pages 65001 and
+ * 437) are quoted for every shell. Others are read differently: PowerShell
+ * treats curly quotes (U+2018-U+201E) as quotes and splits a bare word that
+ * starts with `-` at a `.`; a `.cmd` shim started from PowerShell drops the
+ * double quotes around a word with no space, so `&`, `|`, `<`, `>`, `^` and
+ * a `)` that closes the shim's `IF ( ... )` block act; and cmd expands
+ * `%VAR%` even inside double quotes.
  */
 
 /** Said with a command quoted for a POSIX shell only. */
@@ -16,12 +19,19 @@ export const POSIX_QUOTED = 'quoted for a POSIX shell (sh, bash, Git Bash)';
 /** The note a command quoted for a POSIX shell only carries. */
 export const POSIX_ONLY_NOTE = `The command is ${POSIX_QUOTED}. Run it there: PowerShell and cmd read its quoting differently and can run part of an argument as a command.`;
 
-/** Printed as is in every shell. */
-const BARE = /^[A-Za-z0-9_+=:./-]+$/;
-/** Read the same in bash, PowerShell and cmd inside ASCII double quotes. */
-const DOUBLE_QUOTED = /^[A-Za-z0-9_+=:./,@ -]+$/;
-/** Characters that would break a printed line or hide part of it. */
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+/** Printed as is in every shell: safe ASCII, not starting with `-` (PowerShell splits `-a.b` into `-a` and `.b`). */
+const BARE = /^[A-Za-z0-9_+=:./][A-Za-z0-9_+=:./-]*$/;
+/**
+ * Read the same in every shell inside ASCII double quotes: safe ASCII plus
+ * space, `,`, `@`, `[ ]` and `{ }`; letters of the Latin, Greek, Cyrillic, Han,
+ * kana and Hangul scripts; and combining accents. Not `( )`, which a `.cmd`
+ * shim's `IF` block reads once PowerShell drops the quotes.
+ */
+const DOUBLE_QUOTED = /^(?:[A-Za-z0-9_+=:./,@ [\]{}-]|(?=[^\0-~])(?=\p{L})(?:\p{Script=Latin}|\p{Script=Greek}|\p{Script=Cyrillic}|\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul})|[\u0300-\u036f\u3099\u309a])+$/u;
+/** Line breaks, control and invisible format characters (bidi overrides, zero-width): they break or disguise a printed line. */
+const CONTROL = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
+/** Left as is in a displayed name; everything else is escaped. */
+const DISPLAY_SAFE = /[A-Za-z0-9_./ :=+,@-]/;
 
 /**
  * Quote one argument. `posixOnly` marks an argument that cannot be quoted the
@@ -33,12 +43,35 @@ export function quoteArg(arg: string): { text: string; posixOnly: boolean } {
   return { text: `'${arg.replace(/'/g, "'\\''")}'`, posixOnly: true };
 }
 
-/** True when `arg` has a line break or other control character, so no quoting keeps a command on one line. */
+/** True when `arg` has a line break, control or invisible format character, so no command can show it faithfully. */
 export function hasControlChar(arg: string): boolean {
   return CONTROL.test(arg);
 }
 
-/** `s` as a JSON string with every control and line-separator character escaped: one line, never a command. */
+/**
+ * `s` as a JSON string in plain ASCII: every character other than letters,
+ * digits, space and `_ . / : = + , @ -` is a `\uXXXX` escape (quotes, `$`,
+ * backticks, `%`, `!`, curly quotes, bidi and zero-width characters, line
+ * breaks). One line, and inert when pasted into any shell. `JSON.parse`
+ * gives `s` back.
+ */
 export function displayName(s: string): string {
-  return JSON.stringify(s).replace(/[\u007f-\u009f\u2028\u2029]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  let out = '"';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    out += DISPLAY_SAFE.test(c) ? c : `\\u${s.charCodeAt(i).toString(16).padStart(4, '0')}`;
+  }
+  return `${out}"`;
+}
+
+/**
+ * A path for a text line (`Source`, `Run from`, ...): as `quoteArg` gives it
+ * when every shell reads that alike, so `cd` with it works anywhere, and
+ * otherwise as `displayName` gives it. A relative path that starts with `-`
+ * gets `./` in front, so `cd` does not read it as an option.
+ */
+export function shownPath(p: string): string {
+  if (p.startsWith('-')) return shownPath(`./${p}`);
+  const q = quoteArg(p);
+  return q.posixOnly ? displayName(p) : q.text;
 }

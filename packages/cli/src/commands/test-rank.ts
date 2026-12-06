@@ -196,9 +196,9 @@ function toRel(root: string, file: string): string {
 }
 
 /** Why a test has no command, as text answers say it after the reason. */
-export const NO_COMMAND = 'not shown as a command: the file name has characters some shells or the test runner read specially';
+export const NO_COMMAND = 'its file name has characters some shells or the test runner read specially';
 /** The same as a candidate's `commandNote`. */
-const NO_COMMAND_NOTE = `N${NO_COMMAND.slice(1)}.`;
+const NO_COMMAND_NOTE = 'Not shown as a command: the file name has characters some shells or the test runner read specially.';
 
 /**
  * The command that runs `relFile`, or null when no command can run it the

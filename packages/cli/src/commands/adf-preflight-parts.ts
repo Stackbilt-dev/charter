@@ -158,11 +158,14 @@ function contractLines(contract: PreflightContract, labels: string[]): string[] 
 }
 
 /**
- * What to run: the command, or the file name as a JSON string (one line, not
- * a command) with `; not shown as a command: ...` to follow the reason.
+ * What to run: the command, or, when the file name can go in no command,
+ * `no command; the first test is "<inert ASCII JSON name>"` with the reason
+ * to follow the evidence.
  */
-function runTarget(c: FirstTestCandidate): { text: string; note: string } {
-  return c.command !== null ? { text: c.command, note: '' } : { text: displayName(c.file), note: `; ${NO_COMMAND}` };
+function runTarget(c: FirstTestCandidate, what = 'the first test is'): { text: string; note: string } {
+  return c.command !== null
+    ? { text: c.command, note: '' }
+    : { text: `no command; ${what} ${displayName(c.file)}`, note: `; ${NO_COMMAND}` };
 }
 
 /** One file's Run first lines; `prefix` names the file when there are several. */
@@ -171,7 +174,7 @@ function fileRunFirst(ft: FileTests, pin: ContractPin | undefined, prefix: strin
     const out = [`${prefix}unknown (${ft.unknown ?? 'no test evidence'})`];
     const nearest = ft.tests[0];
     if (nearest) {
-      const run = runTarget(nearest);
+      const run = runTarget(nearest, 'the test is');
       out.push(`nearest transitive: ${run.text} (depth ${nearest.depth}${run.note})`);
     }
     return out;
@@ -255,8 +258,10 @@ export function preflightNextActions(
   for (const ft of testsByFile) {
     const top = ft.tests[0];
     if (ft.unknown !== null || !top) continue;
-    const run = runTarget(top);
-    out.push(`Run ${run.text} first${many ? ` for ${ft.label}` : ''}: ${top.reason}${run.note}`);
+    const label = many ? ` for ${ft.label}` : '';
+    out.push(top.command !== null
+      ? `Run ${top.command} first${label}: ${top.reason}`
+      : `The first test${label} is ${displayName(top.file)}, with no command shown because ${NO_COMMAND}: ${top.reason}`);
   }
   return out;
 }

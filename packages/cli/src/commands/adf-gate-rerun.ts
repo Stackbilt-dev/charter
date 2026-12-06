@@ -14,7 +14,7 @@ import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { getFlag } from '../flags';
 import { HOOK_CLI_COMMANDS, PNP_MARKER_FILES } from './hook';
-import { displayName, hasControlChar, POSIX_ONLY_NOTE, quoteArg } from './shell-quote';
+import { displayName, hasControlChar, POSIX_ONLY_NOTE, quoteArg, shownPath } from './shell-quote';
 
 // Moved to shell-quote.ts, which the first-test command also uses; still exported here.
 export { quoteArg };
@@ -33,6 +33,8 @@ export interface GateRerun {
 /** Flags whose value is a path, where `\` and `/` mean the same on Windows. */
 const PATH_FLAGS = new Set(['--ai-dir', '--context-file', '--config']);
 const VALUE_FLAGS = ['--ai-dir', '--task', '--context', '--context-file', '--stale-threshold', '--config'];
+/** The words of the command that never come from input. */
+const FIXED_WORDS = new Set(['adf', 'evidence', '--auto-measure', '--ci', ...VALUE_FLAGS]);
 
 export function posix(p: string): string {
   return p.split(path.sep).join('/');
@@ -159,17 +161,19 @@ export function gateRerun(args: string[], cwd: string, root: string): GateRerun 
   const start = cliStart(cwd, root);
   // No quoting keeps a line break on one line, so such a command is not printed.
   const unshowable = [...words, ...(start ?? [])].some(hasControlChar);
-  const quoted = words.map(w => (unshowable ? { text: displayName(w), posixOnly: false } : quoteArg(w)));
+  // The fixed words (`adf`, `--ci`, ...) start with `-` but have no `.`, so every shell reads them bare.
+  const quote = (w: string) => (FIXED_WORDS.has(w) ? { text: w, posixOnly: false } : quoteArg(w));
+  const quoted = words.map(w => (unshowable ? { text: displayName(w), posixOnly: false } : quote(w)));
   const cli = unshowable ? null : start?.map(quoteArg) ?? null;
   const notes: string[] = [];
   if (unshowable) {
-    notes.push('The command is not shown: an argument has a line break or other control character. Its arguments are shown as JSON strings.');
+    notes.push('The command is not shown: an argument has a line break, control or invisible formatting character. Its arguments are shown as JSON strings.');
   } else if (!cli) {
     notes.push('Charter cannot tell how it was started here. Put your usual way of running it in front of the arguments shown.');
   }
   if ([...quoted, ...(cli ?? [])].some(q => q.posixOnly)) notes.push(POSIX_ONLY_NOTE);
   if (contextFile && !isRegularFile(path.resolve(cwd, contextFile))) {
-    notes.push(`--context-file ${contextFile} is not a regular file, so its input must be supplied again.`);
+    notes.push(`--context-file ${shownPath(contextFile)} is not a regular file, so its input must be supplied again.`);
   }
   if (!args.includes('--ci')) notes.push('Without --ci the command exits 0 even when a ceiling fails, so read its Verdict line.');
   const text = quoted.map(q => q.text).join(' ');

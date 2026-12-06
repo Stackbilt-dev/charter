@@ -13,7 +13,7 @@ import { buildGateRepair, repairItems } from '../../commands/adf-gate-repair';
 import type { GateRepairInput, GateRepairItem } from '../../commands/adf-gate-repair';
 import { cliStart, gateRerun, isNotAFile, isRegularFile, measureArgs, quoteArg, realPath } from '../../commands/adf-gate-rerun';
 import { unmeasuredAdvice } from '../../commands/adf-gate-unmeasured';
-import { displayName, hasControlChar, POSIX_QUOTED, quoteArg as sharedQuoteArg } from '../../commands/shell-quote';
+import { displayName, hasControlChar, POSIX_QUOTED, quoteArg as sharedQuoteArg, shownPath } from '../../commands/shell-quote';
 import * as parts from '../../commands/adf-preflight-parts';
 
 const CLI_BIN = path.resolve(__dirname, '../../../dist/bin.js');
@@ -316,8 +316,14 @@ describe('adf evidence repair block (built CLI)', () => {
   it('the inline --context note also covers Measure', TIMEOUT, () => {
     const dir = repo({ 'src/app.ts': body(1) }, { ceilings: ['app_loc: 9 / 5 [lines]', 'bundle_kb: 3 / 5 [KB]'] });
     const out = evidence(dir, '--ci', '--context', '{"bundle_kb":7}').stdout;
-    expect(out).toContain(`The --context in Rerun and Measure ${OLD_VALUE} bundle_kb`);
-    expect(out.match(new RegExp(OLD_VALUE, 'g'))).toHaveLength(1);
+    expect(out.match(new RegExp(OLD_VALUE, 'g'))).toHaveLength(2);
+    // Each note sits with its own command: Measure's before Run first, Rerun's after Ceiling.
+    const lines = out.split('\n');
+    const at = (re: RegExp) => lines.findIndex(l => re.test(l));
+    expect(at(/^  Measure: /)).toBeLessThan(at(/The --context in Measure still has the old value for bundle_kb/));
+    expect(at(/The --context in Measure still has/)).toBeLessThan(at(/^  Run first: /));
+    expect(at(/^  Ceiling: /)).toBeLessThan(at(/The --context in Rerun still has the old value for bundle_kb/));
+    expect(at(/The --context in Rerun still has/)).toBeLessThan(at(/^  Rerun: /));
     const items = json(dir, '--ci', '--context', '{"bundle_kb":7}').gateRepair?.items ?? [];
     expect(items.find(i => i.metrics[0].metric === 'app_loc')?.measure?.notes.join('\n')).toContain(OLD_VALUE);
     expect(runSh(measureOf(out), dir).status).toBe(1);
@@ -490,11 +496,14 @@ describe('adf evidence repair block (built CLI)', () => {
     const evil = 'src/a b;echo PWNED $(whoami).test.ts';
     const files = { 'src/app.ts': 'export const a = 1;\n' + body(5), [evil]: "import { a } from './app';\na;\n" };
     const dir = repo({ ...files, 'pnpm-lock.yaml': '', 'package.json': '{"devDependencies":{"vitest":"^4"}}' });
-    const why = 'not shown as a command: the file name has characters some shells or the test runner read specially';
-    const line = `\n  Run first:   ${JSON.stringify(evil)} (references a (2); ${why})\n`;
+    const why = 'its file name has characters some shells or the test runner read specially';
+    // `;`, `$`, `(` and `)` escaped: pasted anywhere, the shown name runs nothing.
+    const shown = '"src/a b\\u003becho PWNED \\u0024\\u0028whoami\\u0029.test.ts"';
+    expect(JSON.parse(shown)).toBe(evil);
+    const line = `\n  Run first:   no command; the first test is ${shown} (references a (2); ${why})\n`;
     expect(evidence(dir, '--auto-measure', '--ci').stdout).toContain(line);
     expect(json(dir, '--auto-measure', '--ci').gateRepair?.items[0].firstTest).toEqual({
-      file: evil, command: null, reason: 'references a (2)', commandNote: `N${why.slice(1)}.`,
+      file: evil, command: null, reason: 'references a (2)', commandNote: 'Not shown as a command: the file name has characters some shells or the test runner read specially.',
     });
     // Nor where the repo gives no command anyway: the name is not offered for pasting into one.
     expect(evidence(repo(files), '--auto-measure', '--ci').stdout).toContain(line);
@@ -594,7 +603,36 @@ describe('rerun command', () => {
     const nl = 'a\nb\u0085c' + String.fromCharCode(0x2028) + 'd';
     expect(hasControlChar(nl)).toBe(true);
     expect(hasControlChar('src/my app.test.ts')).toBe(false);
-    expect(displayName(nl)).toBe('"a\\nb\\u0085c\\u2028d"');
+    expect(displayName(nl)).toBe('"a\\u000ab\\u0085c\\u2028d"');
+    const c = String.fromCharCode;
+    const evil = `src/x${c(0x201d)};echo "$(id)" \`id\` %PATH% !x! ${c(0x202e)}${c(0x2066)}${c(0x200b)}é.ts`;
+    const shown = displayName(evil);
+    expect(shown).toMatch(/^"[A-Za-z0-9_./ :=+,@\\-]*"$/);
+    expect(JSON.parse(shown)).toBe(evil);
+    expect(displayName('src/my app.test.ts')).toBe('"src/my app.test.ts"');
+    // Every shell reads a bare word that starts with - alike only when it has no '.'; so none is printed bare.
+    expect(quoteArg('-fix.auth')).toEqual({ text: '"-fix.auth"', posixOnly: false });
+    expect(quoteArg('-x=1.2')).toEqual({ text: '"-x=1.2"', posixOnly: false });
+    expect(quoteArg('src/-x.y')).toEqual({ text: 'src/-x.y', posixOnly: false });
+    // Brackets, braces and letters pass in double quotes; ( ) do not (a .cmd shim's IF block reads them).
+    expect(quoteArg('src/[id]{a,b}')).toEqual({ text: '"src/[id]{a,b}"', posixOnly: false });
+    expect(quoteArg(`Jos${c(0xe9)}`)).toEqual({ text: `"Jos${c(0xe9)}"`, posixOnly: false });
+    expect(quoteArg('(group)').posixOnly).toBe(true);
+    expect(hasControlChar(`a${c(0x202e)}b`)).toBe(true);
+    expect(hasControlChar(`a${c(0x200b)}b`)).toBe(true);
+    // A long name that fails the check fails fast (no catastrophic backtracking).
+    const t = Date.now();
+    expect(quoteArg(`${'a'.repeat(50000)}${c(0x2018)}`).posixOnly).toBe(true);
+    expect(Date.now() - t).toBeLessThan(1000);
+  });
+
+  it('shows a path that a cd could misread as an inert name, or with ./ before a leading -', () => {
+    expect(shownPath('pkg/sub')).toBe('pkg/sub');
+    expect(shownPath('my pkg')).toBe('"my pkg"');
+    expect(shownPath('-pkg.v2')).toBe('./-pkg.v2');
+    const c = String.fromCharCode;
+    expect(shownPath(`pkg${c(0x2018)};echo PWNED;${c(0x2018)}`)).toBe('"pkg\\u2018\\u003becho PWNED\\u003b\\u2018"');
+    expect(shownPath('a\nRerun: x')).toBe('"a\\u000aRerun: x"');
   });
 
   it('says a POSIX-quoted Rerun is for a POSIX shell only, and prints no Rerun that a line break would split', () => {
@@ -605,8 +643,13 @@ describe('rerun command', () => {
     expect(curly.notes).toContain('The command is quoted for a POSIX shell (sh, bash, Git Bash). Run it there: PowerShell and cmd read its quoting differently and can run part of an argument as a command.');
     const split = gateRerun(['--ci', '--ai-dir', 'a\nRerun: evil/.ai'], dir, dir);
     expect(split.command).toBeNull();
-    expect(split.args).toBe('"adf" "evidence" "--ci" "--ai-dir" "a\\nRerun: evil/.ai"');
-    expect(split.notes[0]).toBe('The command is not shown: an argument has a line break or other control character. Its arguments are shown as JSON strings.');
+    expect(split.args).toBe('"adf" "evidence" "--ci" "--ai-dir" "a\\u000aRerun: evil/.ai"');
+    expect(split.notes[0]).toBe('The command is not shown: an argument has a line break, control or invisible formatting character. Its arguments are shown as JSON strings.');
+    // A bidi override would make the printed line read differently from what runs.
+    expect(gateRerun(['--ci', '--task', `a${String.fromCharCode(0x202e)}b`], dir, dir).command).toBeNull();
+    // A value that starts with - is double-quoted; the fixed flags stay bare.
+    expect(gateRerun(['--ci', '--task', '-fix.auth', '--ai-dir', '-pkg.v2/.ai'], dir, dir).args)
+      .toBe('adf evidence --ci --ai-dir "-pkg.v2/.ai" --task "-fix.auth"');
   });
 
   it('repeats the flags that affect pass or fail, plus --config and --stale-threshold, in a fixed order, and leaves out --format', () => {

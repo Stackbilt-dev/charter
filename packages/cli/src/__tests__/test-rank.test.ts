@@ -159,6 +159,14 @@ describe('firstTestCommand quoting (#448 review of PR #470)', () => {
     expect(firstTestCommand('src/a,b @c.test.ts')).toBe('pnpm exec vitest run "src/a,b @c.test.ts"');
   });
 
+  it('double-quotes brackets, braces, letters of other scripts and a - inside the path, which every shell reads alike there', () => {
+    const c = String.fromCharCode;
+    for (const name of ['src/[id].test.ts', 'src/[...slug]/page.test.ts', 'src/x{a,b}.test.ts', `src/Jos${c(0xe9)}.test.ts`, `src/e${c(0x301)}.test.ts`, `src/${c(0x65e5)}${c(0x672c)}.test.ts`, `src/${c(0x41f)}.test.ts`]) {
+      expect(firstTestCommand(name), name).toBe(`pnpm exec vitest run "${name}"`);
+    }
+    expect(firstTestCommand('src/-x.y.test.ts')).toBe('pnpm exec vitest run src/-x.y.test.ts');
+  });
+
   it('gives no command for a name some shell or the test runner would read specially', () => {
     const curly = (code: number) => String.fromCharCode(code);
     for (const name of [
@@ -169,7 +177,11 @@ describe('firstTestCommand quoting (#448 review of PR #470)', () => {
       'src/%USERNAME%.test.ts', // cmd expands it even inside quotes
       "src/it's.test.ts",
       'src/a\nb.test.ts',
-      'src/café.test.ts',
+      'src/x(y).test.ts', // a .cmd shim's IF block reads the ) once PowerShell drops the quotes
+      'src/a!b.test.ts',
+      `src/a${curly(0x202e)}b.test.ts`, // bidi override: the line would not show the real name
+      `src/x${curly(0x200b)}y.test.ts`, // zero-width space
+      `src/x${curly(0x2028)}.test.ts`,
       '-x.test.ts', // vitest would read it as an option
     ]) {
       expect(firstTestCommand(name), name).toBeNull();

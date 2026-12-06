@@ -27,7 +27,7 @@ import type { GateRerun } from './adf-gate-rerun';
 import { unmeasuredAdvice } from './adf-gate-unmeasured';
 import { resolvePathTokenRoot } from './adf-path-tokens';
 import { rankFileTests } from './adf-preflight-parts';
-import { displayName, quoteArg } from './shell-quote';
+import { displayName, quoteArg, shownPath } from './shell-quote';
 import { NO_COMMAND } from './test-rank';
 
 export interface GateRepairInput {
@@ -145,7 +145,7 @@ function measureNotes(input: GateRepairInput, metric: string, cwd: string, from:
   }
   const unreadable = input.metrics.filter(ms => isNotAFile(path.resolve(from, ms.path)));
   if (unreadable.length > 0) {
-    notes.push(`Measure reads every METRICS path, and ${unique(unreadable.map(ms => ms.path))} is not a regular file where it runs. Until the owner corrects that, Measure can exit 2 without checking any metric.`);
+    notes.push(`Measure reads every METRICS path, and ${unique(unreadable.map(ms => shownPath(ms.path)))} is not a regular file where it runs. Until the owner corrects that, Measure can exit 2 without checking any metric.`);
   }
   return notes;
 }
@@ -155,17 +155,16 @@ function measureNotes(input: GateRepairInput, metric: string, cwd: string, from:
  * value from it has to be replaced by hand. --context-file wins over
  * --context and is read again, so it needs no such note.
  */
-function contextNote(items: GateRepairItem[], args: string[]): string | null {
+function contextNote(items: GateRepairItem[], args: string[]): ((where: string) => string) | null {
   const names = unique(items.filter(i => i.source === 'supplied').flatMap(i => i.metrics.map(m => m.metric)));
   if (!names || getFlag(args, '--context-file')) return null;
-  const where = items.some(i => i.measure !== null) ? 'Rerun and Measure' : 'Rerun';
-  return `The --context in ${where} still has the old value for ${names}, so the command fails again as printed. After the repair, replace the old value with the real new value of ${names} before running it. Never make up a value to pass.`;
+  return where => `The --context in ${where} still has the old value for ${names}, so the command fails again as printed. After the repair, replace the old value with the real new value of ${names} before running it. Never make up a value to pass.`;
 }
 
 /** A failing number that did not come from measuring a file. */
 function unmeasuredItem(input: GateRepairInput, m: GateRepairMetric, source: 'supplied' | 'declared', cwd: string): GateRepairItem {
   const target = `${m.ceiling} [${m.unit}] or less`;
-  const module = m.module ?? 'its module';
+  const module = m.module === null ? 'its module' : shownPath(m.module);
   const paths = input.metrics.filter(ms => ms.key.toLowerCase() === m.metric).map(ms => ms.path);
   let unmeasuredFile = paths[paths.length - 1] ?? null;
   let measure: GateRerun | null = null;
@@ -275,13 +274,13 @@ function addFirstTests(items: GateRepairItem[], cwd: string, root: string): void
 function sourceLine(item: GateRepairItem, cwd: string, root: string): string {
   if (item.file !== null) {
     // Run from a subdirectory, the METRICS path alone would not say which file this is.
-    const shown = posix(item.file);
-    return cwd === root ? shown : `${shown} (from the repo root: ${displayFrom(root, realPath(path.resolve(cwd, item.file)))})`;
+    const shown = shownPath(posix(item.file));
+    return cwd === root ? shown : `${shown} (from the repo root: ${shownPath(displayFrom(root, realPath(path.resolve(cwd, item.file))))})`;
   }
   const { metric, module } = item.metrics[0];
   return item.source === 'supplied'
     ? `no file was measured; ${metric} was supplied by --context or --context-file`
-    : `no file was measured; ${metric} is the number written in ${module ?? 'its module'}`;
+    : `no file was measured; ${metric} is the number written in ${module === null ? 'its module' : shownPath(module)}`;
 }
 
 function numbers(item: GateRepairItem): string {
@@ -297,8 +296,8 @@ function firstTestLine(item: GateRepairItem, cwd: string, root: string): string 
   if (!test) return `unknown (${item.firstTestUnknown ?? 'no test evidence'})`;
   const from = cwd === root ? '' : '; from the repo root';
   if (test.command) return `${test.command} (${test.reason}${from})`;
-  // A name no command can hold is shown as a JSON string: one line, not a command.
-  if (test.commandNote) return `${displayName(test.file)} (${test.reason}${from}; ${NO_COMMAND})`;
+  // A name no command can hold is shown as an inert ASCII JSON string, and not as something to run.
+  if (test.commandNote) return `no command; the first test is ${displayName(test.file)} (${test.reason}${from}; ${NO_COMMAND})`;
   // Quoted as the command would quote it, so the name can be pasted into one.
   return `${quoteArg(test.file).text} (${test.reason}${from}; use this repo's own test command)`;
 }
@@ -313,25 +312,27 @@ function formatRepair(items: GateRepairItem[], rerun: GateRerun, cwd: string, ro
   for (const item of items) {
     out.push(`  Source:      ${sourceLine(item, cwd, root)}`);
     out.push(`  ${item.source === 'measured' ? 'Measured:   ' : 'Value:      '} ${numbers(item)}`);
-    out.push(`  Declared in: ${unique(item.metrics.map(m => m.module ?? 'unknown'))}`);
+    out.push(`  Declared in: ${unique(item.metrics.map(m => (m.module === null ? 'unknown' : shownPath(m.module))))}`);
     out.push(`  Repair:      ${item.repair}`);
     if (item.measure) {
       const from = path.resolve(root, item.measure.cwd);
       out.push(`  Measure:     ${commandText(item.measure)}`);
-      if (from !== cwd) out.push(`  Measure in:  ${posix(from)}`);
+      if (from !== cwd) out.push(`  Measure in:  ${shownPath(posix(from))}`);
+      // Each command's notes sit with it, so a note about Measure is not read as one about Rerun.
+      for (const note of item.measure.notes) out.push(`  Note:        ${note}`);
     }
     out.push(`  Run first:   ${firstTestLine(item, cwd, root)}`);
     out.push('');
   }
   out.push(`  Ceiling:     ${CEILING_NOTE}`);
   const toMeasure = items.filter(i => i.measure !== null);
-  const notes = new Set([...rerun.notes, ...toMeasure.flatMap(i => i.measure?.notes ?? [])]);
+  const notes = [...rerun.notes];
   if (toMeasure.length > 0) {
     const names = unique(toMeasure.flatMap(i => i.metrics.map(m => m.metric)));
-    notes.add(`Rerun repeats this run, which did not measure ${names}. It can fail again even when the file is within its ceiling. To check ${names}, use Measure.`);
+    notes.push(`Rerun repeats this run, which did not measure ${names}. It can fail again even when the file is within its ceiling. To check ${names}, use Measure.`);
   }
   for (const note of notes) out.push(`  Note:        ${note}`);
-  if (rerun.cwd !== '.') out.push(`  Run from:    ${rerun.cwd}`);
+  if (rerun.cwd !== '.') out.push(`  Run from:    ${shownPath(rerun.cwd)}`);
   out.push(`  Rerun:       ${commandText(rerun)}`);
   out.push('');
   return out;
@@ -350,7 +351,11 @@ export function buildGateRepair(input: GateRepairInput): GateRepair {
     addFirstTests(items, cwd, root);
     const rerun = gateRerun(input.args, cwd, root);
     const oldValue = contextNote(items, input.args);
-    if (oldValue) for (const run of [rerun, ...items.map(i => i.measure)]) run?.notes.push(oldValue);
+    if (oldValue) {
+      // Each command carries its own notes, so this one names the command it sits with.
+      rerun.notes.push(oldValue('Rerun'));
+      for (const item of items) item.measure?.notes.push(oldValue('Measure'));
+    }
     const failing = new Set(items.flatMap(i => i.metrics.map(m => m.metric)));
     const stale = unique(input.staleMetrics.filter(m => failing.has(m)));
     // recommendedCeiling and the recalibrate entry in nextActions are existing

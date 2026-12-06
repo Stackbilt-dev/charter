@@ -13,6 +13,7 @@
 import * as path from 'node:path';
 import { isNotAFile, isRegularFile, posix, realPath } from './adf-gate-rerun';
 import { resolvePathTokenRoot } from './adf-path-tokens';
+import { shownPath } from './shell-quote';
 
 export interface UnmeasuredAdvice {
   /** The METRICS path the advice is about, as written. */
@@ -57,7 +58,7 @@ export function unmeasuredAdvice(
   if (here !== undefined) {
     return {
       path: here,
-      repair: `nothing was measured, because --auto-measure was not used. Run with --auto-measure to measure ${here} before changing anything (the Measure command below)`,
+      repair: `nothing was measured, because --auto-measure was not used. Run with --auto-measure to measure ${shownPath(here)} before changing anything (the Measure command below)`,
       measureFrom: cwd,
     };
   }
@@ -72,8 +73,8 @@ export function unmeasuredAdvice(
   const tried = path.resolve(cwd, named);
   const wrongKind = isNotAFile(tried);
   const problem = wrongKind
-    ? `the METRICS path ${named} exists at ${posix(tried)} but is not a regular file`
-    : `the METRICS file ${named} was not found at ${posix(tried)}`;
+    ? `the METRICS path ${shownPath(named)} exists at ${shownPath(posix(tried))} but is not a regular file`
+    : `the METRICS file ${shownPath(named)} was not found at ${shownPath(posix(tried))}`;
   const why = looked
     ? `${problem}, so the gate used the number written in ${module}`
     : `nothing was measured, because --auto-measure was not used. Also, ${problem}`;
@@ -83,7 +84,7 @@ export function unmeasuredAdvice(
       path: named,
       repair: wrongKind
         ? `${why}, so it cannot be measured. Ask the owner which file METRICS should name`
-        : `${why}. It does exist at ${notAFile.found.map(f => posix(f.file)).join(' and ')}, but not as a regular file, so it cannot be measured there either. Ask the owner which file METRICS should name and which directory the gate runs from`,
+        : `${why}. It does exist at ${notAFile.found.map(f => shownPath(posix(f.file))).join(' and ')}, but not as a regular file, so it cannot be measured there either. Ask the owner which file METRICS should name and which directory the gate runs from`,
       // Measuring a directory stops the gate with exit 2.
       measureFrom: null,
     };
@@ -96,7 +97,7 @@ export function unmeasuredAdvice(
       measureFrom: looked ? null : cwd,
     };
   }
-  const exists = `${why}. ${wrongKind ? 'A file with that path does' : 'It does'} exist at ${elsewhere.found.map(f => posix(f.file)).join(' and ')}`;
+  const exists = `${why}. ${wrongKind ? 'A file with that path does' : 'It does'} exist at ${elsewhere.found.map(f => shownPath(posix(f.file))).join(' and ')}`;
   if (elsewhere.found.length > 1) {
     return {
       path: named,
