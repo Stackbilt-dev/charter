@@ -5,6 +5,7 @@
  * with STAY/MIGRATE routing decisions. Uses deterministic heuristics, no LLM calls.
  */
 
+import { findCodeFences } from './code-fence';
 import type { MarkdownSection, MarkdownElement } from './markdown-parser';
 import type { AdfDocument } from './types';
 
@@ -450,8 +451,10 @@ export function classifyElement(
 // ============================================================================
 
 /**
- * Check if two text items are duplicates using Jaccard similarity.
- * Threshold: 0.8 (80% word overlap = duplicate).
+ * Check if two text items are near-duplicates using Jaccard similarity.
+ * Threshold: 0.8 (80% word overlap = duplicate). It compares words only, so
+ * two items that differ by one flag or number can match: tidy and migrate do
+ * not drop an item on this test, only on isExactDuplicate (#448).
  */
 export function isDuplicateItem(existing: string, candidate: string): boolean {
   const setA = new Set(tokenize(existing));
@@ -469,6 +472,44 @@ export function isDuplicateItem(existing: string, candidate: string): boolean {
   return union > 0 && intersection / union >= 0.8;
 }
 
+/** The text with every run of whitespace, line breaks and indentation included, made one space. */
+function dedupKey(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Check if two text items are the same text once whitespace is ignored: line
+ * breaks, indentation and runs of spaces. Case, punctuation and every word
+ * count, so an item that differs by one flag is not a duplicate (#448).
+ */
+export function isExactDuplicate(existing: string, candidate: string): boolean {
+  return dedupKey(existing) === dedupKey(candidate);
+}
+
+/**
+ * The items of an .adf text section, as tidy and migrate write them when an
+ * item spans lines: each `- ` line at the start of a line begins one, unless
+ * it is inside a code fence. Text before the first `- ` line is an item too.
+ */
+function textSectionItems(value: string): string[] {
+  const lines = value.split('\n');
+  const inBody = new Array<boolean>(lines.length).fill(false);
+  for (const fence of findCodeFences(lines)) inBody.fill(true, fence.start + 1, fence.end);
+  const items: string[][] = [];
+  lines.forEach((line, i) => {
+    if (items.length === 0 || (!inBody[i] && /^- /.test(line))) items.push([]);
+    items[items.length - 1].push(line);
+  });
+  return items.map(item => item.join('\n').replace(/^- /, ''));
+}
+
+/** The forms an element can take in an .adf file: a code block with or without its fences. */
+function dedupForms(element: MarkdownElement): string[] {
+  if (element.type !== 'code-block') return [element.content];
+  const fence = element.fence ?? '```';
+  return [element.content, `${fence}${element.language ?? ''}\n${element.content}\n${fence}`];
+}
+
 function tokenize(text: string): string[] {
   return text
     .toLowerCase()
@@ -484,7 +525,9 @@ function tokenize(text: string): string[] {
 /**
  * Build a complete migration plan from parsed markdown sections.
  *
- * If existingAdf is provided, uses Jaccard dedup to skip items already present.
+ * If existingAdf is provided, an item that is already there, word for word
+ * (isExactDuplicate), is marked STAY with reason 'Already exists in ADF
+ * (deduplicated)'. A near-duplicate is migrated, so no text is dropped (#448).
  */
 export function buildMigrationPlan(
   sections: MarkdownSection[],
@@ -494,16 +537,17 @@ export function buildMigrationPlan(
 ): MigrationPlan {
   const items: MigrationItem[] = [];
 
-  // Collect existing ADF content for dedup
+  // Collect existing ADF content for dedup, keyed with whitespace ignored
   const existingItems = new Set<string>();
   if (existingAdf) {
     for (const section of existingAdf.sections) {
       if (section.content.type === 'list') {
         for (const item of section.content.items) {
-          existingItems.add(item);
+          existingItems.add(dedupKey(item));
         }
       } else if (section.content.type === 'text') {
-        existingItems.add(section.content.value);
+        existingItems.add(dedupKey(section.content.value));
+        for (const item of textSectionItems(section.content.value)) existingItems.add(dedupKey(item));
       }
     }
   }
@@ -514,9 +558,7 @@ export function buildMigrationPlan(
 
       // Dedup against existing ADF
       if (classification.decision === 'MIGRATE' && existingItems.size > 0) {
-        const isDup = [...existingItems].some(existing =>
-          isDuplicateItem(existing, element.content)
-        );
+        const isDup = dedupForms(element).some(form => existingItems.has(dedupKey(form)));
         if (isDup) {
           // Still track as STAY (already migrated)
           items.push({

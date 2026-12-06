@@ -891,8 +891,8 @@ const LEGACY_POINTER_LINES = [
   '> All project rules are managed in `.ai/` by Charter.',
 ];
 
-/** Every line some Charter pointer template has ever held (trimmed, non-blank). */
-function charterTemplateLines(): Set<string> {
+/** Every line some Charter pointer template has ever held (trimmed, non-blank). Tidy uses it too (#448). */
+export function charterTemplateLines(): Set<string> {
   const templates = [
     POINTER_CLAUDE_MD, POINTER_CLAUDE_MD_HYBRID, POINTER_AGENTS_MD, POINTER_CURSORRULES, POINTER_GEMINI_MD, POINTER_COPILOT_MD, copilotPointer(),
     ...LEGACY_POINTER_LINES, LEGACY_SESSION_START, ...PREFLIGHT_BLOCK_LINES, ...VENDOR_FILES.map(name => `# ${name}`),

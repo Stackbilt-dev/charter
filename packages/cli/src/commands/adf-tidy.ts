@@ -15,7 +15,7 @@ import {
   applyPatches,
   parseManifest,
   parseMarkdownSections,
-  isDuplicateItem,
+  isExactDuplicate,
   buildMigrationPlan,
   stripCharterSentinels,
   codeFenceMask,
@@ -27,11 +27,11 @@ import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag, getFlagValues } from '../flags';
 import { POINTER_MARKERS } from './adf';
-import { codeBlockItem, fencedCodeBlock, stayItemText, textSectionItem } from './code-block-text';
+import { codeBlockItem, stayItemText, textSectionItem } from './code-block-text';
 import { editedSessionStart, pointerTemplateFor } from './pointer-templates';
 import { splitPreflightBlock, withEditedBlocks, withoutPristineBlocks } from './preflight-block';
 import { discoverAgentConfigFiles, fileIdentity } from './adf-migrate';
-import { isVendorFile, resolveVendorMode } from './adf-vendor';
+import { charterTemplateLines, isVendorFile, resolveVendorMode } from './adf-vendor';
 import type { ModeSource, VendorFile, VendorMode } from './adf-vendor';
 
 // ============================================================================
@@ -240,6 +240,9 @@ export async function adfTidyCommand(options: CLIOptions, args: string[]): Promi
   const fileResults: TidyFileResult[] = [];
   const warnings: string[] = [];
   const allModuleGroups: Record<string, Record<string, MigrationItem[]>> = {};
+  // Vendor files are rewritten only after every module is written: if a module
+  // write fails, the vendor file still holds the text (#448).
+  const restores: Array<() => void> = [];
 
   for (const file of targets) {
     const fullPath = path.resolve(file);
@@ -265,7 +268,7 @@ export async function adfTidyCommand(options: CLIOptions, args: string[]): Promi
     if (result.migrateItems.length === 0) {
       if (result.needsRestore) {
         fileResults.push({ ...base, status: 'tidied', itemsExtracted: 0, routing: {} });
-        if (!dryRun) restorePointer(file, result.stayItems, aiDir);
+        restores.push(() => restorePointer(file, result, aiDir));
       } else {
         fileResults.push({ ...base, status: 'clean', itemsExtracted: 0, routing: {} });
       }
@@ -293,18 +296,16 @@ export async function adfTidyCommand(options: CLIOptions, args: string[]): Promi
       routing,
     });
 
-    // Restore thin pointer (if not dry-run)
-    if (!dryRun) {
-      restorePointer(file, result.stayItems, aiDir);
-    }
+    restores.push(() => restorePointer(file, result, aiDir));
   }
 
-  // Apply accumulated changes to ADF modules (if not dry-run)
+  // Apply accumulated changes to ADF modules, then restore the thin pointers (if not dry-run)
   if (!dryRun) {
     for (const [module, sectionGroups] of Object.entries(allModuleGroups)) {
       const modulePath = path.join(aiDir, module);
       applyMigrationToModule(modulePath, sectionGroups);
     }
+    for (const restore of restores) restore();
   }
 
   const totalExtracted = fileResults.reduce((sum, f) => sum + f.itemsExtracted, 0);
@@ -371,6 +372,8 @@ export async function adfTidyCommand(options: CLIOptions, args: string[]): Promi
 interface AnalysisResult {
   migrateItems: MigrationItem[];
   stayItems: MigrationItem[];
+  /** The user's own lines from the pointer's header area, kept when the file is rewritten (#448). */
+  headerLines: string[];
   needsRestore: boolean;
   /** The file is `adf compile` output — nothing to ingest, nothing to restore. */
   compiled?: boolean;
@@ -402,7 +405,7 @@ function analyzeVendorFile(
   // rules the user deliberately deleted (#296). Checked before the pointer test
   // because a compile artifact is Charter-owned but is not a thin pointer.
   if (content.includes(COMPILE_BANNER_MARKER)) {
-    return { migrateItems: [], stayItems: [], needsRestore: false, compiled: true };
+    return { migrateItems: [], stayItems: [], headerLines: [], needsRestore: false, compiled: true };
   }
 
   // If it's not a thin pointer at all, skip — use `adf migrate` instead
@@ -411,9 +414,9 @@ function analyzeVendorFile(
   }
 
   // Extract content beyond the thin pointer
-  const beyondPointer = extractBeyondPointer(content, filePath, aiDir);
+  const { bloat: beyondPointer, headerLines } = extractBeyondPointer(content, filePath, aiDir);
   if (!beyondPointer.trim()) {
-    return { migrateItems: [], stayItems: [], needsRestore: false };
+    return { migrateItems: [], stayItems: [], headerLines, needsRestore: false };
   }
 
   // Parse and classify the extracted content
@@ -427,6 +430,7 @@ function analyzeVendorFile(
   return {
     migrateItems: plan.migrateItems,
     stayItems: plan.stayItems,
+    headerLines,
     needsRestore: true,
   };
 }
@@ -483,11 +487,11 @@ export function readRetainedSections(content: string): string {
   return out.length > 0 ? '\n\n' + out.join('\n') + '\n' : '';
 }
 
-function extractBeyondPointer(content: string, fileName: string, aiDir: string): string {
+function extractBeyondPointer(content: string, fileName: string, aiDir: string): { bloat: string; headerLines: string[] } {
   const baseName = path.basename(fileName);
   const template = isGithubCopilotFile(fileName) ? copilotPointer(aiDir) : pointerTemplateFor(baseName);
 
-  if (!template) return '';
+  if (!template) return { bloat: '', headerLines: [] };
 
   // Strip charter-managed sentinel blocks before scanning for bloat.
   // Without this, tidy treats the module index table as user-authored content.
@@ -496,6 +500,9 @@ function extractBeyondPointer(content: string, fileName: string, aiDir: string):
   const lines = stripCharterSentinels(splitPreflightBlock(content).rest).split('\n');
   const inCode = codeFenceMask(lines);
   const bloatLines: string[] = [];
+  // A header-shaped line no Charter template has is the user's: kept, not dropped (#448).
+  const generated = new Set([...charterTemplateLines(), ...template.split('\n').map(l => l.trim())]);
+  const headerLines: string[] = [];
   let inEnvironmentSection = false;
   let inPointerHeader = true; // Start true — skip the pointer preamble
 
@@ -516,6 +523,7 @@ function extractBeyondPointer(content: string, fileName: string, aiDir: string):
         trimmed.includes('See `.ai/') ||
         trimmed.startsWith('See .ai/')
       ) {
+        if (trimmed !== '' && !generated.has(trimmed)) headerLines.push(line.replace(/\r$/, ''));
         continue;
       }
       // Once we hit a non-pointer line, we're past the header
@@ -554,7 +562,7 @@ function extractBeyondPointer(content: string, fileName: string, aiDir: string):
     bloatLines.push(line);
   }
 
-  return bloatLines.join('\n');
+  return { bloat: bloatLines.join('\n'), headerLines };
 }
 
 // ============================================================================
@@ -613,10 +621,10 @@ function applyMigrationToModule(
     } else {
       for (const item of items) {
         const formatted = formatItemForAdf(item);
-        // Dedup against existing content
+        // Dedup against existing content: only the same text, never a near-duplicate (#448)
         if (existingSection.content.type === 'list') {
           const isDup = existingSection.content.items.some(existing =>
-            isDuplicateItem(existing, formatted)
+            isExactDuplicate(existing, formatted)
           );
           if (isDup) continue;
         }
@@ -667,20 +675,32 @@ function formatItemForAdf(item: MigrationItem): string {
 // ============================================================================
 
 /**
- * Put code blocks that stay in the vendor file under its kept ## Environment
- * heading, or a new one. They go first in it: a fence the user left open runs to
- * the end of the file, so nothing can be added after it.
+ * Put text that stays in the vendor file under its kept ## Environment heading,
+ * or a new one. It goes first in it: a fence the user left open runs to the end
+ * of the file, so nothing can be added after it.
  */
-function withStayCode(retained: string, code: string[]): string {
-  if (code.length === 0) return retained;
+function withStayText(retained: string, stay: string[]): string {
+  if (stay.length === 0) return retained;
   const lines = retained.split('\n');
   const inCode = codeFenceMask(lines);
   const at = lines.findIndex((l, i) => !inCode[i] && l.trim() === '## Environment');
-  if (at === -1) return `\n\n## Environment\n${code.join('\n')}${retained}`;
-  return [...lines.slice(0, at + 1), ...code, ...lines.slice(at + 1)].join('\n');
+  if (at === -1) return `\n\n## Environment\n${stay.join('\n')}${retained}`;
+  return [...lines.slice(0, at + 1), ...stay, ...lines.slice(at + 1)].join('\n');
 }
 
-function restorePointer(filePath: string, stayItems: MigrationItem[], aiDir: string): void {
+/**
+ * Everything tidy leaves in the vendor file, as it goes under ## Environment:
+ * the user's header lines, then each item that stays, whatever the reason
+ * (#448). Only an item .ai/ already has word for word, or a line of a Charter
+ * pointer template, is left out.
+ */
+function stayText(analysis: Pick<AnalysisResult, 'stayItems' | 'headerLines'>): string[] {
+  const generated = charterTemplateLines();
+  const items = analysis.stayItems.filter(i => !i.classification.reason.startsWith('Already exists')).map(i => stayItemText(i.element));
+  return [...analysis.headerLines, ...items.filter(text => !generated.has(text.trim()))];
+}
+
+function restorePointer(filePath: string, analysis: Pick<AnalysisResult, 'stayItems' | 'headerLines'>, aiDir: string): void {
   const fullPath = path.resolve(filePath);
   const baseName = path.basename(filePath);
   let pointer = isGithubCopilotFile(filePath) ? copilotPointer(aiDir) : pointerTemplateFor(baseName);
@@ -695,27 +715,9 @@ function restorePointer(filePath: string, stayItems: MigrationItem[], aiDir: str
   // Read current file before overwriting — used to preserve retained sections.
   const { rest: currentContent, edited } = splitPreflightBlock(fs.readFileSync(fullPath, 'utf-8'));
 
-  // Re-attach any freshly-classified STAY items into ## Environment. A code
-  // block is kept whatever the reason, unless .ai/ already has it.
-  const stayCode = stayItems.filter(i =>
-    i.element.type === 'code-block' && !i.classification.reason.startsWith('Already exists'));
-  const envItems = stayItems.filter(i =>
-    stayCode.includes(i) ||
-    i.classification.reason.includes('Environment') ||
-    i.classification.reason.includes('runtime') ||
-    i.classification.reason.includes('STAY')
-  );
-
-  if (envItems.length > 0) {
-    const envSection = '\n## Environment\n' +
-      envItems.map(i => stayItemText(i.element)).join('\n') + '\n';
-
-    if (pointer.includes('## Environment')) {
-      pointer = pointer.replace(/## Environment[\s\S]*$/, () => envSection.trim() + '\n');
-    } else {
-      pointer += envSection;
-    }
-  }
+  // Text that stays goes under ## Environment. Before #448 only code was kept
+  // when the file had a kept section; other text that should stay was dropped.
+  const stay = stayText(analysis);
 
   // Re-append user-authored retained sections (Environment, custom Session *,
   // Protocol, etc.) from
@@ -731,9 +733,12 @@ function restorePointer(filePath: string, stayItems: MigrationItem[], aiDir: str
     // replaced by the verbatim block from the current file (which is fresher).
     pointer = pointer.replace(/\n## Environment[\s\S]*$/, '');
     if (sessionFirst) pointer = pointer.trimEnd() + session.trimEnd();
-    pointer = pointer.trimEnd() + withStayCode(retainedBlock, stayCode.map(i => fencedCodeBlock(i.element)));
-  } else if (envItems.length === 0) {
-    // Nothing retained and no stay items — pointer is clean, nothing to append.
+    pointer = pointer.trimEnd() + withStayText(retainedBlock, stay);
+  } else if (stay.length > 0) {
+    const envSection = `\n## Environment\n${stay.join('\n')}\n`;
+    pointer = pointer.includes('## Environment')
+      ? pointer.replace(/## Environment[\s\S]*$/, () => envSection.trim() + '\n')
+      : pointer + envSection;
   }
 
   if (session && !sessionFirst) pointer = pointer.trimEnd() + session;

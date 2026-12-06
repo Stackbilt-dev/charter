@@ -95,7 +95,11 @@ function detectStrength(text: string, config?: StrengthConfig): RuleStrength {
 export function parseMarkdownSections(input: string, config?: StrengthConfig): MarkdownSection[] {
   // Strip charter-managed sentinel blocks (e.g., module index tables) before
   // parsing so migrate/tidy never classify charter's own rendered output.
-  const lines = stripCharterSentinels(input).split('\n');
+  // CRLF is read as LF: a `\r` left on a line stopped `- item` matching as a
+  // rule, so a CRLF list became one prose block (#448). The raw line still
+  // decides whether a code block records its fence, as before.
+  const raw = stripCharterSentinels(input).split('\n');
+  const lines = raw.map(l => l.replace(/\r$/, ''));
   const sections: MarkdownSection[] = [];
 
   let currentHeading = '';
@@ -136,7 +140,7 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
           content: block,
           language: fence.info,
           block,
-          ...(/^```\w*$/.test(line) ? {} : { fence: fence.marker }),
+          ...(/^```\w*$/.test(raw[i]) ? {} : { fence: fence.marker }),
         });
       }
       i = fence.end - 1;

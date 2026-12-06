@@ -165,11 +165,11 @@ console.log(result.moduleBudgetOverruns); // modules exceeding their per-module 
 
 ### `parseAdf(input: string): AdfDocument`
 
-Tolerant parser that handles messy LLM output. Strips emoji decorations, normalizes line endings, auto-detects content types (text, list, map, metric). Defaults to version `0.1` if version line is missing. Parses `[load-bearing]` and `[advisory]` weight annotations on section headers.
+Tolerant parser that handles messy LLM output. Strips emoji decorations, normalizes line endings, auto-detects content types (text, list, map, metric). Defaults to version `0.1` if version line is missing. Parses `[load-bearing]` and `[advisory]` weight annotations on section headers. Trailing whitespace is trimmed from every line except inside a closed code fence, where it is part of the code.
 
 ### `formatAdf(doc: AdfDocument): string`
 
-Strict emitter producing canonical ADF. Sorts sections by canonical key order, auto-injects standard emoji decorations when missing, uses 2-space indent for body content. Emits weight annotations and metric entries in canonical form.
+Strict emitter producing canonical ADF. Sorts sections by canonical key order, auto-injects standard emoji decorations when missing, uses 2-space indent for body content. Emits weight annotations and metric entries in canonical form, and collapses repeated list markers (`- - - X` becomes `X`). A text section keeps every line, HTML comments and table rows included, so reformatting keeps a fenced code block in it byte for byte. Before 3.0.0 the formatter deleted HTML comments and table rows from text sections.
 
 ### `applyPatches(doc: AdfDocument, ops: PatchOperation[]): AdfDocument`
 
@@ -215,11 +215,15 @@ Classify a single markdown element into an ADF routing decision. Returns STAY (e
 
 ### `buildMigrationPlan(sections: MarkdownSection[], existingAdf?: AdfDocument): MigrationPlan`
 
-Build a complete migration plan from parsed markdown sections. If `existingAdf` is provided, uses Jaccard similarity deduplication to skip items already present in the ADF document. Returns classified items, STAY/MIGRATE split, target modules, and summary counts.
+Build a complete migration plan from parsed markdown sections. If `existingAdf` is provided, an item the document already holds as the same text, ignoring whitespace (see `isExactDuplicate`), is marked STAY with reason `Already exists in ADF (deduplicated)`. A code block also matches its fenced form, and items inside a text section are found too. Before 3.0.0 this used Jaccard similarity (`isDuplicateItem`), which also skipped near-duplicates such as a command that differs by one flag. Returns classified items, STAY/MIGRATE split, target modules, and summary counts.
 
 ### `isDuplicateItem(existing: string, candidate: string): boolean`
 
-Check if two text items are duplicates using Jaccard word similarity with a 0.8 (80%) threshold.
+Check if two text items are near-duplicates using Jaccard word similarity with a 0.8 (80%) threshold. It compares words only, so `buildMigrationPlan`, `adf tidy` and `adf migrate` no longer drop an item on this test.
+
+### `isExactDuplicate(existing: string, candidate: string): boolean`
+
+Check if two text items are the same text once whitespace (line breaks, indentation, runs of spaces) is ignored. Case, punctuation and every word count.
 
 ## AST Types
 

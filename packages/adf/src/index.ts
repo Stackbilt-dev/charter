@@ -8,7 +8,7 @@ export { evaluateEvidence } from './evidence';
 export type { EvidenceReport, StaleBaselineWarning } from './evidence';
 export { parseMarkdownSections } from './markdown-parser';
 export type { MarkdownSection, MarkdownElement, RuleStrength, StrengthConfig } from './markdown-parser';
-export { classifyElement, isDuplicateItem, buildMigrationPlan } from './content-classifier';
+export { classifyElement, isDuplicateItem, isExactDuplicate, buildMigrationPlan } from './content-classifier';
 export type {
   ClassificationResult,
   RoutingTrace,

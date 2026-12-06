@@ -16,7 +16,7 @@ import {
   parseManifest,
   parseMarkdownSections,
   classifyElement,
-  isDuplicateItem,
+  isExactDuplicate,
   buildMigrationPlan,
 } from '@stackbilt/adf';
 import type { AdfDocument, PatchOperation, MigrationItem, MigrationPlan, TriggerMap } from '@stackbilt/adf';
@@ -493,7 +493,7 @@ function applyMigrationToModule(
         // Dedup check for existing content
         if (mergeStrategy === 'dedupe' && existingSection.content.type === 'list') {
           const isDup = existingSection.content.items.some(existing =>
-            isDuplicateItem(existing, formatted)
+            isExactDuplicate(existing, formatted)
           );
           if (isDup) continue;
         }

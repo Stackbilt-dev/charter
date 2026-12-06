@@ -7,6 +7,7 @@
 
 import type { AdfDocument, AdfSection, AdfContent, AdfMapEntry, AdfMetricEntry } from './types';
 import { AdfParseError } from './errors';
+import { findCodeFences } from './code-fence';
 
 // Matches section headers: optional emoji + uppercase key (including words): optional inline value
 // Optional weight annotation: [load-bearing] or [advisory]
@@ -18,7 +19,7 @@ const MAP_ENTRY_RE = /^\s*([A-Z][A-Z0-9_]*)\s*:\s*(.*)$/;
 const METRIC_ENTRY_RE = /^\s*([a-z][a-z0-9_]*)\s*:\s*(-?[\d.]+)\s*\/\s*(-?[\d.]+)\s*\[([^\]]+)\]\s*$/;
 
 export function parseAdf(input: string): AdfDocument {
-  const lines = normalizeInput(input);
+  const { lines, code } = normalizeInput(input);
 
   let version: '0.1' = '0.1';
   let startIndex = 0;
@@ -36,17 +37,21 @@ export function parseAdf(input: string): AdfDocument {
     }
   }
 
-  const sections = parseSections(lines, startIndex);
+  const sections = parseSections(lines, startIndex, code);
 
   return { version, sections };
 }
 
-function normalizeInput(input: string): string[] {
-  return input
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .split('\n')
-    .map(line => line.trimEnd());
+/**
+ * The lines, trimmed at the end except inside a closed code fence, where the
+ * whitespace is part of the code: a fenced block in a text section then
+ * round-trips byte for byte (#448). code[i]: line i is fenced code.
+ */
+function normalizeInput(input: string): { lines: string[]; code: boolean[] } {
+  const raw = input.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const code = new Array<boolean>(raw.length).fill(false);
+  for (const fence of findCodeFences(raw)) if (!fence.open) code.fill(true, fence.start + 1, fence.bodyEnd);
+  return { lines: raw.map((line, i) => (code[i] ? line : line.trimEnd())), code };
 }
 
 interface RawSection {
@@ -58,7 +63,7 @@ interface RawSection {
   lineNumber: number;
 }
 
-function parseSections(lines: string[], startIndex: number): AdfSection[] {
+function parseSections(lines: string[], startIndex: number, code: boolean[]): AdfSection[] {
   const rawSections: RawSection[] = [];
   let current: RawSection | null = null;
 
@@ -95,8 +100,8 @@ function parseSections(lines: string[], startIndex: number): AdfSection[] {
           rawSections.push(current);
           current = null;
         } else if (nextNonBlank) {
-          // Next non-blank is indented content — keep blank in body
-          current.bodyLines.push('');
+          // Next non-blank is indented content — keep blank in body, spaces too in code
+          current.bodyLines.push(code[i] ? line : '');
         } else {
           // Trailing blank — finalize
           rawSections.push(current);

@@ -29,10 +29,11 @@ export function textSectionItem(text: string): string {
 
 /**
  * An item that stays in the vendor file, as it goes under ## Environment. Code
- * keeps its fences (a `## ` line would become a heading without them) and
- * headings stay as they are. Everything else gets a - prefix.
+ * keeps its fences (a `## ` line would become a heading without them), and a
+ * table and headings stay as they are. Everything else gets a - prefix.
  */
 export function stayItemText(el: MarkdownElement): string {
   if (el.type === 'code-block') return fencedCodeBlock(el);
+  if (el.type === 'table-block') return el.content;
   return el.content.trimStart().startsWith('#') ? el.content : `- ${el.content}`;
 }

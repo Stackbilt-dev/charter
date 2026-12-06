@@ -103,21 +103,13 @@ function normalizeListItem(item: string): string {
   return item.replace(/^(?:-\s+)+/, '').trim();
 }
 
-/** Strip HTML comments from text content. */
-function stripHtmlComments(text: string): string {
-  return text.replace(/<!--[\s\S]*?-->/g, '').trim();
-}
-
-/** Strip markdown table syntax from text content (not valid ADF). */
-function stripMarkdownTables(text: string): string {
-  return text
-    .split('\n')
-    .filter(line => !/^\s*\|.*\|/.test(line))
-    .join('\n')
-    .trim();
-}
-
-/** Normalize a section's content to remove migration artifacts. */
+/**
+ * Normalize a section's content to remove migration artifacts. A text section
+ * keeps every line: HTML comments and table rows are the user's text, and
+ * inside a code fence they are code. Until #448 they were deleted here, so a
+ * comment or table row tidy had moved into a text section was lost the next
+ * time anything rewrote the file.
+ */
 function normalizeSection(section: AdfSection): AdfSection {
   const { content } = section;
 
@@ -129,11 +121,7 @@ function normalizeSection(section: AdfSection): AdfSection {
       return { ...section, content: { type: 'list', items: normalized } };
     }
     case 'text': {
-      let value = stripHtmlComments(content.value);
-      value = stripMarkdownTables(value);
-      // Collapse runs of blank lines left by stripping
-      value = value.replace(/\n{3,}/g, '\n\n').trim();
-      return { ...section, content: { type: 'text', value } };
+      return { ...section, content: { type: 'text', value: content.value.trim() } };
     }
     default:
       return section;
