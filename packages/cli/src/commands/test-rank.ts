@@ -27,6 +27,7 @@ import * as path from 'node:path';
 import { buildGraph, resolveSpecifier, DEFAULT_MAX_DEPTH } from '@stackbilt/blast';
 import type { DependencyGraph } from '@stackbilt/blast';
 import { canonicalRepoFile } from './adf-path-tokens';
+import { quoteArg, shownPath } from './shell-quote';
 
 export type FirstTestTier = 'seed' | 'symbol' | 'import' | 'transitive';
 
@@ -42,8 +43,13 @@ export interface FirstTestCandidate {
   refs?: Record<string, number>;
   /** import distance from the seed (1 = imports it directly) */
   depth: number | null;
-  /** ready-to-run command */
-  command: string;
+  /**
+   * Ready-to-run command, the file double-quoted when it has a space; null when
+   * the file name cannot be put in a command that every shell reads alike.
+   */
+  command: string | null;
+  /** set only when `command` is null: why no command is given */
+  commandNote?: string;
 }
 
 export interface FirstTestRanking {
@@ -189,8 +195,21 @@ function toRel(root: string, file: string): string {
   return path.relative(root, file).split(path.sep).join('/');
 }
 
-export function firstTestCommand(relFile: string): string {
-  return `pnpm exec vitest run ${relFile}`;
+/** Why a test has no command, as text answers say it after the reason. */
+export const NO_COMMAND = 'its file name has characters some shells or the test runner read specially';
+/** The same as a candidate's `commandNote`. */
+const NO_COMMAND_NOTE = 'Not shown as a command: the file name has characters some shells or the test runner read specially.';
+
+/**
+ * The command that runs `relFile`, or null when no command can run it the
+ * same way in bash, PowerShell and cmd (#448). A path of safe characters is
+ * printed as is, and one with a space is double-quoted. Any other name (a
+ * curly quote, `&`, `%`, `$`, a line break, ...) gets no command, and nor
+ * does one starting with `-`, which vitest would read as an option.
+ */
+export function firstTestCommand(relFile: string): string | null {
+  const q = quoteArg(relFile);
+  return q.posixOnly || relFile.startsWith('-') ? null : `pnpm exec vitest run ${q.text}`;
 }
 
 /**
@@ -319,7 +338,8 @@ export function rankFirstTests(root: string, files: string[], opts: RankFirstTes
   const transitive = scored.filter((s) => s.tier === 'transitive');
   const shown = scored.filter((s) => s.tier !== 'transitive').concat(transitive.slice(0, cap));
   const hidden = transitive.slice(cap);
-  const seedLabel = seedsRel.length === 1 ? path.posix.basename(seedsRel[0]) : 'the seed files';
+  // Shown, not raw: a file name with shell syntax or a bidi override must not land after a command.
+  const seedLabel = seedsRel.length === 1 ? shownPath(path.posix.basename(seedsRel[0])) : 'the seed files';
 
   const candidates = shown.map((s, i): FirstTestCandidate => {
     const file = relOf(s);
@@ -328,12 +348,13 @@ export function rankFirstTests(root: string, files: string[], opts: RankFirstTes
     else if (s.tier === 'symbol') {
       const parts = Object.entries(s.refs)
         .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
-        .map(([sym, n]) => `${sym} (${n})`);
+        .map(([sym, n]) => `${shownPath(sym)} (${n})`);
       reason = `${s.called.size > 0 ? 'calls' : 'references'} ${parts.join(', ')}`;
     } else if (s.tier === 'import') reason = `imports ${seedLabel} directly but none of its exported symbols`;
     else reason = `reaches ${seedLabel} only transitively (depth ${s.depth})`;
     const c: FirstTestCandidate = { file, rank: i + 1, tier: s.tier, reason, depth: s.depth, command: firstTestCommand(file) };
     if (s.tier === 'symbol') c.refs = s.refs;
+    if (c.command === null) c.commandNote = NO_COMMAND_NOTE;
     return c;
   });
 

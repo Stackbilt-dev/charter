@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildGraph } from '@stackbilt/blast';
 import type { FirstTestCandidate, FirstTestTier } from '../commands/test-rank';
-import { extractExportedSymbols, isTestFile, rankFirstTests } from '../commands/test-rank';
+import { extractExportedSymbols, firstTestCommand, isTestFile, rankFirstTests } from '../commands/test-rank';
 
 const TIER_ORDER: Record<FirstTestTier, number> = { seed: 0, symbol: 1, import: 2, transitive: 3 };
 
@@ -146,6 +146,92 @@ describe('rankFirstTests (fixture)', () => {
   it('accepts a prebuilt graph', () => {
     const graph = buildGraph(root);
     expect(rankFirstTests(root, ['lib/src/core.ts'], { graph }).candidates[0].file).toBe('lib/src/__tests__/barrel.test.ts');
+  });
+});
+
+describe('firstTestCommand quoting (#448 review of PR #470)', () => {
+  it('prints a path of safe characters as is', () => {
+    expect(firstTestCommand('packages/adf/src/__tests__/bundler.test.ts')).toBe('pnpm exec vitest run packages/adf/src/__tests__/bundler.test.ts');
+  });
+
+  it('keeps a path with a space one argument, in quotes bash, PowerShell and cmd read alike', () => {
+    expect(firstTestCommand('src/a b.test.ts')).toBe('pnpm exec vitest run "src/a b.test.ts"');
+    expect(firstTestCommand('src/a,b @c.test.ts')).toBe('pnpm exec vitest run "src/a,b @c.test.ts"');
+  });
+
+  it('double-quotes brackets and braces, and leaves a - inside the path bare, which every shell reads alike', () => {
+    for (const name of ['src/[id].test.ts', 'src/[...slug]/page.test.ts', 'src/x{a,b}.test.ts']) {
+      expect(firstTestCommand(name), name).toBe(`pnpm exec vitest run "${name}"`);
+    }
+    expect(firstTestCommand('src/-x.y.test.ts')).toBe('pnpm exec vitest run src/-x.y.test.ts');
+  });
+
+  it('gives no command for a name some shell or the test runner would read specially', () => {
+    const curly = (code: number) => String.fromCharCode(code);
+    for (const name of [
+      'src/a b;echo PWNED $(whoami).test.ts',
+      `src/x${curly(0x201d)};echo PWNED;#.test.ts`, // PowerShell reads curly quotes as quotes
+      `src/a$${curly(0x2018)};echo PWNED;${curly(0x2019)}.test.ts`,
+      'src/x&whoami&.test.ts', // a .cmd shim started from PowerShell drops the quotes
+      'src/%USERNAME%.test.ts', // cmd expands it even inside quotes
+      "src/it's.test.ts",
+      'src/a\nb.test.ts',
+      'src/x(y).test.ts', // a .cmd shim's IF block reads the ) once PowerShell drops the quotes
+      'src/a!b.test.ts',
+      `src/a${curly(0x202e)}b.test.ts`, // bidi override: the line would not show the real name
+      `src/x${curly(0x200b)}y.test.ts`, // zero-width space
+      `src/x${curly(0x2028)}.test.ts`,
+      '-x.test.ts', // vitest would read it as an option
+      // Non-ASCII: a BOM-less .ps1 reads its bytes as cp1252, and cmd at 65001 misreads a UTF-8 .cmd file.
+      `src/Jos${curly(0xe9)}.test.ts`,
+      `src/${curly(0x414)}.test.ts`,
+      `src/ echo PWNED x ${curly(0x65e5).repeat(13)}.test.ts`,
+      `src/e${curly(0x301)}.test.ts`,
+      `src/${curly(0xff21)}.test.ts`,
+    ]) {
+      expect(firstTestCommand(name), name).toBeNull();
+    }
+  });
+
+  it('says on the candidate why it has no command, and only then', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-test-rank-quote-'));
+    try {
+      const evil = 'src/a b;echo PWNED $(whoami).test.ts';
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'src/app.ts'), 'export function greet() { return 1; }\n');
+      fs.writeFileSync(path.join(root, evil), "import { greet } from './app';\ngreet();\n");
+      fs.writeFileSync(path.join(root, 'src/a b.test.ts'), "import { greet } from './app';\ngreet();\n");
+      const byFile = new Map(rankFirstTests(root, ['src/app.ts']).candidates.map(c => [c.file, c]));
+      expect(byFile.get(evil)).toMatchObject({
+        command: null,
+        commandNote: 'Not shown as a command: the file name has characters some shells or the test runner read specially.',
+      });
+      expect(byFile.get('src/a b.test.ts')?.command).toBe('pnpm exec vitest run "src/a b.test.ts"');
+      expect(byFile.get('src/a b.test.ts')).not.toHaveProperty('commandNote');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('shows a seed file name with shell syntax or a bidi override in a reason as plain ASCII, not raw', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-test-rank-seed-'));
+    try {
+      const seed = `x$(echo PWNED)${String.fromCharCode(0x202e)}y.ts`;
+      const shown = '"x\\u0024\\u0028echo PWNED\\u0029\\u202ey.ts"';
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'src', seed), 'export const $odd = 1;\nexport const plain = 2;\n');
+      fs.writeFileSync(path.join(root, 'src/lonely.test.ts'), 'export {};\n');
+      expect(rankFirstTests(root, [`src/${seed}`]).unknown).toBe(`no test references or imports ${shown}; evidence ran out`);
+      fs.writeFileSync(path.join(root, 'src/side.test.ts'), `import './${seed.replace('.ts', '')}';\n`);
+      fs.writeFileSync(path.join(root, 'src/sym.test.ts'), `import { $odd, plain } from './${seed.replace('.ts', '')}';\n$odd; plain;\n`);
+      const byFile = new Map(rankFirstTests(root, [`src/${seed}`]).candidates.map(c => [c.file, c]));
+      expect(byFile.get('src/side.test.ts')?.reason).toBe(`imports ${shown} directly but none of its exported symbols`);
+      // A symbol name with `$` is shown the same way; a plain one as is.
+      expect(byFile.get('src/sym.test.ts')?.reason).toMatch(/^(calls|references) ("\\u0024odd" \(2\), plain \(2\)|plain \(2\), "\\u0024odd" \(2\))$/);
+      for (const c of byFile.values()) expect(c.reason).toMatch(/^[ -~]*$/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

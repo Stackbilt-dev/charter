@@ -50,6 +50,21 @@ export function measureMetricSources(metrics: MetricSource[]): AutoMeasurement[]
   });
 }
 
+/**
+ * `measureMetricSources` for the evidence gate: a source that exists but
+ * cannot be read throws an error naming the metric and its METRICS path.
+ */
+export function measureGateSources(metrics: MetricSource[]): AutoMeasurement[] {
+  return metrics.flatMap((ms) => {
+    try {
+      return measureMetricSources([ms]);
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      throw new Error(`Cannot measure ${ms.key.toLowerCase()}: its METRICS source ${ms.path} could not be read (${why})`);
+    }
+  });
+}
+
 export interface FileCeilingOptions {
   /** Directory the requested files are resolved against. Defaults to `process.cwd()`. */
   cwd?: string;

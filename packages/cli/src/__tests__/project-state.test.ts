@@ -59,6 +59,21 @@ function stateFor(tmp: string) {
 }
 
 describe('computeProjectState (#441)', () => {
+  it('an unreadable METRICS source keeps its own error, not the evidence command wording (#448)', () => {
+    const tmp = setupRepo(10);
+    fs.rmSync(path.join(tmp, 'src', 'bundler.ts'));
+    fs.mkdirSync(path.join(tmp, 'src', 'bundler.ts'));
+    let message = '';
+    try {
+      stateFor(tmp);
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    // This caller passes absolute paths, so that wording would print one.
+    expect(message).toMatch(/^EISDIR/);
+    expect(message).not.toContain(tmp);
+  });
+
   it('reports a METRICS source over its ceiling as failing with the measured value', () => {
     const state = stateFor(setupRepo(148)); // 149 counted lines > 144
 

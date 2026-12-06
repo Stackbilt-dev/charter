@@ -145,7 +145,7 @@ describe('syncPackageManifest', () => {
     const pkg = JSON.parse(fs.readFileSync('package.json', 'utf-8')) as { scripts?: Record<string, string> };
     expect(pkg.scripts?.['charter:detect']).toBe('charter setup --detect-only --format json');
     expect(pkg.scripts?.['charter:setup']).toBe('charter setup --preset worker --ci github --yes');
-    expect(pkg.scripts?.['verify:adf']).toBe('charter doctor --adf-only --ci --format json && charter adf evidence --auto-measure --ci --format json');
+    expect(pkg.scripts?.['verify:adf']).toBe('charter doctor --adf-only --ci --format json && charter adf evidence --auto-measure --ci --format text');
     expect(pkg.scripts?.['charter:doctor']).toBe('charter doctor --format json');
     expect(pkg.scripts?.['charter:adf:bundle']).toBe('charter adf bundle --task "describe task" --format json');
   });
