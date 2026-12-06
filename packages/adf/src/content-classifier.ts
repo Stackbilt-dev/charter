@@ -491,7 +491,7 @@ function codeKey(open: RegExpExecArray, rest: string[]): string {
   const close = /^( *)(`{3,}|~{3,})\s*$/.exec(rest[rest.length - 1] ?? '');
   const closes = close !== null && close[2][0] === open[1][0] && close[2].length >= open[1].length;
   const indent = closes ? close[1].slice(0, 2) : '';
-  // Line ends are trimmed: parseAdf trims them on every line, so .ai/ cannot hold them.
+  // Line ends are trimmed, as parseAdf trims them on every line.
   const body = (closes ? rest.slice(0, -1) : rest).map(l => (l.startsWith(indent) ? l.slice(indent.length) : l).trimEnd());
   return `\u0000code ${open[2].trim()}\n${body.join('\n')}`;
 }

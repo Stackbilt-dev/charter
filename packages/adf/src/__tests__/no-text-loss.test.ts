@@ -268,7 +268,7 @@ describe('isExactDuplicate', () => {
     expect(isExactDuplicate('```sh\n    make\n    ```', '```sh\nmake\n```')).toBe(false);
     expect(isExactDuplicate('```make\n\tpnpm build\n```', '```make\n    pnpm build\n```')).toBe(false);
     expect(isExactDuplicate('```sh\necho "a  b"\n```', '```sh\necho "a b"\n```')).toBe(false);
-    // Line ends never count: parseAdf trims them, so .ai/ cannot hold them.
+    // Line ends never count: parseAdf trims them.
     expect(isExactDuplicate('```sh\nmake deploy \n```', '```sh\nmake deploy\n```')).toBe(true);
     expect(isExactDuplicate('```sh\nmake\n```', '```bash\nmake\n```')).toBe(false);
     expect(isExactDuplicate('```sh\nmake\n```', 'make')).toBe(false);
@@ -312,7 +312,7 @@ describe('buildMigrationPlan drops only exact duplicates', () => {
   it('moves code that differs only in whitespace', () => {
     expect(decisions([code(`  ${flags}`), code(flags.replace(/ /g, '  ')), code(`${flags}\n`)]))
       .toEqual(['MIGRATE', 'MIGRATE', 'MIGRATE']);
-    // Except at line ends, which parseAdf trims, so .ai/ cannot hold them.
+    // Except at line ends, which parseAdf trims.
     expect(decisions([code(`${flags} `)])).toEqual(['STAY']);
   });
 

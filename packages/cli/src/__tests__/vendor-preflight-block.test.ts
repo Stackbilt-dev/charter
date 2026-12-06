@@ -190,6 +190,7 @@ describe('the example answer', () => {
       testsByFile: [{ label: PREFLIGHT_EXAMPLE_FILE, tests: [candidate], unknown: null }],
       fresh: { available: false, head: null, branch: null, dirty: false, dirtyCount: 0, dirtyFiles: [], dirtyRequested: [], checkedLive: true },
       nextActions: [],
+      taskModules: [],
     } as unknown as Preflight;
     const printed = formatPreflight(manifest, ['core.adf', 'adf-dev.adf'], preflight, [PREFLIGHT_EXAMPLE_FILE]);
     for (const line of PREFLIGHT_EXAMPLE_LINES) expect(printed).toContain(line);
@@ -203,7 +204,7 @@ describe('the example answer', () => {
   it('quotes the "Nothing binds" words the CLI prints, and never makes preflight mandatory', () => {
     const printed = formatPreflight(
       { defaultLoad: [], onDemand: [] } as unknown as Manifest, [],
-      { rules: [], ceilings: [], unreadable: [], contract: { pinned: false } } as unknown as Preflight, ['a.txt'],
+      { rules: [], ceilings: [], unreadable: [], contract: { pinned: false }, taskModules: [] } as unknown as Preflight, ['a.txt'],
     );
     expect(printed[0]).toMatch(/^Nothing binds /);
     expect(BLOCK).toContain('"Nothing binds"');
