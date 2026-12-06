@@ -151,11 +151,20 @@ gitq() {
 
 # Git skips a hook that isn't executable. Make it executable only while
 # `git commit` runs, and put its mode back right after (and on any exit), so
-# what gets staged and committed never includes a mode change the script made.
+# the script stages files before its own chmod and the work tree keeps the
+# user's modes. A marker in the git dir records the chmod, so a run killed
+# mid-commit (SIGKILL, a tool timeout) is undone by the next run.
+HOOK_MARK="$(git rev-parse --git-dir)/smart-commit-hook-exec"
 HOOK_MADE_EXEC=0
 hook_exec_on() {
-  if [[ ! -x "$HOOK" ]] && chmod +x "$HOOK" 2>/dev/null && [[ -x "$HOOK" ]]; then
+  [[ ! -x "$HOOK" ]] || return 0
+  : > "$HOOK_MARK"
+  if chmod +x "$HOOK" 2>/dev/null; then
+    # Set whenever chmod succeeded: on a noexec mount -x stays false, but the
+    # mode bit still changed and must be put back.
     HOOK_MADE_EXEC=1
+  else
+    rm -f "$HOOK_MARK"
   fi
 }
 hook_exec_off() {
@@ -163,8 +172,25 @@ hook_exec_off() {
     chmod -x "$HOOK" 2>/dev/null || true
     HOOK_MADE_EXEC=0
   fi
+  rm -f "$HOOK_MARK"
 }
+if [[ -e "$HOOK_MARK" ]]; then
+  chmod -x "$HOOK" 2>/dev/null || true
+  rm -f "$HOOK_MARK"
+  echo "Put back $HOOK's mode: an earlier run stopped while it was made executable."
+fi
 trap hook_exec_off EXIT
+
+# The hook's mode differs from HEAD's but its content doesn't: say so, since an
+# older version of this script left it executable on every run.
+note_hook_mode_change() {
+  git rev-parse -q --verify HEAD >/dev/null || return 0
+  git ls-files --error-unmatch -- "$HOOK" >/dev/null 2>&1 || return 0
+  git -c core.fileMode=false diff HEAD --quiet -- "$HOOK" 2>/dev/null || return 0
+  ! git diff HEAD --quiet -- "$HOOK" 2>/dev/null || return 0
+  echo "Note: $HOOK's mode differs from HEAD (content unchanged), so this commit changes it."
+  echo "  If an earlier smart-commit.sh left it executable and you want it unchanged, run: chmod -x $HOOK"
+}
 commit_with_hook() {
   local rc=0
   hook_exec_on
@@ -180,6 +206,7 @@ if [[ "$MERGE" -eq 1 ]]; then
   fi
   git diff --check
   git diff --cached --check
+  note_hook_mode_change
   if [[ "$DRY_RUN" -eq 1 ]]; then
     echo '[DRY-RUN] Complete pending merge with tracked changes only:'
     git diff HEAD --name-only
@@ -222,6 +249,10 @@ done
 if [[ -n "$MESSAGE_FILE_REL" && -n "${CANDIDATE[$MESSAGE_FILE_REL]:-}" ]]; then
   unset 'CANDIDATE[$MESSAGE_FILE_REL]'
   echo "Not committing the message file: $MESSAGE_FILE_REL"
+fi
+
+if [[ -n "${CANDIDATE[$HOOK]:-}" ]]; then
+  note_hook_mode_change
 fi
 
 if [[ "${#CANDIDATE[@]}" -eq 0 ]]; then

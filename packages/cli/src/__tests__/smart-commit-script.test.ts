@@ -352,6 +352,21 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
       expect(hookRuns()).toBe(1);
       expect(hookExecBits()).toBe(0);
       expect(git('status', '--porcelain').trim()).toBe('');
+      expect(fs.existsSync(path.join(repo, '.git', 'smart-commit-hook-exec'))).toBe(false);
+    });
+
+    it('undoes the chmod of a run that was killed mid-commit (its marker is left)', () => {
+      fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o755);
+      fs.writeFileSync(path.join(repo, '.git', 'smart-commit-hook-exec'), '');
+      writeFile('packages/cli/src/a.ts', 'export const a = 8;\n');
+      const r = runScript('-m', 'fix(cli): eight');
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain("Put back .githooks/pre-commit's mode");
+      expect(committed()).toEqual(['packages/cli/src/a.ts']);
+      expect(modeOf('.githooks/pre-commit')).toBe('100644');
+      expect(hookRuns()).toBe(1);
+      expect(git('status', '--porcelain').trim()).toBe('');
+      expect(fs.existsSync(path.join(repo, '.git', 'smart-commit-hook-exec'))).toBe(false);
     });
 
     it("puts the hook's mode back when the hook fails the commit", () => {
@@ -368,6 +383,9 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
       fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o755);
       const r = runScript('-m', 'chore: track the hook as executable');
       expect(r.status, r.stderr).toBe(0);
+      // An older script version left it executable on every run: say what this commits.
+      expect(r.stdout).toContain("Note: .githooks/pre-commit's mode differs from HEAD (content unchanged)");
+      expect(r.stdout).toContain('chmod -x .githooks/pre-commit');
       expect(committed()).toEqual(['.githooks/pre-commit']);
       expect(modeOf('.githooks/pre-commit')).toBe('100755');
     });
