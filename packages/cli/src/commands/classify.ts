@@ -9,8 +9,32 @@ import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { heuristicClassify, determineRecommendation } from '@stackbilt/classify';
 
+/** Global flags that take a value (see run() in index.ts). */
+const GLOBAL_VALUE_FLAGS = new Set(['--format', '--config']);
+
+/**
+ * The words of the subject: every argument except flags and the values of
+ * `--format` and `--config`. Without dropping those values, `--format json`
+ * would add `json` to the subject and change the classification (#446).
+ * A quoted argument with whitespace is subject text even if it starts with `--`.
+ *
+ * run() reads each value with getFlag: the argument after the flag, even one
+ * that is itself a flag. So every argument after `--format` or `--config` is a
+ * value, and a value that is `--format` still has a value of its own:
+ * `--config --format json` sets the format to json, and `json` is not a word.
+ */
+export function classifySubject(args: string[]): string {
+  const values = new Set<number>();
+  args.forEach((arg, i) => {
+    if (GLOBAL_VALUE_FLAGS.has(arg) && i + 1 < args.length) values.add(i + 1);
+  });
+  return args
+    .filter((arg, i) => !values.has(i) && !(arg.startsWith('--') && !/\s/.test(arg)))
+    .join(' ');
+}
+
 export async function classifyCommand(options: CLIOptions, args: string[]): Promise<number> {
-  const subject = args.filter((a) => !a.startsWith('--')).join(' ');
+  const subject = classifySubject(args);
 
   if (!subject) {
     throw new CLIError(
