@@ -54,6 +54,7 @@
     "overrides": {
       "@hono/node-server": "2.1.6",
       "body-parser": "2.4.0",
+      "cross-spawn": "7.1.2",
       "esbuild": "0.28.1",
       "fast-uri": "4.2.3",
     "hono": "4.13.16",

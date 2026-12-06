@@ -142,13 +142,133 @@ if [[ ! -f ".githooks/pre-commit" ]]; then
   exit 1
 fi
 
-chmod +x .githooks/pre-commit 2>/dev/null || true
+HOOK=.githooks/pre-commit
 
 # Plain UTF-8 paths in listings (core.quotePath would C-quote them).
 gitq() {
   git -c core.quotePath=false "$@"
 }
 
+# Git skips a hook it cannot execute (no exec bit, or a noexec mount). Rather
+# than chmod the hook (a mode change in the work tree, which staging could then
+# commit), such a hook runs through executable wrappers, for that commit only:
+# `git -c core.hooksPath=<wrapper dir> commit`, the dir made in the git dir, or
+# in the temp dir when the git dir's mount is noexec. The work tree is never
+# touched. (Git passes that -c on to the hook in GIT_CONFIG_PARAMETERS, so a
+# git command inside the hook sees core.hooksPath as the wrapper dir.)
+HOOK_DIR=.githooks
+GIT_DIR_PATH="$(git rev-parse --git-dir)"
+has_exec_bit() {
+  # The mode bit itself (-x is false on a noexec mount even when it is set),
+  # of the file a symlink points to.
+  [[ -n "$(find -L "$1" -maxdepth 0 -perm -u=x 2>/dev/null)" ]]
+}
+# The hook's mode in the index (stage 0), or nothing.
+index_mode() {
+  git ls-files -s -- "$1" | awk '$3 == 0 { print $1; exit }'
+}
+HOOK_WRAP_DIR=''
+# Wrappers and dry-run indexes left in the git dir by a run that was killed
+# (an hour old: not a concurrent run's).
+find "$GIT_DIR_PATH" -maxdepth 1 \( -type d -name 'smart-commit-hooks.*' -o -type f -name 'smart-commit-index.*' \) -mmin +60 -exec rm -rf -- {} + 2>/dev/null || true
+# Make the wrappers in a new dir under $1; fails if they cannot run there.
+make_hook_wrappers() {
+  local hook name first prog arg
+  HOOK_WRAP_DIR="$(mktemp -d "$1/smart-commit-hooks.XXXXXX")" || return 1
+  for hook in "$HOOK_DIR"/*; do
+    [[ -f "$hook" ]] || continue
+    name="$(basename -- "$hook")"
+    # Only the hooks git would run with their exec bit: pre-commit, and any
+    # other hook that is executable on disk or tracked as 100755. A hook left
+    # non-executable on purpose stays disabled.
+    if [[ "$name" != 'pre-commit' ]] && ! has_exec_bit "$hook" \
+      && [[ "$(index_mode "$hook")" != '100755' ]]; then
+      continue
+    fi
+    first=''
+    IFS= read -r first < "$hook" || true
+    first="${first%$'\r'}"
+    prog='sh'
+    arg=''
+    if [[ "$first" == '#!'* ]]; then
+      # As the kernel reads a shebang: the interpreter, then at most one argument.
+      first="${first:2}"
+      first="${first#"${first%%[![:space:]]*}"}"
+      prog="${first%%[[:space:]]*}"
+      if [[ "$first" == *[[:space:]]* ]]; then
+        arg="${first#*[[:space:]]}"
+        arg="${arg#"${arg%%[![:space:]]*}"}"
+        arg="${arg%"${arg##*[![:space:]]}"}"
+      fi
+      [[ -n "$prog" ]] || prog='sh'
+    fi
+    # Run by the bash running this script; %q quotes each word for it.
+    {
+      printf '#!%s\n' "$BASH"
+      if [[ -n "$arg" ]]; then
+        printf 'exec %q %q %q "$@"\n' "$prog" "$arg" "$(pwd)/$hook"
+      else
+        printf 'exec %q %q "$@"\n' "$prog" "$(pwd)/$hook"
+      fi
+    } > "$HOOK_WRAP_DIR/$name" || return 1
+    chmod +x "$HOOK_WRAP_DIR/$name" || return 1
+  done
+  [[ -x "$HOOK_WRAP_DIR/pre-commit" ]]
+}
+remove_hook_wrappers() {
+  if [[ -n "$HOOK_WRAP_DIR" ]]; then
+    rm -rf -- "$HOOK_WRAP_DIR"
+    HOOK_WRAP_DIR=''
+  fi
+}
+trap remove_hook_wrappers EXIT
+commit_with_hook() {
+  local rc=0
+  if [[ -x "$HOOK" ]]; then
+    git commit "$@" || rc=$?
+  elif make_hook_wrappers "$GIT_DIR_PATH"     || { remove_hook_wrappers; make_hook_wrappers "${TMPDIR:-/tmp}"; }; then
+    git -c core.hooksPath="$HOOK_WRAP_DIR" commit "$@" || rc=$?
+    remove_hook_wrappers
+  else
+    remove_hook_wrappers
+    echo "Error: could not set up $HOOK to run (no executable wrapper in $GIT_DIR_PATH or ${TMPDIR:-/tmp}); not committing without it." >&2
+    rc=1
+  fi
+  return "$rc"
+}
+
+# This script never changes the hook's tracked mode. Older versions ran
+# chmod +x on it every run, so on Linux and macOS clones it is often executable
+# on disk while tracked as 100644 (and a clone can lose a 100755 hook's exec
+# bit). Staging would commit that: put the staged mode back to $1. Call it only
+# after staging: when the staged mode differs, update-index --chmod also
+# re-stages the hook's content from the work tree (a no-op when it matches).
+restore_hook_mode() {
+  local want="$1" have
+  [[ "$want" == '100644' || "$want" == '100755' ]] || return 0
+  have="$(index_mode "$HOOK")"
+  [[ ( "$have" == '100644' || "$have" == '100755' ) && "$have" != "$want" ]] || return 0
+  if [[ "$want" == '100755' ]]; then
+    git update-index --chmod=+x -- "$HOOK"
+  else
+    git update-index --chmod=-x -- "$HOOK"
+  fi
+}
+# The hook differs from the index only in its mode.
+hook_change_is_mode_only() {
+  git ls-files --error-unmatch -- "$HOOK" >/dev/null 2>&1 || return 1
+  [[ -f "$HOOK" ]] || return 1
+  git -c core.fileMode=false diff --quiet -- "$HOOK" 2>/dev/null || return 1
+  ! git diff --quiet -- "$HOOK" 2>/dev/null
+}
+note_hook_mode_kept() {
+  echo "Note: leaving out $HOOK's mode on disk, which differs from its tracked mode ($1);"
+  if [[ "$1" == '100644' ]]; then
+    echo "  this script never changes the hook's tracked mode (older versions of it left the hook executable: chmod -x $HOOK clears that)."
+  else
+    echo "  this script never changes the hook's tracked mode (the hook lost its exec bit on disk: chmod +x $HOOK restores it)."
+  fi
+}
 
 if [[ "$MERGE" -eq 1 ]]; then
   if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
@@ -157,9 +277,24 @@ if [[ "$MERGE" -eq 1 ]]; then
   fi
   git diff --check
   git diff --cached --check
+  # The hook's mode as the merge left it in the index (none while conflicted).
+  HOOK_MERGE_MODE="$(index_mode "$HOOK")"
+  if [[ -n "$HOOK_MERGE_MODE" ]] && hook_change_is_mode_only; then
+    note_hook_mode_kept "$HOOK_MERGE_MODE"
+  fi
   if [[ "$DRY_RUN" -eq 1 ]]; then
     echo '[DRY-RUN] Complete pending merge with tracked changes only:'
-    git diff HEAD --name-only
+    # Stage as the real run would, into a copy of the index.
+    DRY_INDEX="$(mktemp "$GIT_DIR_PATH/smart-commit-index.XXXXXX")"
+    cp "$(git rev-parse --git-path index)" "$DRY_INDEX"
+    # (set -e is off inside a subshell followed by ||: check each step.)
+    (
+      export GIT_INDEX_FILE="$DRY_INDEX"
+      git add -u || exit 1
+      restore_hook_mode "$HOOK_MERGE_MODE" || exit 1
+      git diff --cached --name-only HEAD || exit 1
+    ) || { rm -f -- "$DRY_INDEX"; exit 1; }
+    rm -f -- "$DRY_INDEX"
     if [[ -n "$CUSTOM_MESSAGE" ]]; then
       echo '[DRY-RUN] Message:'
       printf '%s\n' "$CUSTOM_MESSAGE" | sed 's/^/  | /'
@@ -168,10 +303,11 @@ if [[ "$MERGE" -eq 1 ]]; then
   fi
   # Include resolved tracked files, leaving unrelated untracked work alone.
   git add -u
+  restore_hook_mode "$HOOK_MERGE_MODE"
   if [[ -n "$CUSTOM_MESSAGE" ]]; then
-    printf '%s\n' "$CUSTOM_MESSAGE" | git commit -F -
+    commit_with_hook -F - <<<"$CUSTOM_MESSAGE"
   else
-    git commit --no-edit
+    commit_with_hook --no-edit
   fi
   exit 0
 fi
@@ -201,6 +337,12 @@ if [[ -n "$MESSAGE_FILE_REL" && -n "${CANDIDATE[$MESSAGE_FILE_REL]:-}" ]]; then
   echo "Not committing the message file: $MESSAGE_FILE_REL"
 fi
 
+HOOK_HEAD_MODE="$(index_mode "$HOOK")"
+if [[ -n "${CANDIDATE[$HOOK]:-}" ]] && hook_change_is_mode_only; then
+  unset 'CANDIDATE[$HOOK]'
+  note_hook_mode_kept "$HOOK_HEAD_MODE"
+fi
+
 if [[ "${#CANDIDATE[@]}" -eq 0 ]]; then
   echo 'No unstaged or untracked changes found.'
   exit 0
@@ -214,8 +356,17 @@ is_substantive_change() {
   fi
 
   if git ls-files --error-unmatch -- "$file" >/dev/null 2>&1; then
-    git diff -w --quiet -- "$file"
-    [[ "$?" -ne 0 ]]
+    # Content first, modes ignored: older git ignores a mode-only change under
+    # -w and newer git doesn't.
+    if ! git -c core.fileMode=false diff -w --quiet -- "$file"; then
+      return 0
+    fi
+    # The hook's mode is never committed (see restore_hook_mode).
+    [[ "$file" != "$HOOK" ]] || return 1
+    # A mode change (e.g. chmod +x) is substantive on every git.
+    local summary
+    summary="$(gitq diff --summary -- "$file")"
+    [[ "$summary" == *' mode change '* ]]
     return
   fi
 
@@ -366,6 +517,7 @@ if [[ -n "$CUSTOM_MESSAGE" ]]; then
   done
   mapfile -t files < <(printf '%s' "$ALL_FILES" | sed '/^$/d')
   git add -A -- "${files[@]}"
+  restore_hook_mode "$HOOK_HEAD_MODE"
   if git diff --cached --quiet; then
     git reset -q -- "${files[@]}"
     echo 'Nothing to commit after staging.'
@@ -382,7 +534,7 @@ if [[ -n "$CUSTOM_MESSAGE" ]]; then
   else
     echo
     echo "Creating commit: $(printf '%s\n' "$CUSTOM_MESSAGE" | head -n 1)"
-    if ! printf '%s\n' "$CUSTOM_MESSAGE" | git commit -F -; then
+    if ! commit_with_hook -F - <<<"$CUSTOM_MESSAGE"; then
       git reset -q -- "${files[@]}"
       echo 'Error: commit failed (see above); changes were unstaged, fix and rerun.' >&2
       exit 1
@@ -403,6 +555,7 @@ for group in "${GROUP_ORDER_FOR_COMMITS[@]}"; do
   fi
 
   git add -A -- "${files[@]}"
+  restore_hook_mode "$HOOK_HEAD_MODE"
 
   if git diff --cached --quiet; then
     git reset -q -- "${files[@]}"
@@ -419,7 +572,7 @@ for group in "${GROUP_ORDER_FOR_COMMITS[@]}"; do
   else
     echo
     echo "Creating commit: $msg"
-    if ! git commit -m "$msg"; then
+    if ! commit_with_hook -m "$msg"; then
       git reset -q -- "${files[@]}"
       echo "Error: commit failed (see above); this group's changes were unstaged, fix and rerun." >&2
       if [[ "$COMMITS_MADE" -gt 0 ]]; then
