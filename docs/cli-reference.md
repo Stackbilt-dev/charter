@@ -279,6 +279,23 @@ existing repo's build on upgrade. The check reads only the git index (never the
 filesystem), so it behaves identically on case-sensitive and case-insensitive
 checkouts, and it is skipped under `--adf-only` and outside a git repository.
 
+`charter context-refresh` rewrites `.ai/context.adf` and
+`.ai/context.snapshot.json` on every run, and Claude Code's prompt hook runs it
+on every prompt. A repo that has committed them gets a dirty tree on every
+prompt, and the committed copies go stale. The `generated context tracking`
+check reads the git index for both files and, when either is tracked, names it
+with the same two-step remedy: add the file names to `.ai/.gitignore` (or any
+`.gitignore` already covering them), *then* `git rm --cached` them. The files
+stay on disk, so `charter_context` keeps working. A tracked `context.adf` whose
+staged content isn't the generated snapshot is a module you wrote, and is never
+flagged. Like the telemetry check this is `INFO`, never fails CI, and is skipped
+outside a git repository; unlike it, it also runs under `--adf-only`.
+
+`charter adf init` and `charter bootstrap` write `.ai/.gitignore` with both file
+names (appending only missing lines to an existing one), and say so in their
+output. `context.adf` is left out when a hand-written module of that name is
+on disk.
+
 #### Source LOC budgets (god-object drift)
 
 The ADF `entry_loc` metric only caps the single entry file. To stop *other*

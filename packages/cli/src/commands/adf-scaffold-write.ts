@@ -20,6 +20,7 @@ import * as crypto from 'node:crypto';
 import type { CLIOptions } from '../index';
 import { CLIError } from '../index';
 import { registerManifestModules } from './adf-manifest-register';
+import { ensureGeneratedContextGitignore, GENERATED_CONTEXT_FILES } from './generated-context';
 import { readVendorRecord, recordVendorModes } from './adf-vendor';
 import { dropRecordEntries, POPULATE_RECORD_FILE } from './adf-populate-record';
 import {
@@ -65,6 +66,8 @@ export interface ScaffoldWriteResult {
   replacedText: Map<string, string>;
   lockExisted: boolean;
   lockWritten: boolean;
+  /** Whether `<aiDir>/.gitignore` was created or had entries appended (#474). */
+  gitignore: 'created' | 'updated' | null;
 }
 
 export type ResetConfirmation =
@@ -259,6 +262,19 @@ export function writeAdfScaffolds(opts: ScaffoldWriteOptions): ScaffoldWriteResu
   }
   if (lockWritten) files.push(`${prefix}.adf.lock`);
 
+  // Keep context-refresh's output out of git (#474). Never fails the scaffold run.
+  let gitignore: 'created' | 'updated' | null = null;
+  try {
+    const g = ensureGeneratedContextGitignore(aiDir);
+    if (g !== 'present') {
+      gitignore = g;
+      files.push(`${prefix}.gitignore`);
+    }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    warnings.push(`Could not write ${prefix}.gitignore (${msg}); add ${GENERATED_CONTEXT_FILES.join(' and ')} to it by hand so context-refresh output stays out of git.`);
+  }
+
   if (priorRecord.size > 0) {
     const entries = [...priorRecord].sort((a, b) => a[1].index - b[1].index).map(([file, { mode: m }]) => ({ file, mode: m }));
     recordVendorModes(manifestPath, entries, 'add-if-absent', { onWarning: w => warnings.push(w) });
@@ -272,6 +288,7 @@ export function writeAdfScaffolds(opts: ScaffoldWriteOptions): ScaffoldWriteResu
     replacedText,
     lockExisted,
     lockWritten,
+    gitignore,
   };
 }
 
@@ -357,11 +374,19 @@ export async function gateReset(
 }
 
 /** A run's scaffold names split into written and not written (`.adf.lock` last), as adf init reports them. */
+/** Text line for a written `<aiDir>/.gitignore` (#474), or null. */
+export function gitignoreReportLine(w: ScaffoldWriteResult, prefix: string): string | null {
+  if (!w.gitignore) return null;
+  const verb = w.gitignore === 'created' ? 'Created' : 'Added entries to';
+  return `  ${verb} ${prefix}.gitignore (keeps context-refresh output out of git)`;
+}
+
 export function splitWritten(w: ScaffoldWriteResult, scaffolds: ScaffoldSpec[]): { written: string[]; notWritten: string[] } {
   const wrote = (o: ScaffoldOutcome): boolean => o.kind === 'created' || o.kind === 'merged' || o.kind === 'replaced';
   const written = scaffolds.filter((_s, i) => wrote(w.scaffolds[i])).map(s => s.name);
   const notWritten = scaffolds.filter((_s, i) => !wrote(w.scaffolds[i])).map(s => s.name);
   (w.lockWritten ? written : notWritten).push('.adf.lock');
+  if (w.gitignore) written.push('.gitignore');
   return { written, notWritten };
 }
 
@@ -395,6 +420,8 @@ export function reportScaffoldRun(
       : `  Reset ${prefix} to the preset template (--reset-adf); each backup holds what its file lost:`);
     for (const line of scaffoldReportLines(w.scaffolds, mode, w.replacedText)) console.log(line);
     if (w.lockWritten) console.log(`  Created ${prefix}.adf.lock`);
+    const ignoreLine = gitignoreReportLine(w, prefix);
+    if (ignoreLine) console.log(ignoreLine);
     for (const line of laterLines) console.log(line);
     for (const warning of w.warnings) console.log(`  Warning: ${warning}`);
   }

@@ -37,7 +37,7 @@ import {
 import { PatchOperationArraySchema } from '../schemas/patch-ops';
 import { tryEnsureBackupGitignore } from './adf-scaffold-merge';
 import type { ScaffoldMode } from './adf-scaffold-merge';
-import { gateReset, reportScaffoldRun, splitWritten, writeAdfScaffolds } from './adf-scaffold-write';
+import { gateReset, gitignoreReportLine, reportScaffoldRun, splitWritten, writeAdfScaffolds } from './adf-scaffold-write';
 import type { ResetConfirmation, ScaffoldSpec } from './adf-scaffold-write';
 
 // Re-export named-scaffold registry for programmatic consumers and tests.
@@ -474,6 +474,7 @@ async function adfInit(options: CLIOptions, args: string[]): Promise<number> {
     for (const file of moduleFiles) {
       console.log(`    .ai/${file.padEnd(19)}\u2014 Domain-specific rules (on-demand)`);
     }
+    if (w.gitignore) console.log(`    .ai/.gitignore      \u2014 Keeps context-refresh output out of git`);
     if (skippedFiles.length > 0) {
       console.log('');
       console.log('  Skipped (already exist \u2014 --force merges the template in, --reset-adf replaces them):');

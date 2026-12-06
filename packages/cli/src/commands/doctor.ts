@@ -6,7 +6,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { stripGeneratedPointerSession } from './generated-context';
+import { GENERATED_CONTEXT_FILES, isGeneratedContextModule, stripGeneratedPointerSession } from './generated-context';
 import { withoutPreflightLines } from './preflight-block';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
@@ -138,6 +138,54 @@ function checkTelemetryTracking(configPath: string): DoctorResult['checks'][numb
       + `\n    2. Run: git rm -r --cached "${telemetryDir}"`
       + `\n    The file stays on disk, so "charter telemetry report" keeps working.`,
   };
+}
+
+/**
+ * Check whether `context-refresh`'s output is tracked by git (#474). Both
+ * files are rewritten on every refresh (Claude Code's hook runs one per
+ * prompt), so a tracked copy dirties the tree on every prompt and goes stale.
+ * A tracked `context.adf` whose staged content is not the generated snapshot
+ * is a hand-authored module and is left alone. Index only, like telemetry.
+ */
+function checkGeneratedContextTracking(aiDir: string): DoctorResult['checks'][number] | undefined {
+  const label = aiDir.replace(/\\/g, '/');
+  const paths = GENERATED_CONTEXT_FILES.map(f => `${label}/${f}`);
+  let tracked: string[];
+  try {
+    tracked = runGit(['ls-files', '--', ...paths])
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(Boolean)
+      .filter(f => !f.endsWith('/context.adf') || isGeneratedContextModuleSafe(runGit(['show', `:./${f}`])));
+  } catch {
+    return undefined;
+  }
+
+  if (tracked.length === 0) {
+    return { name: 'generated context tracking', status: 'PASS', details: `${paths.join(' and ')} are not tracked by git.` };
+  }
+
+  // INFO, not WARN, for the reason given in checkTelemetryTracking: a repo
+  // that committed these before this check existed must not fail CI on upgrade.
+  // The ignore entry comes first, so the next "git add -A" can't re-stage them.
+  return {
+    name: 'generated context tracking',
+    status: 'INFO',
+    details: `${tracked.length} generated context file(s) tracked by git: ${tracked.join(', ')}`
+      + `\n    "charter context-refresh" rewrites them on every run, so the tree turns dirty and the committed copies go stale.`
+      + `\n    1. Make sure they are ignored: add ${tracked.map(f => f.slice(label.length + 1)).join(' and ')} to ${label}/.gitignore`
+      + `\n       (or any .gitignore already covering them), or step 2 is undone by the next "git add -A".`
+      + `\n    2. Run: git rm --cached ${tracked.map(f => `"${f}"`).join(' ')}`
+      + `\n    The files stay on disk, so "charter_context" keeps working.`,
+  };
+}
+
+function isGeneratedContextModuleSafe(content: string): boolean {
+  try {
+    return isGeneratedContextModule('context.adf', content);
+  } catch {
+    return false;
+  }
 }
 
 // ============================================================================
@@ -534,6 +582,11 @@ export async function doctorCommand(options: CLIOptions, args: string[] = []): P
     status: hasManifest ? 'PASS' : 'WARN',
     details: hasManifest ? `${manifestPath} exists.` : `${manifestPath} not found. Run: charter adf init`,
   });
+
+  if (inGitRepo) {
+    const contextCheck = checkGeneratedContextTracking(aiDir);
+    if (contextCheck) checks.push(contextCheck);
+  }
 
   if (hasManifest) {
     try {
