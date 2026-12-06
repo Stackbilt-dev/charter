@@ -16,7 +16,7 @@ import {
   parseManifest,
   parseMarkdownSections,
   classifyElement,
-  exactDuplicateKey,
+  sectionItemKeys,
   buildMigrationPlan,
 } from '@stackbilt/adf';
 import type { AdfDocument, PatchOperation, MigrationItem, MigrationPlan, TriggerMap } from '@stackbilt/adf';
@@ -136,6 +136,7 @@ export async function adfMigrateCommand(options: CLIOptions, args: string[]): Pr
 
   const results: SourceMigrationResult[] = [];
   const plannedModules = new Set<string>();
+  const seen = new Set<string>(); // dedupe: one copy a run, across every source (#448)
 
   for (const source of sources) {
     if (leftAlone.has(source)) {
@@ -144,7 +145,7 @@ export async function adfMigrateCommand(options: CLIOptions, args: string[]): Pr
       results.push({ source, skipped: true, skipReason: detail, lineCount, sectionCount: 0, actions: [{ type: 'SKIP', target: source, detail }], registrations: [] });
       continue;
     }
-    const result = migrateSource(source, aiDir, mergeStrategy, dryRun, noBackup, keepSummary, options, coexist);
+    const result = migrateSource(source, aiDir, mergeStrategy, dryRun, noBackup, keepSummary, options, coexist, seen);
     if (dryRun) dedupePlannedRegistrations(result, plannedModules);
     results.push(result);
   }
@@ -253,6 +254,7 @@ export function migrateSource(
   keepSummary: boolean,
   options: CLIOptions,
   coexist: boolean = true,
+  seen: Set<string> = new Set(),
 ): SourceMigrationResult {
   const fullPath = path.resolve(sourcePath);
   if (!fs.existsSync(fullPath)) {
@@ -390,7 +392,6 @@ export function migrateSource(
       fs.mkdirSync(aiDir, { recursive: true });
 
       // Merge into ADF modules
-      const seen = new Set<string>();
       for (const [module, sectionGroups] of Object.entries(moduleGroups)) {
         const modulePath = path.join(aiDir, module);
         applyMigrationToModule(modulePath, sectionGroups, mergeStrategy, seen);
@@ -462,6 +463,8 @@ function applyMigrationToModule(
   }
 
   const ops: PatchOperation[] = [];
+  // dedupe: what the module holds counts as seen, in a text section too (#448)
+  if (mergeStrategy === 'dedupe') for (const key of doc.sections.flatMap(sectionItemKeys)) seen.add(key);
 
   for (const [sectionKey, items] of Object.entries(sectionGroups)) {
     const existingSection = doc.sections.find(s => s.key === sectionKey);
@@ -489,12 +492,8 @@ function applyMigrationToModule(
         content: { type: 'list', items: existingText ? [existingText, ...newItems] : newItems },
       });
     } else {
-      // Add individual bullets to existing list/map section; dedupe skips what it has
-      const content = existingSection.content;
-      const existing = new Set(mergeStrategy === 'dedupe' && content.type === 'list' ? content.items.map(exactDuplicateKey) : []);
+      // Add individual bullets to existing list/map section
       for (const formatted of newItems) {
-        if (existing.has(exactDuplicateKey(formatted))) continue;
-
         if (mergeStrategy === 'replace') {
           // Replace strategy: skip adds to existing sections (they get replaced below)
           continue;

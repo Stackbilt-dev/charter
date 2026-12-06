@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { formatAdf } from '../formatter';
 import { parseAdf } from '../parser';
 import { applyPatches } from '../patcher';
-import { buildMigrationPlan, exactDuplicateKey, isDuplicateItem, isExactDuplicate } from '../content-classifier';
+import { buildMigrationPlan, exactDuplicateKey, isDuplicateItem, isExactDuplicate, sectionItemKeys } from '../content-classifier';
 import { parseMarkdownSections } from '../markdown-parser';
 import type { MarkdownElement } from '../markdown-parser';
 
@@ -77,6 +77,56 @@ describe('formatAdf keeps every line of a text section', () => {
 
   it('still collapses repeated list markers', () => {
     expect(reformat('ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  - - - Product\n')).toBe('ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  - Product\n');
+  });
+
+  it('trims a fence cut short by a less-indented line on the first rewrite, so adf fmt --write is done in one pass', () => {
+    const text = 'ADF: 0.1\n\nNOTES:\n  Example:\n\t```sh\n  make build   \n  done\n\nSTATE:\n  CURRENT: x\n';
+    const once = reformat(text);
+    expect(once).toContain('  make build\n');
+    expect(reformat(once)).toBe(once);
+  });
+});
+
+// ============================================================================
+// Property: one adf fmt --write is a fixed point
+// ============================================================================
+
+describe('property: formatAdf(parseAdf(x)) is a fixed point', () => {
+  let seed = 448;
+  const rnd = (): number => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const pick = <T>(a: readonly T[]): T => a[Math.floor(rnd() * a.length)];
+  const indent = (): string => pick(['', ' ', '  ', '   ', '    ', '\t', '\t  ', '      ']);
+  const fence = (): string => pick(['```', '~~~', '````']);
+  const LINES: Array<() => string> = [
+    () => `  - item ${pick(['', '  ', ' \t'])}`,
+    () => `${indent()}continued ${pick(['', '   '])}`,
+    () => `${indent()}${fence()}${pick(['', 'sh', ' py'])}`,
+    () => `${indent()}- ${fence()}sh`,
+    () => `${indent()}code   x  ${pick(['', ' ', '\t'])}`,
+    () => `  KEY: value${pick(['', '  '])}`,
+    () => '  m_x: 3 / 10 [lines]',
+    () => `${indent()}<!-- note -->${pick(['', '  '])}`,
+    () => `${indent()}| a | b |  `,
+    () => pick(['', '  ', '\t']),
+    () => 'plain at column 0  ',
+    () => 'IMPORTANT: header-like',
+  ];
+  const HEADERS = ['CONTEXT:', '\u{1F4CB} CONTEXT [advisory]:', 'NOTES: inline', 'STATE:', 'DEFAULT_LOAD: core.adf', 'CONSTRAINTS:'];
+
+  it('for random sections with tabs, unclosed and cut-short fences, and trailing spaces', () => {
+    const failures: string[] = [];
+    for (let t = 0; t < 1500; t++) {
+      const parts = ['ADF: 0.1', ''];
+      for (let s = 0; s < 1 + Math.floor(rnd() * 3); s++) {
+        parts.push(pick(HEADERS));
+        for (let i = 0; i < Math.floor(rnd() * 7); i++) parts.push(pick(LINES)());
+        parts.push('');
+      }
+      const text = parts.join(rnd() < 0.3 ? '\r\n' : '\n');
+      const once = reformat(text);
+      if (reformat(once) !== once) failures.push(JSON.stringify(text));
+    }
+    expect(failures.slice(0, 3)).toEqual([]);
   });
 });
 
@@ -255,6 +305,23 @@ describe('buildMigrationPlan drops only exact duplicates', () => {
     const doc = parseAdf('ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  - ~~~yaml\n    PORT: 3000\n    ~~~\n  - Other\n');
     const p = buildMigrationPlan([{ heading: 'Notes', elements: [code('PORT: 3000', 'yaml', '~~~'), code('PORT: 3001', 'yaml', '~~~')] }], doc);
     expect(p.items.map(i => i.classification.decision)).toEqual(['STAY', 'MIGRATE']);
+  });
+
+  // 2.x tidy wrote code at column 0: the parser cannot tell how far its lines were indented.
+  it('never counts code in the 2.x layout as a duplicate, whichever way the indents differ', () => {
+    const old = parseAdf('ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  - ```py\ndef deploy():\n    run()\n  cleanup()\n```\n');
+    for (const body of ['def deploy():\n  run()\ncleanup()', 'def deploy():\n    run()\n  cleanup()']) {
+      expect(sectionItemKeys(old.sections[0])).not.toContain(exactDuplicateKey(`\`\`\`py\n${body}\n\`\`\``));
+    }
+    const p = buildMigrationPlan([{ heading: 'Deploy', elements: [
+      code('def deploy():\n  run()\ncleanup()', 'py'),
+      code('def deploy():\n    run()\n  cleanup()', 'py'),
+    ] }], old);
+    expect(p.items.map(i => i.classification.decision)).toEqual(['MIGRATE', 'MIGRATE']);
+    // The layout written since 3.0.0 still finds its duplicate.
+    const now = parseAdf('ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  - ```py\n    def deploy():\n        run()\n      cleanup()\n    ```\n  - Other\n');
+    const q = buildMigrationPlan([{ heading: 'Deploy', elements: [code('def deploy():\n    run()\n  cleanup()', 'py')] }], now);
+    expect(q.items.map(i => i.classification.decision)).toEqual(['STAY']);
   });
 });
 

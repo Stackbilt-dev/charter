@@ -7,7 +7,7 @@
 
 import { findCodeFences } from './code-fence';
 import type { MarkdownSection, MarkdownElement } from './markdown-parser';
-import type { AdfDocument } from './types';
+import type { AdfDocument, AdfSection } from './types';
 
 // ============================================================================
 // Types
@@ -526,7 +526,8 @@ export function isExactDuplicate(existing: string, candidate: string): boolean {
 /**
  * The items of an .adf text section, as tidy and migrate write them when an
  * item spans lines: each `- ` line at the start of a line begins one, unless
- * it is inside a code fence. Text before the first `- ` line is an item too.
+ * it is inside a code fence; it keeps its `- `. Text before the first `- ` line
+ * is an item too.
  */
 function textSectionItems(value: string): string[] {
   const lines = value.split('\n');
@@ -537,7 +538,26 @@ function textSectionItems(value: string): string[] {
     if (items.length === 0 || (!inBody[i] && /^- /.test(line))) items.push([]);
     items[items.length - 1].push(line);
   });
-  return items.map(item => item.join('\n').replace(/^- /, ''));
+  return items.map(item => item.join('\n'));
+}
+
+/**
+ * The exactDuplicateKey of each item an .adf section holds: its list items, or
+ * a text section's whole text and each item in it (#448). A `- ` item of code
+ * whose later lines sit left of its text, as 2.x tidy wrote code at column 0,
+ * gets no key: the parser cannot tell how far those lines were indented, so it
+ * is never a duplicate.
+ */
+export function sectionItemKeys(section: AdfSection): string[] {
+  if (section.content.type === 'list') return section.content.items.map(exactDuplicateKey);
+  if (section.content.type !== 'text') return [];
+  const keys = [exactDuplicateKey(section.content.value)];
+  for (const item of textSectionItems(section.content.value)) {
+    const text = item.replace(/^- /, '');
+    if (text !== item && FENCE_OPEN_RE.test(text.split('\n')[0]) && /\n(?! {2}|\n|$)/.test(text)) continue;
+    keys.push(exactDuplicateKey(text));
+  }
+  return keys;
 }
 
 /** The element as an .adf item holds it: a code block in its fences. */
@@ -575,19 +595,7 @@ export function buildMigrationPlan(
   const items: MigrationItem[] = [];
 
   // Collect existing ADF content for dedup, keyed as isExactDuplicate compares
-  const existingItems = new Set<string>();
-  if (existingAdf) {
-    for (const section of existingAdf.sections) {
-      if (section.content.type === 'list') {
-        for (const item of section.content.items) {
-          existingItems.add(exactDuplicateKey(item));
-        }
-      } else if (section.content.type === 'text') {
-        existingItems.add(exactDuplicateKey(section.content.value));
-        for (const item of textSectionItems(section.content.value)) existingItems.add(exactDuplicateKey(item));
-      }
-    }
-  }
+  const existingItems = new Set((existingAdf?.sections ?? []).flatMap(sectionItemKeys));
 
   for (const section of sections) {
     for (const element of section.elements) {

@@ -1338,10 +1338,11 @@ function runMigratePhase(
       };
     }
 
-    // Auto-migrate with --yes
+    // Auto-migrate with --yes; dedupe keeps one copy a run, across every source (#448)
+    const seen = new Set<string>();
     const results: SourceMigrationResult[] = [];
     for (const source of sources) {
-      const result = migrateSource(source, aiDir, 'dedupe', false, false, false, options);
+      const result = migrateSource(source, aiDir, 'dedupe', false, false, false, options, true, seen);
       results.push(result);
     }
 

@@ -205,6 +205,31 @@ describe('near-duplicates', () => {
     expect(ai().split('Always review migrations by hand.')).toHaveLength(2);
   });
 
+  it('adf migrate writes a code block once across two vendor files, and not again on a later run', async () => {
+    const body = '# Project\n\n## Deploy\n\n- Always run the smoke check first.\n\n~~~sh\nwrangler deploy --env staging\n~~~\n';
+    write('CLAUDE.md', body);
+    write('AGENTS.md', body);
+    expect(await adfCommand(TEXT, ['migrate', '--merge-strategy', 'dedupe', '--no-backup'])).toBe(0);
+    expect(ai().split('wrangler deploy --env staging')).toHaveLength(2);
+    expect(ai().split('Always run the smoke check first.')).toHaveLength(2);
+    // A later run into the same text section adds nothing it already holds.
+    write('GEMINI.md', body);
+    expect(await adfCommand(TEXT, ['migrate', '--source', 'GEMINI.md', '--merge-strategy', 'dedupe', '--no-backup'])).toBe(0);
+    expect(ai().split('wrangler deploy --env staging')).toHaveLength(2);
+  });
+
+  // 2.x tidy wrote code at column 0, so the parser cannot tell how far its lines were indented.
+  it.each([
+    ['a different program', 'def deploy():\n  run()\ncleanup()'],
+    ['the same text', 'def deploy():\n    run()\n  cleanup()'],
+  ])('moves code from the vendor file when .ai/ holds it in the 2.x layout: %s', async (_name, inVendor) => {
+    write('.ai/infra.adf', 'ADF: 0.1\n\n📋 CONTEXT [advisory]:\n  - ```py\ndef deploy():\n    run()\n  cleanup()\n```\n');
+    write('CLAUDE.md', `${CLAUDE_OLD}\n## Deploy\n\n\`\`\`py\n${inVendor}\n\`\`\`\n`);
+    await tidy('CLAUDE.md');
+    expect(ai()).toContain(`\`\`\`py\n    ${inVendor.replace(/\n/g, '\n    ')}\n    \`\`\``);
+    expect(read('CLAUDE.md')).not.toContain('def deploy');
+  });
+
   it.each([['as written'], ['after adf fmt --write'], ['with CRLF']])('does not count the generated context.adf as the user\'s text, %s', async how => {
     const generated = ['ADF: 0.1', 'ROLE: Live session snapshot for warm-start context', '', 'STATE:', '  GENERATED_AT: 2026-01-01T00:00:00.000Z', '  EXPIRES_AT: 2026-01-01T01:00:00.000Z', '  SOURCES_REQUESTED: git', '  SOURCES_USED: git', '  REPO_ROOT: repo', '', 'OPEN_WORK:', '  - none', '', 'RECENT_ACTIVITY:', '  - none', '', 'PENDING_DECISIONS:', '  - none', '', 'WARNINGS:', '  - Always review migrations by hand.', ''].join('\n');
     write('.ai/context.adf', how === 'with CRLF' ? generated.replace(/\n/g, '\r\n') : generated);

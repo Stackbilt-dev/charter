@@ -165,11 +165,11 @@ console.log(result.moduleBudgetOverruns); // modules exceeding their per-module 
 
 ### `parseAdf(input: string): AdfDocument`
 
-Tolerant parser that handles messy LLM output. Strips emoji decorations, normalizes line endings, auto-detects content types (text, list, map, metric). Defaults to version `0.1` if version line is missing. Parses `[load-bearing]` and `[advisory]` weight annotations on section headers. Trailing whitespace is trimmed from every line except inside a closed code fence, where it is part of the code. A line such as `IMPORTANT: text` at the start of a line is still read as a section header. When a header has text after its colon and a list, map or metric body, the text is kept in `inline` on the section, never among the items (before 3.0.0 it was dropped).
+Tolerant parser that handles messy LLM output. Strips emoji decorations, normalizes line endings, auto-detects content types (text, list, map, metric). Defaults to version `0.1` if version line is missing. Parses `[load-bearing]` and `[advisory]` weight annotations on section headers. Trailing whitespace is trimmed from every line except inside a code fence with its own closing line, where it is part of the code (a fence cut short by a less-indented line does not count). A line such as `IMPORTANT: text` at the start of a line is still read as a section header. When a header has text after its colon and a list, map or metric body, the text is kept in `inline` on the section, never among the items (before 3.0.0 it was dropped).
 
 ### `formatAdf(doc: AdfDocument): string`
 
-Strict emitter producing canonical ADF. Sorts sections by canonical key order, auto-injects standard emoji decorations when missing, uses 2-space indent for body content. Emits weight annotations and metric entries in canonical form, and collapses repeated list markers (`- - - X` becomes `X`). A text section keeps every line, HTML comments and table rows included, so reformatting keeps a fenced code block in it byte for byte. A list item or map value that spans lines has every later line written two more spaces in, which `parseAdf` takes off again, so the item reads back exactly as written and a line such as `IMPORTANT: text` in it is not read back as a section; a lone `\r` counts as a line break. A later line of a map value that reads `KEY: value` reads back as an entry of its own. A section's `inline` text is written after the header's colon. Before 3.0.0 the formatter deleted HTML comments and table rows from text sections.
+Strict emitter producing canonical ADF. Sorts sections by canonical key order, auto-injects standard emoji decorations when missing, uses 2-space indent for body content. Emits weight annotations and metric entries in canonical form, and collapses repeated list markers (`- - - X` becomes `X`). A text section keeps every line, HTML comments and table rows included, so reformatting keeps a fenced code block in it byte for byte. A list item or map value that spans lines has every later line written two more spaces in, which `parseAdf` takes off again, so the item reads back exactly as written and a line such as `IMPORTANT: text` in it is not read back as a section; a lone `\r` counts as a line break. A later line of a map value that reads `KEY: value` reads back as an entry of its own. A section's `inline` text is written after the header's colon when its content is a list, map or metric, and not when it is text (after `applyPatches` replaced the content with text, for example). Before 3.0.0 the formatter deleted HTML comments and table rows from text sections.
 
 ### `applyPatches(doc: AdfDocument, ops: PatchOperation[]): AdfDocument`
 
@@ -232,6 +232,10 @@ What `isExactDuplicate` compares; use it to look items up in a `Set`. Line endin
 - An item that opens with a code fence is code and must match line for line. Only the fence characters (```` ``` ````, `~~~`, longer fences) and the indent its list item gives every line after the first are ignored; that indent is read from the closing fence, and is at most the two spaces of `- `. So code that differs in indentation, tabs or spacing is not a duplicate.
 - Any other item on more than one line keeps the indent of every later line; only line ends are trimmed.
 - One line of prose has every run of whitespace made one space, except inside a `` `code span` ``.
+
+### `sectionItemKeys(section: AdfSection): string[]`
+
+The `exactDuplicateKey` of each item a section holds: its list items, or a text section's whole text and each `- ` item in it (a code fence's lines never start one). This is what `buildMigrationPlan` compares against. A `- ` item of code whose later lines sit left of its text, as 2.x tidy wrote code at column 0, gets no key: reading the file back cannot tell how far those lines were indented, so it is never a duplicate. Map and metric sections have none.
 
 ## AST Types
 
