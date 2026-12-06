@@ -76,7 +76,7 @@ export async function surfaceCommand(options: CLIOptions, args: string[]): Promi
   console.log(`  routes:  ${surface.summary.routeCount}`);
   const outOfScope = surface.routes.filter((r) => (r.scope ?? 'implemented') !== 'implemented');
   if (outOfScope.length > 0) {
-    console.log(`           ${surface.routes.length - outOfScope.length} implemented; not served by this project: ${describeScopeCounts(outOfScope)}`);
+    console.log(`           ${surface.routes.length - outOfScope.length} implemented; likely not served: ${describeScopeCounts(outOfScope)}`);
   }
   console.log(`  tables:  ${surface.summary.schemaTableCount}`);
   console.log('');

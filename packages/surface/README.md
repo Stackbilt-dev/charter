@@ -52,13 +52,14 @@ console.log(result.summary);
 //   routesByScope: { implemented: 78, generated: 17 } }
 ```
 
-Every route and table carries a `scope`. Only `implemented` results are what
-the project serves: `generated` routes are registrations inside a string or
-template literal (code a scaffold or generator emits), and `fixture`, `example`
-and `template` results come from files under those directories (see
-`classifyPathScope` below). Nothing is dropped, so `routeCount` still counts
-every route; filter on `scope` to get the endpoints. `excludeGlobs` still
-removes paths from the scan entirely.
+Every route and table carries a `scope`, a heuristic for whether the project
+serves it. `generated` routes are registrations inside a string or template
+literal (code a scaffold or generator emits), and `fixture`, `example` and
+`template` results come from files in those directories at the root or a
+package root (see `classifyPathScope` below). Anything but `implemented` means
+"likely not served", not proof, so nothing is dropped: `routeCount` still
+counts every route, and you filter on `scope` to get the likely endpoints.
+`excludeGlobs` still removes paths from the scan entirely.
 
 The lower-level primitives are still exported for callers that don't need
 the schema layer:
@@ -89,7 +90,7 @@ Scans a project directory and returns its full API surface (routes + schemas).
 
 **Returns:** `{ root, routes, schemas, summary }`
 
-Automatically ignores `node_modules`, `dist`, `build`, `.git`, `.next`, `.turbo`, `.wrangler`, `coverage`, `__tests__`, `__mocks__`, `__fixtures__`, and all `*.test.*` / `*.spec.*` files.
+Automatically ignores `node_modules`, `dist`, `build`, `.git`, `.next`, `.turbo`, `.wrangler`, `.claude`, `coverage`, `__tests__`, `__mocks__`, `__fixtures__`, and all `*.test.*` / `*.spec.*` files.
 
 ### `extractRoutes(source: string, filePath: string): Route[]`
 
@@ -101,13 +102,13 @@ Extracts HTTP routes from a single source file.
 - Framework import detection: Hono, Express, itty-router
 - Strips block and line comments before scanning (jsdoc examples don't match)
 - Requires route paths to start with `/` to avoid matching unrelated method calls like `list.post(item)`
-- Scopes a registration that sits inside a string or template literal as `generated` (quoted strings end at the line, `${...}` interpolations and regex literals are handled, so a stray quote cannot turn the rest of the file into a string)
+- Scopes a registration as `generated` only on firm evidence: it sits inside a string or template literal that opens and closes on its own line, or inside a multi-line template literal that the whole-file scan closed cleanly, that opens where an expression starts (after `=`, `(`, `,`, `:`, `return`, ...), and that holds no other registration. Anything less certain stays `implemented`. The scan ends quoted strings at the line, follows `${...}` interpolations, and never reads `</tag>` or `/>` as a regex.
 
 **Returns:** `{ method, path, file, line, framework, prefix?, scope? }[]` (`scope` is always set; pass `filePath` relative to the scan root, since its directories decide `fixture`/`example`/`template`)
 
 ### `classifyPathScope(relPath: string): SurfaceScope`
 
-Returns `fixture`, `example` or `template` when a directory in the path is `fixtures`/`fixture`/`testdata`, `examples`/`example`/`samples`/`sample`/`demo`/`demos`, or `templates`/`template` (leading/trailing underscores allowed), or the file name has a `.fixture.`, `.example.`/`.sample.`, or `.template.`/`.tmpl.` infix; otherwise `implemented`. `SURFACE_SCOPES` lists the five values, and `describeScopeCounts(items)` renders the non-implemented counts (`17 generated, 2 example`).
+Returns `fixture`, `example` or `template` when the path sits in a `fixtures`/`fixture`/`testdata`, `examples`/`example`/`samples`/`sample`/`demo`/`demos`, or `templates`/`template` directory (leading/trailing underscores allowed) at the scan root or a package root (`packages|apps|libs|services|modules|plugins/<name>/`), or directly inside a `test`/`tests`/`spec`/`e2e` directory there, or when the file name has a `.fixture.`, `.example.`/`.sample.`, or `.template.`/`.tmpl.` infix; otherwise `implemented`. The same directory names deeper in a source tree (`src/routes/templates/`) are resource names and do not count, and a path outside the root (`..` or absolute) is judged by its file name only. `SURFACE_SCOPES` lists the five values, and `describeScopeCounts(items)` renders the non-implemented counts (`17 generated, 2 example`).
 
 ### `extractSchema(source: string, filePath: string): SchemaTable[]`
 

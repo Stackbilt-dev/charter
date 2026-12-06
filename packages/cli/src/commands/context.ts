@@ -78,6 +78,11 @@ function toPosix(p: string): string {
   return p.replace(/\\/g, '/');
 }
 
+/** `1 route`, `2 routes`. */
+function count(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? '' : 's'}`;
+}
+
 /** Name up to `limit` distinct files, then `+N more`. */
 function listFiles(files: string[], limit: number): string {
   const unique = [...new Set(files)];
@@ -213,17 +218,20 @@ function renderBrief(
 
   lines.push('## Surface');
   lines.push(
-    `${model.totalRoutes} implemented routes across ${model.totalFrameworks} frameworks · ${model.totalTables} D1 tables`
+    `${count(model.totalRoutes, 'implemented route')} across ${count(model.totalFrameworks, 'framework')} · ${count(model.totalTables, 'D1 table')}`
   );
-  // Generator strings, fixtures, examples and templates are named, never listed as endpoints.
+  // Generator strings, fixtures, examples and templates are named, not listed as
+  // endpoints. The scopes are heuristics, so the wording says "likely".
   if (model.excludedRoutes.length > 0) {
+    const noun = model.excludedRoutes.length === 1 ? 'route' : 'routes';
     lines.push(
-      `Not served by this project (excluded): ${describeScopeCounts(model.excludedRoutes)} routes in ${listFiles(model.excludedRoutes.map((r) => r.file), 3)}`
+      `Excluded as likely not served (\`charter surface\` lists them): ${describeScopeCounts(model.excludedRoutes)} ${noun} in ${listFiles(model.excludedRoutes.map((r) => r.file), 3)}`
     );
   }
   if (model.excludedTables.length > 0) {
+    const noun = model.excludedTables.length === 1 ? 'D1 table' : 'D1 tables';
     lines.push(
-      `Not part of this project's schema (excluded): ${describeScopeCounts(model.excludedTables)} D1 tables in ${listFiles(model.excludedTables.map((t) => t.file), 3)}`
+      `Excluded as likely not this project's schema (\`charter surface\` lists them): ${describeScopeCounts(model.excludedTables)} ${noun} in ${listFiles(model.excludedTables.map((t) => t.file), 3)}`
     );
   }
   lines.push('');

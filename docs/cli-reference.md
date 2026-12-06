@@ -1040,12 +1040,12 @@ npx charter context --write           # write .charter/context.md only (for hook
 
 **Identity.** `Stack` and `Preset` come from `.charter/config.json`, then the manifest's `STACK`/`PRESET`. When neither sets them, the brief says they are guessed: `Stack: <preset> (detected)`, or `Stack: cli (detected: bin in <package.json>)` when a package declares `bin` and there is no frontend, backend or worker signal, and `Preset: none configured (setup would suggest <preset>)`. `vite` next to `vitest` with no `index.html` or `vite.config.*` is not a frontend signal (vitest runs on vite).
 
-**Surface.** Only routes and D1 tables the project itself serves are listed, each with its source (`| Method | Path | Framework | Source |`, where Source is `<file>:<line>`; tables as `` `name` (<file>:<line>): columns ``). Routes registered inside a string literal (code a scaffold or generator emits), and routes or tables under a `fixtures`, `examples`, `samples`, `demo` or `templates` directory, are not listed; one line counts them by scope and names up to three of their files:
+**Surface.** Routes and D1 tables whose `scope` is `implemented` (see `charter surface` below) are listed, each with its source (`| Method | Path | Framework | Source |`, where Source is `<file>:<line>`; tables as `` `name` (<file>:<line>): columns ``). The other scopes are heuristics for "likely not served": a registration inside a string literal (code a scaffold or generator emits), or a file in a fixtures, examples or templates directory at the repo root or a package root. Those are not listed; one line counts them by scope, names up to three of their files, and points to `charter surface`, which lists every route:
 
 ```markdown
 ## Surface
 0 implemented routes across 0 frameworks · 0 D1 tables
-Not served by this project (excluded): 17 generated routes in packages/scaffold-core/src/codegen/files.ts, packages/scaffold-core/src/codegen/routes.ts, packages/scaffold-core/src/materializer/project.ts
+Excluded as likely not served (`charter surface` lists them): 17 generated routes in packages/scaffold-core/src/codegen/files.ts, packages/scaffold-core/src/codegen/routes.ts, packages/scaffold-core/src/materializer/project.ts
 
 _No implemented routes or D1 tables detected._
 ```
@@ -1075,7 +1075,7 @@ Or use `charter bootstrap` — it adds this as a suggested next step.
 
 #### Coverage check
 
-`node scripts/eval-brief-coverage.mjs` (run in CI) checks the brief on this repo. A heading alone never passes: the route question needs an implemented-route count, a source for every listed route, every listed route to be `implemented` in `charter surface --format json`, and the excluded line whenever the surface has generated, fixture, example or template routes. The hotspot question needs at least one hot file with an importer count, and `analysis unavailable` fails it.
+`node scripts/eval-brief-coverage.mjs` (run in CI) checks the brief on this repo. A heading alone never passes: the route question needs an implemented-route count equal to the number of `implemented` routes in `charter surface --format json`, a source for every listed route, every listed route to be `implemented` there, and the excluded line whenever the surface has generated, fixture, example or template routes. Because those compare the brief with the same classifier, a ground-truth check also requires that no implemented route (in the surface JSON or the brief) comes from `packages/scaffold-core/`, which only emits route code. The hotspot question needs at least one hot file with an importer count, and `analysis unavailable` fails it.
 
 ### charter context-refresh
 
@@ -1160,9 +1160,13 @@ npx charter surface --schema db/schema.sql          # explicit schema path
 - **Schema** — D1/SQLite `CREATE TABLE` statements, column types (including parameterized like `VARCHAR(255)`), column flags: `PRIMARY KEY`, `NOT NULL`, `UNIQUE`, `DEFAULT`. Skips table-level constraints (`FOREIGN KEY`, `CHECK`).
 - **Prefixes** — `.basePath('/api/v1')` annotations on Hono routers
 
-**Ignores:** `__tests__/`, `__mocks__/`, `__fixtures__/`, and any `*.test.*` / `*.spec.*` files — test fixtures contain route-like strings that aren't real routes.
+**Ignores:** `.claude/`, `__tests__/`, `__mocks__/`, `__fixtures__/`, and any `*.test.*` / `*.spec.*` files — test fixtures contain route-like strings that aren't real routes.
 
-**Scope:** every route and table carries a `scope`. `implemented` means the project serves it. `generated` means the registration sits inside a string or template literal, so it is code the file emits (a scaffold or code generator), not code it runs. `fixture`, `example` and `template` mean the file sits under a `fixtures`/`fixture`/`testdata`, `examples`/`samples`/`demo`, or `templates` directory, or is named `*.fixture.*`, `*.example.*` or `*.template.*` (directories above `--root` never count). Nothing is dropped: JSON keeps every route (`routeCount` is unchanged) and adds `scope` to each route and table and `summary.routesByScope`; text and markdown output print the implemented count and mark the others, e.g. `POST /auth/login — packages/scaffold-core/src/codegen/routes.ts:230 (generated)`. `charter context` lists only `implemented` results.
+**Scope:** every route and table carries a `scope`, a heuristic for whether the project serves it. Anything other than `implemented` means "likely not served", not proof, which is why nothing is dropped.
+- `generated`: the registration is inside a string or template literal, so it is code the file emits (a scaffold or code generator). This is claimed only on firm evidence: the string opens and closes on the registration's own line, or it is a multi-line template literal that the scan closed cleanly, that opens where an expression starts (after `=`, `(`, `,`, `:`, `return`, ...), and that holds no other registration. Anything less certain (a template the file never closes, one that would hold several registrations, a backtick in JSX text) stays `implemented`, since calling a real route "not served" misleads more than listing an emitted one.
+- `fixture`, `example`, `template`: the file sits in a `fixtures`/`fixture`/`testdata`, `examples`/`samples`/`demo`, or `templates` directory at the scan root or a package root (`examples/`, `packages/x/templates/`), or directly inside a test directory there (`test/fixtures/`), or is named `*.fixture.*`, `*.example.*` or `*.template.*`. The same names inside an app's source tree (`src/routes/templates/`, `src/fixtures/`) are resource names and stay `implemented`. A `--schema` file outside `--root` is judged by its file name only.
+
+JSON keeps every route (`routeCount` is unchanged) and adds `scope` to each route and table and `summary.routesByScope`; text and markdown output print the implemented count (`likely not served: 17 generated`) and mark the others, e.g. `POST /auth/login — packages/scaffold-core/src/codegen/routes.ts:230 (generated)`. `charter context` lists only `implemented` results.
 
 **Exit codes:** returns `2` with a usage error if no routes or schema tables are detected (surface is designed for Cloudflare Worker / Hono / Express projects with a `schema.sql` file; falling through silently on a non-Worker project would be misleading).
 

@@ -288,16 +288,38 @@ describe('generateBrief lists only implemented routes, each with its source (#44
 
     const { markdown } = await generateBrief({ configPath: '.charter', aiDir: '.ai' });
 
-    expect(markdown).toContain('1 implemented routes across 1 frameworks · 1 D1 tables');
+    expect(markdown).toContain('1 implemented route across 1 framework · 1 D1 table\n');
     expect(markdown).toContain('| Method | Path | Framework | Source |');
     expect(markdown).toContain('| GET | /api/hello | hono | src/index.ts:3 |');
     expect(markdown).not.toContain('/auth/login');
     expect(markdown).not.toContain('/demo-only');
-    expect(markdown).toMatch(/Not served by this project \(excluded\): 1 generated, 1 example routes in .*src\/codegen\/routes\.ts/);
+    expect(markdown).toMatch(
+      /Excluded as likely not served \(`charter surface` lists them\): 1 generated, 1 example routes in .*src\/codegen\/routes\.ts/
+    );
     expect(markdown).toMatch(/routes in .*examples\/demo\/app\.ts/);
     expect(markdown).toContain('- `users` (schema.sql:1): id (pk), name');
     expect(markdown).not.toContain('`demo_rows` (');
-    expect(markdown).toContain("Not part of this project's schema (excluded): 1 example D1 tables in examples/demo/schema.sql");
+    expect(markdown).toContain(
+      "Excluded as likely not this project's schema (`charter surface` lists them): 1 example D1 table in examples/demo/schema.sql"
+    );
+  });
+
+  it('lists real routes whose source tree uses templates, fixtures or demo as resource names', { timeout: 30000 }, async () => {
+    const tmp = makeTempDir();
+    process.chdir(tmp);
+    writeFile(tmp, 'package.json', JSON.stringify({ name: 'league', version: '1.0.0' }));
+    writeFile(tmp, '.charter/config.json', JSON.stringify({ stack: 'worker', preset: 'worker' }));
+    writeFile(tmp, 'src/routes/templates/index.ts', "import { Hono } from 'hono';\napp.get('/api/templates', h);\n");
+    writeFile(tmp, 'src/fixtures/routes.ts', "import { Hono } from 'hono';\napp.get('/api/fixtures/:season', h);\n");
+    writeFile(tmp, 'src/demo/routes.ts', "import { Hono } from 'hono';\napp.post('/api/demo', h);\n");
+
+    const { markdown } = await generateBrief({ configPath: '.charter', aiDir: '.ai' });
+
+    expect(markdown).toContain('3 implemented routes across 1 framework');
+    expect(markdown).toContain('| GET | /api/templates | hono | src/routes/templates/index.ts:2 |');
+    expect(markdown).toContain('| GET | /api/fixtures/:season | hono | src/fixtures/routes.ts:2 |');
+    expect(markdown).toContain('| POST | /api/demo | hono | src/demo/routes.ts:2 |');
+    expect(markdown).not.toContain('Excluded as likely not served');
   });
 
   it('says so when every route is scaffold output', { timeout: 30000 }, async () => {
@@ -310,7 +332,7 @@ describe('generateBrief lists only implemented routes, each with its source (#44
     const { markdown } = await generateBrief({ configPath: '.charter', aiDir: '.ai' });
 
     expect(markdown).toContain('0 implemented routes across 0 frameworks · 0 D1 tables');
-    expect(markdown).toContain('Not served by this project (excluded): 1 generated routes in src/gen.ts');
+    expect(markdown).toContain('Excluded as likely not served (`charter surface` lists them): 1 generated route in src/gen.ts');
     expect(markdown).toContain('_No implemented routes or D1 tables detected._');
     expect(markdown).not.toContain('| GET |');
   });
