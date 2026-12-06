@@ -16,7 +16,8 @@ import { CONTRACT_GUIDANCE, detectContractPins, summarizeContractPins } from './
 import type { ContractPin, PinnedState } from './contract-pins';
 import { readGitFingerprint } from './git-fingerprint';
 import { buildGraph } from '@stackbilt/blast';
-import { isGraphSource, rankFirstTests } from './test-rank';
+import { displayName, shownPath } from './shell-quote';
+import { isGraphSource, NO_COMMAND, rankFirstTests } from './test-rank';
 import type { FirstTestCandidate } from './test-rank';
 
 export interface PreflightContract {
@@ -77,6 +78,20 @@ const FRESH_DIRTY_LIMIT = 20;
 const PAD = '           ';
 
 /**
+ * Each file's own first-test ranking. Shared with the evidence gate's repair
+ * block (#448), so both name the same test. `inputs` are absolute paths.
+ */
+export function rankFileTests(root: string, inputs: string[], labels: string[]): FileTests[] {
+  // One graph scan, shared by each file's ranking; none for YAML, Markdown, ...
+  const graph = inputs.some(isGraphSource) ? buildGraph(root) : undefined;
+  return inputs.map((input, i): FileTests => {
+    const ranking = rankFirstTests(root, [input], graph ? { graph } : {});
+    const direct = ranking.candidates.filter(c => c.tier !== 'transitive');
+    return { label: labels[i], tests: direct.length > 0 ? direct : ranking.candidates, unknown: ranking.unknown };
+  });
+}
+
+/**
  * Contract, first tests and freshness for `files`, resolved against `root`
  * (the repo root) from `cwd`. `labels` are the repo-relative names shown.
  */
@@ -86,13 +101,7 @@ export function computePreflightParts(root: string, files: string[], labels: str
   const inputs = files.map(f => canonicalRepoFile(f, root, cwd) ?? path.resolve(cwd, f));
   const pins = detectContractPins(root, inputs);
   const summary = summarizeContractPins(pins);
-  // One graph scan, shared by each file's ranking; none for YAML, Markdown, ...
-  const graph = inputs.some(isGraphSource) ? buildGraph(root) : undefined;
-  const testsByFile = inputs.map((input, i): FileTests => {
-    const ranking = rankFirstTests(root, [input], graph ? { graph } : {});
-    const direct = ranking.candidates.filter(c => c.tier !== 'transitive');
-    return { label: labels[i], tests: direct.length > 0 ? direct : ranking.candidates, unknown: ranking.unknown };
-  });
+  const testsByFile = rankFileTests(root, inputs, labels);
   const merged = new Map<string, PreflightTest>();
   for (const ft of testsByFile) {
     for (const c of ft.tests) {
@@ -129,7 +138,8 @@ export function computePreflightParts(root: string, files: string[], labels: str
 }
 
 function base(p: string): string {
-  return path.posix.basename(p);
+  // Shown, not raw: a test file name may hold shell syntax or a bidi override.
+  return shownPath(path.posix.basename(p));
 }
 
 function describePin(pin: Pick<ContractPin, 'pinned' | 'by' | 'surfaces' | 'guidance'>): string {
@@ -145,7 +155,18 @@ function contractLines(contract: PreflightContract, labels: string[]): string[] 
   if (labels.length <= 1 || contract.files.every(p => describePin(p) === describePin(contract.files[0]))) {
     return [describePin(contract.files[0] ?? { pinned: 'unknown', by: [], surfaces: [], guidance: CONTRACT_GUIDANCE.unknown })];
   }
-  return contract.files.map((p, i) => `${labels[i]}: ${describePin(p)}`);
+  return contract.files.map((p, i) => `${shownPath(labels[i])}: ${describePin(p)}`);
+}
+
+/**
+ * What to run: the command, or, when the file name can go in no command,
+ * `no command; the first test is "<inert ASCII JSON name>"` with the reason
+ * to follow the evidence.
+ */
+function runTarget(c: FirstTestCandidate, what = 'the first test is'): { text: string; note: string } {
+  return c.command !== null
+    ? { text: c.command, note: '' }
+    : { text: `no command; ${what} ${displayName(c.file)}`, note: `; ${NO_COMMAND}` };
 }
 
 /** One file's Run first lines; `prefix` names the file when there are several. */
@@ -153,19 +174,23 @@ function fileRunFirst(ft: FileTests, pin: ContractPin | undefined, prefix: strin
   if (ft.unknown !== null || ft.tests.length === 0) {
     const out = [`${prefix}unknown (${ft.unknown ?? 'no test evidence'})`];
     const nearest = ft.tests[0];
-    if (nearest) out.push(`nearest transitive: ${nearest.command} (depth ${nearest.depth})`);
+    if (nearest) {
+      const run = runTarget(nearest, 'the test is');
+      out.push(`nearest transitive: ${run.text} (depth ${nearest.depth}${run.note})`);
+    }
     return out;
   }
   const [top, ...rest] = ft.tests;
-  const notes = [top.reason];
+  const run = runTarget(top);
+  const notes = [top.reason + run.note];
   if (pin?.by.includes(top.file)) notes.push("pins this file's contract");
   if (rest.length > 0) notes.push(`${rest.length} more ranked in --format json`);
-  return [`${prefix}${top.command}`, `(${notes.join('; ')})`];
+  return [`${prefix}${run.text}`, `(${notes.join('; ')})`];
 }
 
 function runFirstLines(parts: PreflightParts): string[] {
   const many = parts.testsByFile.length > 1;
-  return parts.testsByFile.flatMap((ft, i) => fileRunFirst(ft, parts.contract.files[i], many ? `${ft.label} → ` : ''));
+  return parts.testsByFile.flatMap((ft, i) => fileRunFirst(ft, parts.contract.files[i], many ? `${shownPath(ft.label)} → ` : ''));
 }
 
 function freshLine(fresh: PreflightFresh, many: boolean): string {
@@ -234,7 +259,10 @@ export function preflightNextActions(
   for (const ft of testsByFile) {
     const top = ft.tests[0];
     if (ft.unknown !== null || !top) continue;
-    out.push(`Run ${top.command} first${many ? ` for ${ft.label}` : ''}: ${top.reason}`);
+    const label = many ? ` for ${shownPath(ft.label)}` : '';
+    out.push(top.command !== null
+      ? `Run ${top.command} first${label}: ${top.reason}`
+      : `The first test${label} is ${displayName(top.file)}, with no command shown because ${NO_COMMAND}: ${top.reason}`);
   }
   return out;
 }

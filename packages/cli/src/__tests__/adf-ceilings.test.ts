@@ -6,7 +6,7 @@ import { parseAdf, parseManifest } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { adfContextCommand } from '../commands/adf-context';
 import { adfEvidence } from '../commands/adf-evidence';
-import { computeFileCeilings, measureLines } from '../commands/adf-ceilings';
+import { computeFileCeilings, measureGateSources, measureLines, measureMetricSources } from '../commands/adf-ceilings';
 
 const baseOptions: CLIOptions = {
   configPath: '.charter',
@@ -84,6 +84,21 @@ describe('measureLines', () => {
     setupRepo();
     expect(measureLines('src/full.ts')).toBe(10);
     expect(measureLines('src/nope.ts')).toBeNull();
+  });
+});
+
+describe('measureGateSources', () => {
+  it('measures like measureMetricSources, and names the metric and path of a source it cannot read', () => {
+    setupRepo();
+    fs.mkdirSync('src/folder.ts');
+    const sources = [{ key: 'FULL_LOC', path: 'src/full.ts' }, { key: 'GONE_LOC', path: 'src/nope.ts' }];
+    expect(measureGateSources(sources)).toEqual(measureMetricSources(sources));
+    expect(measureGateSources(sources)).toEqual([
+      { metric: 'full_loc', path: 'src/full.ts', lines: 10 },
+      { metric: 'gone_loc', path: 'src/nope.ts', lines: null, error: 'file not found' },
+    ]);
+    expect(() => measureGateSources([...sources, { key: 'DIR_LOC', path: 'src/folder.ts' }]))
+      .toThrow(/^Cannot measure dir_loc: its METRICS source src\/folder\.ts could not be read \(EISDIR/);
   });
 });
 

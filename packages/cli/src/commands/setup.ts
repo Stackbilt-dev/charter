@@ -1140,7 +1140,7 @@ export function syncPackageManifest(
     const depUpdated: string[] = [];
     const detectCommand = 'charter setup --detect-only --format json';
     const setupCommand = `charter setup --preset ${selectedPreset} --ci github --yes`;
-    const verifyAdfCommand = 'charter doctor --adf-only --ci --format json && charter adf evidence --auto-measure --ci --format json';
+    const verifyAdfCommand = 'charter doctor --adf-only --ci --format json && charter adf evidence --auto-measure --ci --format text';
     const doctorCommand = 'charter doctor --format json';
     const bundleCommand = 'charter adf bundle --task "describe task" --format json';
     const pinnedCliVersion = CLI_VERSION;

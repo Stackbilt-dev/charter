@@ -22,6 +22,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { HOOK_CLI, HOOK_CLI_RESOLVE_BLOCK, HOOK_SCOPED_DOCTOR_FILE, PRE_COMMIT_HOOK_CONTENT } from '../../commands/hook';
 import { BLOAT_SCOPE_MSG } from '../../commands/doctor';
 import { copilotPointer } from '../../commands/copilot-pointer';
+import { getGithubWorkflow, workflowCharterCommand } from '../../commands/setup';
 
 // ============================================================================
 // Fixture Helpers
@@ -49,7 +50,7 @@ interface Repo {
 
 /** Bootstrapped repos get this verify:adf, the one setup writes, with `charter` pointed at the shim. */
 const verifyAdfScript = (cli: string): string =>
-  `${cli} doctor --adf-only --ci --format json && ${cli} adf evidence --auto-measure --ci --format json`;
+  `${cli} doctor --adf-only --ci --format json && ${cli} adf evidence --auto-measure --ci --format text`;
 
 const PATH_KEY = Object.keys(process.env).find(k => k.toUpperCase() === 'PATH') ?? 'PATH';
 
@@ -551,7 +552,7 @@ ${DB_BLOAT}`);
         return;
       }
       expect(repo.calls()).toContain('doctor --adf-only --ci --format json');
-      expect(repo.calls()).toContain('adf evidence --auto-measure --ci --format json');
+      expect(repo.calls()).toContain('adf evidence --auto-measure --ci --format text');
       expect(output).toContain(BLOAT_SCOPE_MSG.hookCheckedStderr);
       expect(output).toContain('"name": "adf vendor bloat (checked by pre-commit hook)"');
       expect(repo.pnpmCalls()).toEqual([]);
@@ -785,7 +786,7 @@ ${DB_BLOAT}`);
       const result = repo.commit('custom check fails');
 
       expect(result.status).toBe(1);
-      expect(repo.calls()).toContain('adf evidence --auto-measure --ci --format json');
+      expect(repo.calls()).toContain('adf evidence --auto-measure --ci --format text');
       expect(result.output).toContain('[pre-commit] ADF verification FAILED.');
       expect(result.output).toContain('  Run: npm run verify:adf (outside this hook');
       expect(repo.pnpmCalls()).toEqual([]);
@@ -1002,5 +1003,92 @@ ${DB_BLOAT}`);
     expect(read(tmp, 'release notes.md')).toBe('## Notes\n- shipped\n');
     expect(show(tmp, 'HEAD:CLAUDE.md')).not.toContain('## Database Rules');
     expect(porcelain(tmp)).toEqual([]);
+  });
+});
+
+// ============================================================================
+// #448 / #342: the hook and CI print the same repair block
+// ============================================================================
+
+describe('a failing ceiling prints the same repair block from the hook and from CI (#448)', () => {
+  const REPO_ROOT = path.resolve(__dirname, '../../../../..');
+
+  /** From the Repair heading to the Rerun line. */
+  const block = (out: string): string => /^ {2}Repair\n {2}-{6}\n[\s\S]*?^ {2}Rerun: .*$/m.exec(out.replace(/\r\n/g, '\n'))?.[0] ?? '';
+
+  /** Run a command line through sh, as CI does. */
+  const sh = (command: string, cwd: string): { status: number | null; output: string } => {
+    const r = spawnSync('sh', ['-c', command], { cwd, encoding: 'utf-8' });
+    return { status: r.status, output: `${r.stdout}\n${r.stderr}` };
+  };
+
+  /** Baseline 4, ceiling 5, two lines added and staged. */
+  function breach(tmp: string): void {
+    fs.appendFileSync(path.join(tmp, '.ai', 'manifest.adf'), '\n📊 METRICS:\n  APP_LOC: src/app.ts\n');
+    fs.appendFileSync(path.join(tmp, '.ai', 'core.adf'), '\n📊 METRICS:\n  app_loc: 4 / 5 [lines]\n');
+    fs.mkdirSync(path.join(tmp, 'src'));
+    fs.writeFileSync(path.join(tmp, 'src', 'app.ts'), 'a\nb\nc\nd\ne\n');
+    fs.writeFileSync(path.join(tmp, 'src', 'app.test.ts'), "import './app';\n");
+    git(tmp, 'add', '-A');
+  }
+
+  /** The evidence step of the generated workflow, with its CLI prefix replaced by the built CLI. */
+  function ciCommand(pm: 'npm' | 'pnpm'): string {
+    const line = getGithubWorkflow(pm).split('\n').find(l => l.includes('adf evidence')) ?? '';
+    const prefix = `        run: ${workflowCharterCommand(pm)} `;
+    expect(line.startsWith(prefix)).toBe(true);
+    return `node "${posix(CLI_BIN)}" ${line.slice(prefix.length)}`;
+  }
+
+  it.each([
+    ['without verify:adf', {}],
+    ["with setup's verify:adf", { verifyAdf: { lockfile: 'package-lock.json' } }],
+  ] as Array<[string, FixtureOpts]>)('generated hook %s: same block as the generated workflow; the printed command passes after the repair', { timeout: 90000 }, (_label, opts) => {
+    const repo = writeHookFixtureRepo('gate-block', opts);
+    breach(repo.dir);
+
+    const hook = repo.commit('breach the ceiling');
+    expect(hook.status).toBe(1);
+    expect(hook.output).toContain('[pre-commit] ADF verification FAILED.');
+    const shown = block(hook.output);
+    expect(shown).toContain('  Source:      src/app.ts\n  Measured:    app_loc 6/5 [lines]\n');
+    expect(shown).toContain('  Repair:      remove 1 line or extract it to another module');
+    expect(shown).toContain('  Run first:   src/app.test.ts (');
+
+    for (const pm of ['npm', 'pnpm'] as const) {
+      const ci = sh(ciCommand(pm), repo.dir);
+      expect(ci.status).toBe(1);
+      expect(block(ci.output)).toBe(shown);
+    }
+
+    fs.writeFileSync(path.join(repo.dir, 'src', 'app.ts'), 'a\nb\nc\nd\n');
+    const rerun = shown.split('\n').pop()?.replace('  Rerun:       ', '') ?? '';
+    expect(sh(rerun, repo.dir).status).toBe(0);
+    git(repo.dir, 'add', '-A');
+    expect(repo.commit('repaired').status).toBe(0);
+  });
+
+  it("this repo's own hook, governance workflow and verify:adf run the same command, and hide none of its output", { timeout: 60000 }, () => {
+    const readRoot = (f: string): string => fs.readFileSync(path.join(REPO_ROOT, f), 'utf-8').replace(/\r\n/g, '\n');
+    const cli = 'node packages/cli/dist/bin.js';
+    const own = readRoot('.githooks/pre-commit');
+    const gate = own.slice(own.indexOf('# ADF evidence gate'));
+    const ci = readRoot('.github/workflows/governance.yml').split('\n')
+      .find(l => l.includes('adf evidence') && l.includes('--format text'))?.replace(/^\s*run: /, '') ?? '';
+    expect(gate).toContain(`  ${cli} adf evidence --auto-measure --ci || {\n`);
+    expect(gate).not.toContain('/dev/null');
+    expect(ci).toBe(`${cli} adf evidence --auto-measure --ci --format text`);
+    // ci.yml runs verify:adf.
+    const scripts = (JSON.parse(readRoot('package.json')) as { scripts: Record<string, string> }).scripts;
+    expect(scripts['verify:adf']).toContain(`&& ${ci}"`);
+
+    const repo = writeHookFixtureRepo('own-gate');
+    breach(repo.dir);
+    const here = (text: string): string => text.split(cli).join(`node "${posix(CLI_BIN)}"`);
+    const hook = sh(here(gate), repo.dir);
+    const workflow = sh(here(ci), repo.dir);
+    expect([hook.status, workflow.status]).toEqual([1, 1]);
+    expect(block(hook.output)).toContain('app_loc 6/5 [lines]');
+    expect(block(hook.output)).toBe(block(workflow.output));
   });
 });
