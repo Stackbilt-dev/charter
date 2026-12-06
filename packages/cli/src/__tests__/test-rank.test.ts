@@ -154,16 +154,29 @@ describe('firstTestCommand quoting (#448 review of PR #470)', () => {
     expect(firstTestCommand('packages/adf/src/__tests__/bundler.test.ts')).toBe('pnpm exec vitest run packages/adf/src/__tests__/bundler.test.ts');
   });
 
-  it('keeps a path with a space one argument, in quotes every shell reads alike', () => {
+  it('keeps a path with a space one argument, in quotes bash, PowerShell and cmd read alike', () => {
     expect(firstTestCommand('src/a b.test.ts')).toBe('pnpm exec vitest run "src/a b.test.ts"');
+    expect(firstTestCommand('src/a,b @c.test.ts')).toBe('pnpm exec vitest run "src/a,b @c.test.ts"');
   });
 
-  it('quotes shell syntax in a test name so pasting the command runs nothing else', () => {
-    expect(firstTestCommand('src/a b;echo PWNED $(whoami).test.ts')).toBe("pnpm exec vitest run 'src/a b;echo PWNED $(whoami).test.ts'");
-    expect(firstTestCommand("src/it's `x`.test.ts")).toBe("pnpm exec vitest run 'src/it'\\''s `x`.test.ts'");
+  it('gives no command for a name some shell or the test runner would read specially', () => {
+    const curly = (code: number) => String.fromCharCode(code);
+    for (const name of [
+      'src/a b;echo PWNED $(whoami).test.ts',
+      `src/x${curly(0x201d)};echo PWNED;#.test.ts`, // PowerShell reads curly quotes as quotes
+      `src/a$${curly(0x2018)};echo PWNED;${curly(0x2019)}.test.ts`,
+      'src/x&whoami&.test.ts', // a .cmd shim started from PowerShell drops the quotes
+      'src/%USERNAME%.test.ts', // cmd expands it even inside quotes
+      "src/it's.test.ts",
+      'src/a\nb.test.ts',
+      'src/café.test.ts',
+      '-x.test.ts', // vitest would read it as an option
+    ]) {
+      expect(firstTestCommand(name), name).toBeNull();
+    }
   });
 
-  it('says on the candidate when its command is quoted for a POSIX shell, and only then', () => {
+  it('says on the candidate why it has no command, and only then', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-test-rank-quote-'));
     try {
       const evil = 'src/a b;echo PWNED $(whoami).test.ts';
@@ -173,8 +186,8 @@ describe('firstTestCommand quoting (#448 review of PR #470)', () => {
       fs.writeFileSync(path.join(root, 'src/a b.test.ts'), "import { greet } from './app';\ngreet();\n");
       const byFile = new Map(rankFirstTests(root, ['src/app.ts']).candidates.map(c => [c.file, c]));
       expect(byFile.get(evil)).toMatchObject({
-        command: `pnpm exec vitest run '${evil}'`,
-        commandNote: 'The command is quoted for a POSIX shell (sh, bash, Git Bash).',
+        command: null,
+        commandNote: 'Not shown as a command: the file name has characters some shells or the test runner read specially.',
       });
       expect(byFile.get('src/a b.test.ts')?.command).toBe('pnpm exec vitest run "src/a b.test.ts"');
       expect(byFile.get('src/a b.test.ts')).not.toHaveProperty('commandNote');

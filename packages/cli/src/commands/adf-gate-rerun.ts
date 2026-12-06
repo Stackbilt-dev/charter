@@ -14,7 +14,7 @@ import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { getFlag } from '../flags';
 import { HOOK_CLI_COMMANDS, PNP_MARKER_FILES } from './hook';
-import { POSIX_QUOTED, quoteArg } from './shell-quote';
+import { displayName, hasControlChar, POSIX_ONLY_NOTE, quoteArg } from './shell-quote';
 
 // Moved to shell-quote.ts, which the first-test command also uses; still exported here.
 export { quoteArg };
@@ -156,11 +156,18 @@ export function measureArgs(args: string[], from: string, to: string): string[] 
 /** `cwd` and `root` are real paths (see `realPath`), so they compare equal through links. */
 export function gateRerun(args: string[], cwd: string, root: string): GateRerun {
   const { words, contextFile } = gateArgs(args);
-  const quoted = words.map(quoteArg);
-  const cli = cliStart(cwd, root)?.map(quoteArg) ?? null;
+  const start = cliStart(cwd, root);
+  // No quoting keeps a line break on one line, so such a command is not printed.
+  const unshowable = [...words, ...(start ?? [])].some(hasControlChar);
+  const quoted = words.map(w => (unshowable ? { text: displayName(w), posixOnly: false } : quoteArg(w)));
+  const cli = unshowable ? null : start?.map(quoteArg) ?? null;
   const notes: string[] = [];
-  if (!cli) notes.push('Charter cannot tell how it was started here. Put your usual way of running it in front of the arguments shown.');
-  if ([...quoted, ...(cli ?? [])].some(q => q.posixOnly)) notes.push(`The command is ${POSIX_QUOTED}.`);
+  if (unshowable) {
+    notes.push('The command is not shown: an argument has a line break or other control character. Its arguments are shown as JSON strings.');
+  } else if (!cli) {
+    notes.push('Charter cannot tell how it was started here. Put your usual way of running it in front of the arguments shown.');
+  }
+  if ([...quoted, ...(cli ?? [])].some(q => q.posixOnly)) notes.push(POSIX_ONLY_NOTE);
   if (contextFile && !isRegularFile(path.resolve(cwd, contextFile))) {
     notes.push(`--context-file ${contextFile} is not a regular file, so its input must be supplied again.`);
   }

@@ -16,8 +16,8 @@ import { CONTRACT_GUIDANCE, detectContractPins, summarizeContractPins } from './
 import type { ContractPin, PinnedState } from './contract-pins';
 import { readGitFingerprint } from './git-fingerprint';
 import { buildGraph } from '@stackbilt/blast';
-import { POSIX_QUOTED } from './shell-quote';
-import { isGraphSource, rankFirstTests } from './test-rank';
+import { displayName } from './shell-quote';
+import { isGraphSource, NO_COMMAND, rankFirstTests } from './test-rank';
 import type { FirstTestCandidate } from './test-rank';
 
 export interface PreflightContract {
@@ -157,9 +157,12 @@ function contractLines(contract: PreflightContract, labels: string[]): string[] 
   return contract.files.map((p, i) => `${labels[i]}: ${describePin(p)}`);
 }
 
-/** `; quoted for a POSIX shell ...` when the candidate's command needs one. */
-function quotedNote(c: FirstTestCandidate): string {
-  return c.commandNote ? `; ${POSIX_QUOTED}` : '';
+/**
+ * What to run: the command, or the file name as a JSON string (one line, not
+ * a command) with `; not shown as a command: ...` to follow the reason.
+ */
+function runTarget(c: FirstTestCandidate): { text: string; note: string } {
+  return c.command !== null ? { text: c.command, note: '' } : { text: displayName(c.file), note: `; ${NO_COMMAND}` };
 }
 
 /** One file's Run first lines; `prefix` names the file when there are several. */
@@ -167,14 +170,18 @@ function fileRunFirst(ft: FileTests, pin: ContractPin | undefined, prefix: strin
   if (ft.unknown !== null || ft.tests.length === 0) {
     const out = [`${prefix}unknown (${ft.unknown ?? 'no test evidence'})`];
     const nearest = ft.tests[0];
-    if (nearest) out.push(`nearest transitive: ${nearest.command} (depth ${nearest.depth}${quotedNote(nearest)})`);
+    if (nearest) {
+      const run = runTarget(nearest);
+      out.push(`nearest transitive: ${run.text} (depth ${nearest.depth}${run.note})`);
+    }
     return out;
   }
   const [top, ...rest] = ft.tests;
-  const notes = [top.reason + quotedNote(top)];
+  const run = runTarget(top);
+  const notes = [top.reason + run.note];
   if (pin?.by.includes(top.file)) notes.push("pins this file's contract");
   if (rest.length > 0) notes.push(`${rest.length} more ranked in --format json`);
-  return [`${prefix}${top.command}`, `(${notes.join('; ')})`];
+  return [`${prefix}${run.text}`, `(${notes.join('; ')})`];
 }
 
 function runFirstLines(parts: PreflightParts): string[] {
@@ -248,7 +255,8 @@ export function preflightNextActions(
   for (const ft of testsByFile) {
     const top = ft.tests[0];
     if (ft.unknown !== null || !top) continue;
-    out.push(`Run ${top.command} first${many ? ` for ${ft.label}` : ''}: ${top.reason}${quotedNote(top)}`);
+    const run = runTarget(top);
+    out.push(`Run ${run.text} first${many ? ` for ${ft.label}` : ''}: ${top.reason}${run.note}`);
   }
   return out;
 }

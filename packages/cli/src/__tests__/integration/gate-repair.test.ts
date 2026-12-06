@@ -13,7 +13,7 @@ import { buildGateRepair, repairItems } from '../../commands/adf-gate-repair';
 import type { GateRepairInput, GateRepairItem } from '../../commands/adf-gate-repair';
 import { cliStart, gateRerun, isNotAFile, isRegularFile, measureArgs, quoteArg, realPath } from '../../commands/adf-gate-rerun';
 import { unmeasuredAdvice } from '../../commands/adf-gate-unmeasured';
-import { POSIX_QUOTED, quoteArg as sharedQuoteArg } from '../../commands/shell-quote';
+import { displayName, hasControlChar, POSIX_QUOTED, quoteArg as sharedQuoteArg } from '../../commands/shell-quote';
 import * as parts from '../../commands/adf-preflight-parts';
 
 const CLI_BIN = path.resolve(__dirname, '../../../dist/bin.js');
@@ -486,25 +486,21 @@ describe('adf evidence repair block (built CLI)', () => {
     expect(none?.firstTestUnknown).toContain('evidence ran out');
   });
 
-  it('quotes a test name with shell syntax in Run first, so pasting it runs that test and nothing else', TIMEOUT, () => {
+  it('gives no Run first command for a test name with shell syntax, and shows the name as a JSON string', TIMEOUT, () => {
     const evil = 'src/a b;echo PWNED $(whoami).test.ts';
     const files = { 'src/app.ts': 'export const a = 1;\n' + body(5), [evil]: "import { a } from './app';\na;\n" };
     const dir = repo({ ...files, 'pnpm-lock.yaml': '', 'package.json': '{"devDependencies":{"vitest":"^4"}}' });
-    const command = `pnpm exec vitest run '${evil}'`;
-    const note = 'quoted for a POSIX shell (sh, bash, Git Bash)';
-    expect(evidence(dir, '--auto-measure', '--ci').stdout).toContain(`\n  Run first:   ${command} (references a (2); ${note})\n`);
+    const why = 'not shown as a command: the file name has characters some shells or the test runner read specially';
+    const line = `\n  Run first:   ${JSON.stringify(evil)} (references a (2); ${why})\n`;
+    expect(evidence(dir, '--auto-measure', '--ci').stdout).toContain(line);
     expect(json(dir, '--auto-measure', '--ci').gateRepair?.items[0].firstTest).toEqual({
-      file: evil, command, reason: 'references a (2)', commandNote: `The command is ${note}.`,
+      file: evil, command: null, reason: 'references a (2)', commandNote: `N${why.slice(1)}.`,
     });
-    // A stand-in pnpm prints its arguments: the file is one of them, and nothing else runs.
-    const ran = runSh(`pnpm() { printf '<%s>\\n' "$@"; }; ${command}`, dir);
-    expect(ran.stdout).toBe(`<exec>\n<vitest>\n<run>\n<${evil}>\n`);
-    // Without a command, the name is still printed quoted, ready to paste into one.
-    expect(evidence(repo(files), '--auto-measure', '--ci').stdout)
-      .toContain(`\n  Run first:   '${evil}' (references a (2); use this repo's own test command; ${note})\n`);
+    // Nor where the repo gives no command anyway: the name is not offered for pasting into one.
+    expect(evidence(repo(files), '--auto-measure', '--ci').stdout).toContain(line);
   });
 
-  it('keeps a test name with a space one argument, in quotes every shell reads alike', TIMEOUT, () => {
+  it('keeps a test name with a space one argument, in quotes bash, PowerShell and cmd read alike', TIMEOUT, () => {
     const name = 'src/my app.test.ts';
     const dir = repo({
       'src/app.ts': 'export const a = 1;\n' + body(5), [name]: "import { a } from './app';\na;\n",
@@ -579,15 +575,38 @@ describe('repair items and fallbacks', () => {
 });
 
 describe('rerun command', () => {
-  it('quotes arguments so every shell reads them the same, or says it cannot', () => {
+  it('quotes arguments so bash, PowerShell and cmd read them the same, or quotes for a POSIX shell only', () => {
     expect(quoteArg('sub/.ai')).toEqual({ text: 'sub/.ai', posixOnly: false });
     expect(quoteArg('auth module')).toEqual({ text: '"auth module"', posixOnly: false });
-    expect(quoteArg("it's")).toEqual({ text: `"it's"`, posixOnly: false });
+    expect(quoteArg('@s/a, b')).toEqual({ text: '"@s/a, b"', posixOnly: false });
+    // Anything outside the set bash, PowerShell and cmd read alike is quoted for a POSIX shell only.
+    expect(quoteArg("it's")).toEqual({ text: `'it'\\''s'`, posixOnly: true });
     expect(quoteArg(`$x 'y'`)).toEqual({ text: `'$x '\\''y'\\'''`, posixOnly: true });
+    expect(quoteArg('a&b')).toEqual({ text: `'a&b'`, posixOnly: true });
+    expect(quoteArg('%USERNAME%')).toEqual({ text: `'%USERNAME%'`, posixOnly: true });
+    const rdq = String.fromCharCode(0x201d);
+    expect(quoteArg(`x${rdq};echo PWNED;#`)).toEqual({ text: `'x${rdq};echo PWNED;#'`, posixOnly: true });
     // One quoter for Rerun, Measure and the first-test command.
     expect(quoteArg).toBe(sharedQuoteArg);
     expect(quoteArg('a;b $(c)')).toEqual({ text: `'a;b $(c)'`, posixOnly: true });
     expect(POSIX_QUOTED).toBe('quoted for a POSIX shell (sh, bash, Git Bash)');
+    // A name shown, not run: one line, every control and line-separator character escaped.
+    const nl = 'a\nb\u0085c' + String.fromCharCode(0x2028) + 'd';
+    expect(hasControlChar(nl)).toBe(true);
+    expect(hasControlChar('src/my app.test.ts')).toBe(false);
+    expect(displayName(nl)).toBe('"a\\nb\\u0085c\\u2028d"');
+  });
+
+  it('says a POSIX-quoted Rerun is for a POSIX shell only, and prints no Rerun that a line break would split', () => {
+    const dir = repo({});
+    const rdq = String.fromCharCode(0x201d);
+    const curly = gateRerun(['--ci', '--task', `x${rdq};echo PWNED;#`], dir, dir);
+    expect(curly.args).toBe(`adf evidence --ci --task 'x${rdq};echo PWNED;#'`);
+    expect(curly.notes).toContain('The command is quoted for a POSIX shell (sh, bash, Git Bash). Run it there: PowerShell and cmd read its quoting differently and can run part of an argument as a command.');
+    const split = gateRerun(['--ci', '--ai-dir', 'a\nRerun: evil/.ai'], dir, dir);
+    expect(split.command).toBeNull();
+    expect(split.args).toBe('"adf" "evidence" "--ci" "--ai-dir" "a\\nRerun: evil/.ai"');
+    expect(split.notes[0]).toBe('The command is not shown: an argument has a line break or other control character. Its arguments are shown as JSON strings.');
   });
 
   it('repeats the flags that affect pass or fail, plus --config and --stale-threshold, in a fixed order, and leaves out --format', () => {

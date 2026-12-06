@@ -203,11 +203,11 @@ describe('adf context --files preflight (fixture)', () => {
     ]);
   });
 
-  it('quotes a test name with shell syntax in Run first, JSON tests, nextActions and MCP alike (#448)', () => {
+  it('gives no command for a test name with shell syntax in Run first, JSON tests, nextActions and MCP alike (#448)', () => {
     const tmp = setupRepo();
     const evil = 'src/billing/__tests__/a b;echo PWNED $(whoami).test.ts';
-    const quoted = `pnpm exec vitest run '${evil}'`;
-    const posixNote = 'quoted for a POSIX shell (sh, bash, Git Bash)';
+    const shown = JSON.stringify(evil);
+    const why = 'not shown as a command: the file name has characters some shells or the test runner read specially';
     fs.mkdirSync(path.join(tmp, 'src', 'billing', '__tests__'), { recursive: true });
     fs.writeFileSync(path.join(tmp, 'src', 'billing', 'ledger.ts'), 'export function post(n: number) { return n; }\n');
     fs.writeFileSync(path.join(tmp, evil), "import { post } from '../ledger';\npost(1);\n");
@@ -217,21 +217,33 @@ describe('adf context --files preflight (fixture)', () => {
     fs.writeFileSync(path.join(tmp, 'src', 'billing', '__tests__', 'mid $x.test.ts'), "import { mid } from '../mid';\nmid;\n");
 
     const logs = capture(() => adfContextCommand(textOptions, ['--files', 'src/billing/ledger.ts']));
-    expect(logs.slice(4, 6)).toEqual([`Run first: ${quoted}`, `           (calls post (2); ${posixNote})`]);
+    expect(logs.slice(4, 6)).toEqual([`Run first: ${shown}`, `           (calls post (2); ${why})`]);
     const deep = capture(() => adfContextCommand(textOptions, ['--files', 'src/billing/deep.ts']));
-    expect(deep).toContain(`           nearest transitive: pnpm exec vitest run 'src/billing/__tests__/mid $x.test.ts' (depth 2; ${posixNote})`);
+    expect(deep).toContain(`           nearest transitive: "src/billing/__tests__/mid $x.test.ts" (depth 2; ${why})`);
+    expect([...logs, ...deep].join('\n')).not.toContain('pnpm exec');
 
     const out = runJson(['--files', 'src/billing/ledger.ts']);
     expect(out.tests).toEqual([expect.objectContaining({
       file: evil,
-      command: quoted,
-      commandNote: 'The command is quoted for a POSIX shell (sh, bash, Git Bash).',
+      command: null,
+      commandNote: 'Not shown as a command: the file name has characters some shells or the test runner read specially.',
     })]);
-    expect((out.nextActions as string[]).at(-1)).toBe(`Run ${quoted} first: calls post (2); ${posixNote}`);
+    expect((out.nextActions as string[]).at(-1)).toBe(`Run ${shown} first: calls post (2); ${why}`);
     const mcp = resolveProjectContext('.ai', '', ['src/billing/ledger.ts']);
     expect(mcp.preflight?.tests).toEqual(out.tests);
     expect(mcp.preflight?.nextActions).toEqual(out.nextActions);
-    expect(mcp.preflightText).toContain(`Run first: ${quoted}`);
+    expect(mcp.preflightText).toContain(`Run first: ${shown}`);
+  });
+
+  // Windows file names cannot hold a line break.
+  it.skipIf(process.platform === 'win32')('shows a test name with a line break on one line, as a JSON string (#448)', () => {
+    const tmp = setupRepo();
+    const name = 'src/billing/__tests__/a\nRerun: x.test.ts';
+    fs.mkdirSync(path.join(tmp, 'src', 'billing', '__tests__'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'src', 'billing', 'ledger.ts'), 'export function post(n: number) { return n; }\n');
+    fs.writeFileSync(path.join(tmp, name), "import { post } from '../ledger';\npost(1);\n");
+    const logs = capture(() => adfContextCommand(textOptions, ['--files', 'src/billing/ledger.ts']));
+    expect(logs[4]).toBe('Run first: "src/billing/__tests__/a\\nRerun: x.test.ts"');
   });
 
   it('a contract pin alone binds a file that no module or ceiling covers', () => {

@@ -27,7 +27,8 @@ import type { GateRerun } from './adf-gate-rerun';
 import { unmeasuredAdvice } from './adf-gate-unmeasured';
 import { resolvePathTokenRoot } from './adf-path-tokens';
 import { rankFileTests } from './adf-preflight-parts';
-import { POSIX_QUOTED, quoteArg } from './shell-quote';
+import { displayName, quoteArg } from './shell-quote';
+import { NO_COMMAND } from './test-rank';
 
 export interface GateRepairInput {
   /** The gate's constraints; only the failing ones are used. */
@@ -64,7 +65,7 @@ export interface GateRepairTest {
   /** Null when the repo does not show that this command runs its tests. */
   command: string | null;
   reason: string;
-  /** Set only when `command` is quoted for a POSIX shell, as on the preflight's test. */
+  /** Set only when the file name cannot go in a command every shell reads alike, as on the preflight's test; `command` is then null. */
   commandNote?: string;
 }
 
@@ -258,7 +259,7 @@ function addFirstTests(items: GateRepairItem[], cwd: string, root: string): void
       if (ranked.unknown !== null || !top) measured[i].firstTestUnknown = ranked.unknown ?? 'no test evidence';
       else {
         const test: GateRepairTest = { file: top.file, command: runnable ? top.command : null, reason: top.reason };
-        if (runnable && top.commandNote) test.commandNote = top.commandNote;
+        if (top.commandNote) test.commandNote = top.commandNote;
         measured[i].firstTest = test;
       }
     });
@@ -295,15 +296,16 @@ function firstTestLine(item: GateRepairItem, cwd: string, root: string): string 
   const test = item.firstTest;
   if (!test) return `unknown (${item.firstTestUnknown ?? 'no test evidence'})`;
   const from = cwd === root ? '' : '; from the repo root';
-  if (test.command) return `${test.command} (${test.reason}${from}${test.commandNote ? `; ${POSIX_QUOTED}` : ''})`;
+  if (test.command) return `${test.command} (${test.reason}${from})`;
+  // A name no command can hold is shown as a JSON string: one line, not a command.
+  if (test.commandNote) return `${displayName(test.file)} (${test.reason}${from}; ${NO_COMMAND})`;
   // Quoted as the command would quote it, so the name can be pasted into one.
-  const file = quoteArg(test.file);
-  return `${file.text} (${test.reason}${from}; use this repo's own test command${file.posixOnly ? `; ${POSIX_QUOTED}` : ''})`;
+  return `${quoteArg(test.file).text} (${test.reason}${from}; use this repo's own test command)`;
 }
 
 /** The command, or its arguments when how to start this CLI is not known. */
 function commandText(run: GateRerun): string {
-  return run.command ?? `unknown; its arguments are: ${run.args}`;
+  return run.command ?? `not printed; its arguments are: ${run.args}`;
 }
 
 function formatRepair(items: GateRepairItem[], rerun: GateRerun, cwd: string, root: string): string[] {

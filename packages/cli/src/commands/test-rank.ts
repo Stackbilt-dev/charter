@@ -27,7 +27,7 @@ import * as path from 'node:path';
 import { buildGraph, resolveSpecifier, DEFAULT_MAX_DEPTH } from '@stackbilt/blast';
 import type { DependencyGraph } from '@stackbilt/blast';
 import { canonicalRepoFile } from './adf-path-tokens';
-import { POSIX_QUOTED, quoteArg } from './shell-quote';
+import { quoteArg } from './shell-quote';
 
 export type FirstTestTier = 'seed' | 'symbol' | 'import' | 'transitive';
 
@@ -43,9 +43,12 @@ export interface FirstTestCandidate {
   refs?: Record<string, number>;
   /** import distance from the seed (1 = imports it directly) */
   depth: number | null;
-  /** ready-to-run command; the file is quoted when it has characters a shell would read */
-  command: string;
-  /** set only when `command` is quoted for a POSIX shell (cmd.exe and PowerShell read it differently) */
+  /**
+   * Ready-to-run command, the file double-quoted when it has a space; null when
+   * the file name cannot be put in a command that every shell reads alike.
+   */
+  command: string | null;
+  /** set only when `command` is null: why no command is given */
   commandNote?: string;
 }
 
@@ -192,17 +195,22 @@ function toRel(root: string, file: string): string {
   return path.relative(root, file).split(path.sep).join('/');
 }
 
-/**
- * The command that runs `relFile`, with the file quoted as the gate's Rerun
- * is (#448): a test named `a b;rm -rf x.test.ts` must stay one argument when
- * the command is pasted. A path of safe characters is printed as is.
- */
-export function firstTestCommand(relFile: string): string {
-  return `pnpm exec vitest run ${quoteArg(relFile).text}`;
-}
+/** Why a test has no command, as text answers say it after the reason. */
+export const NO_COMMAND = 'not shown as a command: the file name has characters some shells or the test runner read specially';
+/** The same as a candidate's `commandNote`. */
+const NO_COMMAND_NOTE = `N${NO_COMMAND.slice(1)}.`;
 
-/** Set on a candidate whose command is quoted in a way cmd.exe and PowerShell read differently. */
-const FIRST_TEST_POSIX_NOTE = `The command is ${POSIX_QUOTED}.`;
+/**
+ * The command that runs `relFile`, or null when no command can run it the
+ * same way in bash, PowerShell and cmd (#448). A path of safe characters is
+ * printed as is, and one with a space is double-quoted. Any other name (a
+ * curly quote, `&`, `%`, `$`, a line break, ...) gets no command, and nor
+ * does one starting with `-`, which vitest would read as an option.
+ */
+export function firstTestCommand(relFile: string): string | null {
+  const q = quoteArg(relFile);
+  return q.posixOnly || relFile.startsWith('-') ? null : `pnpm exec vitest run ${q.text}`;
+}
 
 /**
  * Rank the test files to run first for a change to `files`.
@@ -345,7 +353,7 @@ export function rankFirstTests(root: string, files: string[], opts: RankFirstTes
     else reason = `reaches ${seedLabel} only transitively (depth ${s.depth})`;
     const c: FirstTestCandidate = { file, rank: i + 1, tier: s.tier, reason, depth: s.depth, command: firstTestCommand(file) };
     if (s.tier === 'symbol') c.refs = s.refs;
-    if (quoteArg(file).posixOnly) c.commandNote = FIRST_TEST_POSIX_NOTE;
+    if (c.command === null) c.commandNote = NO_COMMAND_NOTE;
     return c;
   });
 
