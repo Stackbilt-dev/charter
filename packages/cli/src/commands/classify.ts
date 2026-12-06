@@ -17,19 +17,20 @@ const GLOBAL_VALUE_FLAGS = new Set(['--format', '--config']);
  * `--format` and `--config`. Without dropping those values, `--format json`
  * would add `json` to the subject and change the classification (#446).
  * A quoted argument with whitespace is subject text even if it starts with `--`.
+ *
+ * run() reads each value with getFlag: the argument after the flag, even one
+ * that is itself a flag. So every argument after `--format` or `--config` is a
+ * value, and a value that is `--format` still has a value of its own:
+ * `--config --format json` sets the format to json, and `json` is not a word.
  */
 export function classifySubject(args: string[]): string {
-  const words: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (GLOBAL_VALUE_FLAGS.has(arg)) {
-      i++;
-      continue;
-    }
-    if (arg.startsWith('--') && !/\s/.test(arg)) continue;
-    words.push(arg);
-  }
-  return words.join(' ');
+  const values = new Set<number>();
+  args.forEach((arg, i) => {
+    if (GLOBAL_VALUE_FLAGS.has(arg) && i + 1 < args.length) values.add(i + 1);
+  });
+  return args
+    .filter((arg, i) => !values.has(i) && !(arg.startsWith('--') && !/\s/.test(arg)))
+    .join(' ');
 }
 
 export async function classifyCommand(options: CLIOptions, args: string[]): Promise<number> {

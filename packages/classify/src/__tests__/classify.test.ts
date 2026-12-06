@@ -177,6 +177,66 @@ describe('heuristicClassify contract changes (#446)', () => {
     expect(result.signals).toContain(`Contract pattern: ${label}`);
   });
 
+  // Noun first, verb after: every noun form must take its whole token, or the
+  // separator before the verb has nothing to match (#446 round 9).
+  const NOUN_FORMS: ReadonlyArray<[type: string, noun: string, label: string]> = [
+    ['fix', 'evidence JSON', 'JSON'],
+    ['fix', 'JSON report', 'JSON'],
+    ['fix', 'JSON payload', 'JSON'],
+    ['fix', 'JSON response', 'JSON'],
+    ['fix', 'JSON document', 'JSON'],
+    ['fix', 'JSON object', 'JSON'],
+    ['fix', 'JSON body', 'JSON'],
+    ['fix', 'output field', 'output field'],
+    ['fix', 'exit code', 'exit code'],
+    ['fix', 'HTTP status code', 'exit code'],
+    ['fix', 'return code', 'exit code'],
+    ['fix', '--json flag', 'CLI flag'],
+    ['fix', 'json flag', 'CLI flag'],
+    ['fix', 'option --config', 'CLI flag'],
+    ['fix', 'flag `--config`', 'CLI flag'],
+    ['fix', 'options --config-dir', 'CLI flag'],
+    ['fix', 'CLI option', 'CLI flag'],
+    ['fix', '--ci to --check', 'CLI flag'],
+    ['fix', '--ci with `--check-all`', 'CLI flag'],
+    ['fix', 'subcommand', 'CLI command'],
+    ['fix', 'MCP tool', 'MCP tool'],
+    ['fix', 'MCP charter_context tool', 'MCP tool'],
+    ['refactor', 'exported type', 'exported symbol'],
+    ['refactor', 'public function', 'exported symbol'],
+    ['refactor', 'exported `heuristicClassify`', 'exported symbol'],
+    ['refactor', 'exported `Classifier.run()`', 'exported symbol'],
+    ['fix', 'response body', 'API response'],
+    ['fix', 'response shape', 'API response'],
+  ];
+
+  it.each(NOUN_FORMS.flatMap(([type, noun, label]) => [
+    [`${type}: ${noun} renamed`, label],
+    [`${type}: ${noun} was removed`, label],
+    [`${type}: ${noun} changes`, label],
+  ]))('classifies noun-first %j as CROSS_CUTTING via breaking verb + %s', (subject, label) => {
+    const result = heuristicClassify(subject);
+    expect(result.suggestedClass).toBe('CROSS_CUTTING');
+    expect(result.signals).toContain(`Contract pattern: breaking verb + ${label}`);
+  });
+
+  it.each([
+    ['fix(cli): option --config renamed to --dir', 'CLI flag'],
+    ['fix(cli): option --config changes', 'CLI flag'],
+    ['fix(cli): options --config and --format removed', 'CLI flag'],
+    ['refactor: exported `heuristicClassify` renamed to `classify`', 'exported symbol'],
+    ['refactor: exported `heuristicClassify` changes', 'exported symbol'],
+    ['feat(mcp): tool renamed', 'tool in an mcp-scoped commit'],
+    ['feat(mcp): tool changes', 'tool in an mcp-scoped commit'],
+    // an unclosed backtick still names the exported symbol
+    ['refactor: rename exported `heuristicClassify', 'exported symbol'],
+    ['refactor: exported `heuristicClassify renamed', 'exported symbol'],
+  ])('classifies noun-first %j as CROSS_CUTTING via breaking verb + %s', (subject, label) => {
+    const result = heuristicClassify(subject);
+    expect(result.suggestedClass).toBe('CROSS_CUTTING');
+    expect(result.signals).toContain(`Contract pattern: breaking verb + ${label}`);
+  });
+
   it('reports HIGH confidence for two independent contract signals', () => {
     const result = heuristicClassify('evidence JSON drops verdict; doctor exits 2 on warnings');
     expect(result.suggestedClass).toBe('CROSS_CUTTING');
@@ -525,6 +585,10 @@ describe('heuristicClassify runs in linear time (#446)', () => {
     ['``` then 11,000 feat!: lines (99,000 chars)', 'docs: x\n\n```\n' + 'feat!: x\n'.repeat(11000)],
     ['~~~~ and ~~~ lines… (99,000 chars)', 'docs: x\n\n' + '~~~~\n~~~\nfeat!: x\n'.repeat(5500)],
     ['a 99,000-character run of backticks', 'docs: x\n\n' + '`'.repeat(99000)],
+    ['option --a then 99,000 dashes', 'fix: option --a' + '-'.repeat(99000)],
+    ['--a to --b then 99,000 dashes', 'fix: --a to --b' + '-'.repeat(99000)],
+    ['exported ` then 99,000 exclamation marks', 'fix: exported `' + '!'.repeat(99000)],
+    ['exported `a… (99,000 chars)', 'exported `a '.repeat(8250)],
     ['exit code a a a… (99,000 chars)', 'exit code a a a a '.repeat(5500)],
     ['a 65,536-character body (the GitHub PR-body cap)', ('feat: x\n\n' + phrase.repeat(Math.ceil(65536 / phrase.length))).slice(0, 65536)],
   ])(`classifies %s in under ${BOUND_MS} ms`, (_name, input) => {

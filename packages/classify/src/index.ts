@@ -96,13 +96,15 @@ const JSON_DOCUMENT = String.raw`${JSON_WORD}[ \t]+(?:reports?|payloads?|respons
  * option ("--json flag", "option --config", "CLI flag", "json flag") or renames
  * one flag to another ("--ci to --check"). A bare `--flag` is usually an
  * argument in a build or CI command line ("drop --frozen-lockfile"), not this
- * project's CLI.
+ * project's CLI. A noun that ends in a flag takes the whole flag, so a verb
+ * can follow it ("option --config renamed"); `(?![\w-])` stops the flag from
+ * giving characters back to the separator after it.
  */
 const CLI_FLAG = [
   String.raw`(?<![\w-])--[a-z][\w-]*\x60?[ \t]+(?:flags?|options?|switch(?:es)?)${HEAD_END}`,
-  String.raw`\b(?:flags?|options?)[ \t]+\x60?--[a-z]`,
+  String.raw`\b(?:flags?|options?)[ \t]+\x60?--[a-z][\w-]*(?![\w-])\x60?`,
   String.raw`\b(?:cli|command[- ]line)[ \t]+(?:flags?|options?|arguments?|args?)${HEAD_END}`,
-  String.raw`(?<![\w-])--[a-z][\w-]*\x60?[ \t]+(?:to|with|into|by)[ \t]+\x60?--[a-z]`,
+  String.raw`(?<![\w-])--[a-z][\w-]*\x60?[ \t]+(?:to|with|into|by)[ \t]+\x60?--[a-z][\w-]*(?![\w-])\x60?`,
   String.raw`${JSON_WORD}[ \t]+(?:flags?|options?)${HEAD_END}`,
 ].join('|');
 
@@ -136,9 +138,11 @@ const VERB_CONTRACT_NOUNS: ReadonlyArray<{ label: string; concept: ContractConce
   // "MCP tool", "MCP charter_context tool"
   { label: 'MCP tool', concept: 'mcp', noun: String.raw`\bmcp(?:[ \t]+\x60?[\w-]+\x60?)?[ \t]+tools?${HEAD_END}` },
   {
+    // "exported `name`" takes the whole quoted name (or, unclosed, one word), so a
+    // verb can follow it ("exported `heuristicClassify` renamed").
     label: 'exported symbol',
     concept: 'exported',
-    noun: String.raw`(?<![\w-])(?:exported|public)[ \t]+(?:functions?|types?|methods?|class(?:es)?|interfaces?|exports?|symbols?|consts?|constants?|enums?|hooks?|components?)\b|(?<![\w-])exported[ \t]+\x60`,
+    noun: String.raw`(?<![\w-])(?:exported|public)[ \t]+(?:functions?|types?|methods?|class(?:es)?|interfaces?|exports?|symbols?|consts?|constants?|enums?|hooks?|components?)\b|(?<![\w-])exported[ \t]+\x60(?:[^\x60\s]+\x60|\w+(?![\w\x60]))`,
   },
   {
     label: 'API response',
