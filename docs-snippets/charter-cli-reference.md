@@ -58,12 +58,13 @@ Classifies a subject or change request into a governance scope.
 | `LOCAL` | Contained to one module |
 | `CROSS_CUTTING` | Touches multiple systems, requires ADR |
 
-A subject that names a machine-facing contract change is always `CROSS_CUTTING`, even when it also matches a `SURFACE` word such as "rename": a JSON field, key or property, `--format json` or the output format, an exit or status code, a renamed or removed CLI flag, subcommand, MCP tool or exported symbol, an API or MCP response shape, or a breaking-change marker (`feat!:`, `BREAKING CHANGE`). Each such match is listed in `signals` as `Contract pattern: <what matched>`. Only the text you pass is read, so a `BREAKING CHANGE:` footer counts only if you pass the commit body too. The values of `--format` and `--config` are not part of the subject.
+A subject that names a machine-facing contract change is always `CROSS_CUTTING`, even when it also matches a `SURFACE` word such as "rename": a JSON field, key or property, `--format json` or the output format, an exit or status code, MCP tool output, a `feat!:` marker or a `BREAKING CHANGE:` footer. So is a rename, removal or change (within six words on the same line) of evidence `JSON`, a CLI flag named as a flag or option (`--json flag`, `--ci to --check`), a subcommand, an MCP tool, an exported symbol, an output field or an API response body. A bare `--flag` in a build command (`drop --frozen-lockfile`) and a response you parse (`handle malformed JSON responses`) do not count. Each such match is listed in `signals` as `Contract pattern: <what matched>`. Only the text you pass is read, so a `BREAKING CHANGE:` footer counts only if you pass the commit body too. Quote a subject that contains flags, as in the last example; the values of `--format` and `--config` are never part of the subject.
 
 ```bash
 npx charter classify "add OAuth callback flow"
 npx charter classify "migrate auth provider" --format json
 npx charter classify "fix(cli): rename verdict to status in adf evidence JSON"   # CROSS_CUTTING
+npx charter classify "fix(cli): rename --ci to --check" --format json            # quoted: the subject has flags
 ```
 
 ### charter hook

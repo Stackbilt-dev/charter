@@ -46,16 +46,16 @@ Classifies a change description by matching against built-in pattern sets.
 
 Any cross-cutting or contract match wins over surface matches, so a contract change is never `SURFACE` or `LOCAL`. Contract patterns cover:
 
-- JSON fields, keys, properties and output (`rename verdict to status in evidence JSON`, `JSON field`, `key in ... output`)
+- JSON fields, keys, properties, schema and output (`JSON field`, `key in ... output`)
 - `--format json` / `--json` and output format (`output format`, `machine-readable`)
 - exit and status codes (`exit code`, `exitCode`, `exit 2 instead of 1`, `exits non-zero`, `status code`)
-- a rename, removal or change of a CLI flag (`--ci`, `CLI option`), subcommand, MCP tool, exported or public symbol, or output field
-- API and MCP response shapes (`response payload`, `MCP ... response`)
-- breaking-change markers: `type!:` / `type(scope)!:` and `BREAKING CHANGE` / `BREAKING-CHANGE` (pass the commit body to have the footer seen)
+- MCP tool output (`MCP ... response`)
+- breaking-change markers: `type!:` / `type(scope)!:` at the start of the text, and a `BREAKING CHANGE:` / `BREAKING-CHANGE:` footer, uppercase at the start of a line (pass the commit body to have the footer seen; "no breaking changes" in prose does not count)
+- a rename, removal or change verb on the same line as, and at most six words from, one of: `JSON` as a head noun (`rename verdict to status in evidence JSON`, `evidence JSON: drop verdict`), a CLI flag named as a flag or option (`--json flag`, `option --config`, `CLI option`, `--ci to --check`), a subcommand, an MCP tool, an exported or public symbol, an output field, or an API response body, payload or shape
 
-`json` counts only as a word of its own, so `package.json`, `parseJson`, `JSON parser` and `JSON.parse` do not match, and a plain rename (`rename local variable`) is still `SURFACE`. Each contract match is reported in `signals` as `Contract pattern: <label>`.
+`json` does not match inside `package.json`, `parseJson`, `--json` or `JSON.parse`, or as a modifier of an implementation noun (`JSON parser`, `json variable`), so a plain rename (`rename local variable`) is still `SURFACE`. A bare `--flag` (`drop --frozen-lockfile`) is a build or CI argument, not a CLI contract, and a response named without a change verb (`handle malformed JSON responses`) is read as parsing someone else's response. Each contract match is reported in `signals` as `Contract pattern: <label>`. Every pattern is linear in the input length, so commit bodies are safe to pass.
 
-Confidence is `HIGH` when two or more cross-cutting or contract patterns match (or, for `SURFACE`, two or more surface patterns), `MEDIUM` for one, `LOW` when defaulting to `LOCAL`.
+Confidence is `HIGH` when two or more independent cross-cutting or contract signals match (contract patterns that describe the same concept, such as two JSON-output patterns, count once; for `SURFACE`, two or more surface patterns), `MEDIUM` for one, `LOW` when defaulting to `LOCAL`.
 
 ### `determineRecommendation(changeClass, governanceStatus, mitigationsRequired)`
 

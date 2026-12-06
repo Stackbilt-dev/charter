@@ -65,10 +65,17 @@ describe('heuristicClassify contract changes (#446)', () => {
   it.each([
     // JSON fields, keys, properties and output
     ['rename `verdict` JSON field to `status`', 'JSON field/key/property/schema/output'],
-    ['remove riskOffenders key from validate output', 'field/key/property in JSON, output or response'],
-    ['drop verdict property in evidence JSON', 'field/key/property in JSON, output or response'],
+    ['remove riskOffenders key from validate output', 'field/key/property in JSON or output'],
+    ['drop verdict property in evidence JSON', 'field/key/property in JSON or output'],
     ['rename verdict output field to status', 'rename/remove/change + output field'],
     ['evidence JSON: drop verdict', 'rename/remove/change + JSON'],
+    // JSON as the last word of a sentence or clause
+    ['fix(cli): rename verdict to status in adf evidence JSON.', 'rename/remove/change + JSON'],
+    ['rename verdict to status in evidence JSON, and in text output', 'rename/remove/change + JSON'],
+    ['rename verdict (in evidence JSON)', 'rename/remove/change + JSON'],
+    ['rename verdict in evidence JSON: status replaces it', 'rename/remove/change + JSON'],
+    ['rename verdict in evidence JSON; update docs', 'rename/remove/change + JSON'],
+    ['rename verdict in evidence JSON and text output', 'rename/remove/change + JSON'],
     ['renamed verdict to status in evidence json', 'rename/remove/change + JSON'],
     ['Fix(CLI): Rename Verdict To Status In ADF Evidence Json', 'rename/remove/change + JSON'],
     ['change JSON keys of audit report', 'JSON field/key/property/schema/output'],
@@ -88,11 +95,14 @@ describe('heuristicClassify contract changes (#446)', () => {
     ['remove the --json flag', 'rename/remove/change + CLI flag'],
     ['rename `--ci` flag', 'rename/remove/change + CLI flag'],
     ['rename CLI option to config-dir', 'rename/remove/change + CLI flag'],
+    ['rename --ci to --check', 'rename/remove/change + CLI flag'],
+    ['drop the option --legacy', 'rename/remove/change + CLI flag'],
     ['rename adf evidence subcommand', 'rename/remove/change + CLI command'],
     // MCP tools and API responses
     ['rename getProjectContext MCP tool', 'rename/remove/change + MCP tool'],
     ['fix(serve): MCP getProjectState response omits measured', 'MCP tool output'],
-    ['trim response payload of /evidence', 'API response shape'],
+    ['change response payload of /evidence', 'rename/remove/change + API response'],
+    ['response body of /evidence: drop the verdict key', 'rename/remove/change + API response'],
     // exported symbols
     ['refactor: rename exported type ChangeClass', 'rename/remove/change + exported symbol'],
     ['chore: remove public function parseLegacy', 'rename/remove/change + exported symbol'],
@@ -100,18 +110,29 @@ describe('heuristicClassify contract changes (#446)', () => {
     ['feat(cli)!: rename --ci to --check', 'conventional-commit breaking marker (type!:)'],
     ['refactor!: drop node 18 support', 'conventional-commit breaking marker (type!:)'],
     ['FEAT(CLI)!: Drop Legacy Output', 'conventional-commit breaking marker (type!:)'],
-    ['feat: new evidence layout\n\nBREAKING CHANGE: verdict is now status', 'BREAKING CHANGE'],
-    ['feat: drop verdict\n\nBREAKING-CHANGE: verdict removed', 'BREAKING CHANGE'],
+    ['feat: new evidence layout\n\nBREAKING CHANGE: verdict is now status', 'BREAKING CHANGE footer'],
+    ['feat: drop verdict\n\nBREAKING-CHANGE: verdict removed', 'BREAKING CHANGE footer'],
   ])('classifies %j as CROSS_CUTTING via %s', (subject, label) => {
     const result = heuristicClassify(subject);
     expect(result.suggestedClass).toBe('CROSS_CUTTING');
     expect(result.signals).toContain(`Contract pattern: ${label}`);
   });
 
-  it('reports HIGH confidence when several contract patterns match', () => {
-    const result = heuristicClassify('remove riskOffenders key from validate --format json output');
+  it('reports HIGH confidence for two independent contract signals', () => {
+    const result = heuristicClassify('fix(cli)!: exit 2 when evidence JSON drops verdict');
     expect(result.suggestedClass).toBe('CROSS_CUTTING');
     expect(result.confidence).toBe('HIGH');
+  });
+
+  it.each([
+    'add field to json output',
+    'remove riskOffenders key from validate --format json output',
+    'fix(validate): return exit code 1 on warnings',
+  ])('counts overlapping patterns for one concept once: %j is MEDIUM', (subject) => {
+    const result = heuristicClassify(subject);
+    expect(result.suggestedClass).toBe('CROSS_CUTTING');
+    expect(result.signals.filter(s => s.startsWith('Contract pattern:')).length).toBeGreaterThan(1);
+    expect(result.confidence).toBe('MEDIUM');
   });
 
   it.each([
@@ -134,10 +155,70 @@ describe('heuristicClassify contract changes (#446)', () => {
     ['chore: remove unused flag variable', 'LOCAL'],
     ['fix: handle ! in names', 'LOCAL'],
     ['update changelog', 'LOCAL'],
+    // "breaking change" in prose is not the Conventional Commits footer
+    ['feat: add x\n\nAll additive, no breaking changes.', 'LOCAL'],
+    ['feat: add evidence summary (all additive, no breaking changes)', 'LOCAL'],
+    ['fix: non-breaking change to the report', 'LOCAL'],
+    ['feat: add x\n\nThis is not a breaking change: nothing is removed.', 'LOCAL'],
+    // a bare --flag in a build or CI command line is not this project's CLI contract
+    ['fix(ci): drop --frozen-lockfile', 'LOCAL'],
+    ['ci: replace npm ci --ignore-scripts', 'LOCAL'],
+    ['chore: remove stale --ci references from scripts', 'LOCAL'],
+    // JSON as a modifier of an implementation noun
+    ['refactor: rename json variable', 'SURFACE'],
+    ['remove json dependency', 'LOCAL'],
+    // parsing someone else's response is not changing our contract
+    ['fix: handle malformed JSON responses from backends', 'LOCAL'],
+    ['fix: response body parsing', 'LOCAL'],
+    ['handle response body', 'LOCAL'],
+    // verb and contract noun too far apart, or on different lines
+    ['rename the helper that we call after the build finishes in evidence JSON', 'SURFACE'],
+    ['feat: rename helper\n\nSee evidence JSON.', 'SURFACE'],
   ])('leaves %j as %s (no contract pattern)', (subject, expected) => {
     const result = heuristicClassify(subject);
     expect(result.suggestedClass).toBe(expected);
     expect(result.signals.some(s => s.startsWith('Contract pattern:'))).toBe(false);
+  });
+});
+
+describe('heuristicClassify runs in linear time (#446)', () => {
+  const triggers = [
+    'mcp', 'MCP tool', 'json', '--json', '--format', 'rename', 'remove', 'drop', 'change',
+    'field', 'key in', 'exit', 'exits with', 'exit code', 'response', 'output', 'public',
+    'exported', 'cli', 'flag', 'option', '--ci', 'subcommand', 'BREAKING CHANGE', 'feat(cli',
+  ];
+  const fillers = ['-', ' ', '\n', '\t', '`', '- ', 'a-', '--', 'json ', 'rename ', 'drop --x '];
+
+  it('classifies 200 characters of filler after every trigger word in under 50 ms each', () => {
+    heuristicClassify('warm up the regex engine');
+    for (const trigger of triggers) {
+      for (const filler of fillers) {
+        const fill = filler.repeat(Math.ceil(200 / filler.length)).slice(0, 200);
+        for (const input of [
+          trigger + fill,
+          trigger + fill + 'x',
+          `feat(serve): add tool\n\nThis changes how the ${trigger}\n${fill}\nNotes.`,
+        ]) {
+          const start = performance.now();
+          heuristicClassify(input);
+          expect(performance.now() - start, JSON.stringify(input.slice(0, 40))).toBeLessThan(50);
+        }
+      }
+    }
+  });
+
+  it('classifies a 10,000-character body full of trigger phrases in under 50 ms', () => {
+    const phrase = 'rename verdict in evidence JSON field key in the json output --json flag exit 2 mcp tool response body ';
+    const body = 'feat: x\n\n' + phrase.repeat(Math.ceil(10000 / phrase.length));
+    const start = performance.now();
+    heuristicClassify(body);
+    expect(performance.now() - start).toBeLessThan(50);
+  });
+
+  it('classifies the Markdown-rule body that used to backtrack for seconds in under 50 ms', () => {
+    const start = performance.now();
+    heuristicClassify('feat(serve): add tool\n\nThis changes how the MCP\n' + '-'.repeat(72) + '\nNotes.');
+    expect(performance.now() - start).toBeLessThan(50);
   });
 });
 

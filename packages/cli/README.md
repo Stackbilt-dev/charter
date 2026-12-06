@@ -292,7 +292,7 @@ Classify a change as `SURFACE`, `LOCAL`, or `CROSS_CUTTING`.
 charter classify "update button color"
 ```
 
-A subject that names a contract change (a JSON field or output, `--format json`, an exit code, a renamed or removed CLI flag, subcommand, MCP tool or exported symbol, a response shape, or `feat!:` / `BREAKING CHANGE`) is always `CROSS_CUTTING`, even when it says "rename". `signals` lists each such match as `Contract pattern: <what matched>`.
+A subject that names a contract change (a JSON field or output, `--format json`, an exit code, a renamed or removed CLI flag, subcommand, MCP tool or exported symbol, an API response body, or a `feat!:` marker / `BREAKING CHANGE:` footer) is always `CROSS_CUTTING`, even when it says "rename". `signals` lists each such match as `Contract pattern: <what matched>`. Quote a subject that contains flags: `charter classify "rename --ci to --check"`.
 
 ### `charter hook`
 

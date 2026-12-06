@@ -36,84 +36,129 @@ const CROSS_CUTTING_PATTERNS = [
 
 /**
  * Machine-facing contract changes: JSON fields and output, exit codes, output
- * formats, CLI flags, MCP tool output, API responses, exported symbols, and
- * explicit breaking-change markers. Under semver these are contract changes,
- * so a match makes the change CROSS_CUTTING whatever surface pattern also
- * matched ("rename X in evidence JSON" is not a cosmetic rename).
+ * formats, CLI flags and commands, MCP tool output, API responses, exported
+ * symbols, and explicit breaking-change markers. Under semver these are
+ * contract changes, so a match makes the change CROSS_CUTTING whatever surface
+ * pattern also matched ("rename X in evidence JSON" is not a cosmetic rename).
  *
- * `json` counts only as a word of its own: `package.json` and `parseJson` do
- * not match, and neither does `JSON` naming an implementation detail such as
- * `JSON parser` or `JSON.parse`.
+ * Every pattern is written so that no two adjacent quantified parts can match
+ * the same character (words are `\w+`, separators exclude `\w`), so matching
+ * stays linear in the subject length, bodies included (#446).
  */
-const JSON_WORD = String.raw`(?<![.\w])json\b(?!\.)(?![\s-]+(?:pars\w*|helpers?|utils?|utilit\w*|lib\w*|serializ\w*|readers?|loaders?|files?|imports?|modules?)\b)`;
+
+/** A separator between words on one line: never a word character or a newline. */
+const SEP = String.raw`[^\w\n]+`;
+
+/** Up to six words between a verb and the contract surface it acts on, on the same line. */
+const NEAR = String.raw`(?:${SEP}\w+){0,6}${SEP}`;
+
+/**
+ * `json` as the head noun of a phrase: "in evidence JSON", "evidence JSON:",
+ * "JSON." It does not match `package.json`, `parseJson`, `--json`, `JSON.parse`,
+ * or `JSON` used as a modifier ("JSON parser", "json variable", "json
+ * dependency"); the modifier forms that are contract nouns ("JSON field",
+ * "JSON output") have their own pattern.
+ */
+const JSON_HEAD = String.raw`(?<![.\w-])json(?![\w-]|\.\w|[ \t]+(?!(?:and|or|to|in|into|for|from|when|with|on|instead|now|so|by|as|is|are)\b)[a-z])`;
 
 /** Verbs that turn a named contract surface into a contract break. */
 const BREAKING_VERB = String.raw`\b(?:renam(?:e|es|ed|ing)|remov(?:e|es|ed|ing|al)|drop(?:s|ped|ping)?|delet(?:e|es|ed|ing)|deprecat(?:e|es|ed|ing)|replac(?:e|es|ed|ing)|chang(?:e|es|ed|ing)|restructur(?:e|es|ed|ing)|reshap(?:e|es|ed|ing))\b`;
 
 /**
- * Contract surfaces that are a break only together with a verb from
- * BREAKING_VERB, in either order ("rename X in evidence JSON", "evidence JSON:
- * drop X"). Each one reports its own signal.
+ * A `--flag` counts as a CLI contract only when the subject names it as a flag
+ * or option ("--json flag", "option --config", "CLI flag") or renames one flag
+ * to another ("--ci to --check"). A bare `--flag` is usually an argument in a
+ * build or CI command line ("drop --frozen-lockfile"), not this project's CLI.
  */
-const VERB_CONTRACT_NOUNS: ReadonlyArray<{ label: string; noun: string }> = [
-  { label: 'JSON', noun: JSON_WORD },
-  {
-    label: 'CLI flag',
-    noun: String.raw`(?:^|[\s\x60'"(])--[a-z][\w-]*|\b(?:cli|command[- ]line)\s+(?:flags?|options?|arguments?|args?)\b`,
-  },
-  { label: 'CLI command', noun: String.raw`\bsub-?commands?\b|\bcli\s+commands?\b` },
-  { label: 'MCP tool', noun: String.raw`\bmcp\s+tools?\b` },
+const CLI_FLAG = [
+  String.raw`--[a-z][\w-]*\x60?[ \t]+(?:flags?|options?|switch(?:es)?)\b`,
+  String.raw`\b(?:flags?|options?)[ \t]+\x60?--[a-z]`,
+  String.raw`\b(?:cli|command[- ]line)[ \t]+(?:flags?|options?|arguments?|args?)\b`,
+  String.raw`--[a-z][\w-]*\x60?[ \t]+(?:to|with|into|by)[ \t]+\x60?--[a-z]`,
+].join('|');
+
+type ContractConcept = 'breaking' | 'json-output' | 'exit-code' | 'cli' | 'mcp' | 'exported' | 'response';
+
+/**
+ * Contract surfaces that are a break only with a verb from BREAKING_VERB on
+ * the same line, at most six words away, in either order ("rename verdict to
+ * status in adf evidence JSON", "evidence JSON: drop verdict").
+ */
+const VERB_CONTRACT_NOUNS: ReadonlyArray<{ label: string; concept: ContractConcept; noun: string }> = [
+  { label: 'JSON', concept: 'json-output', noun: JSON_HEAD },
+  { label: 'output field', concept: 'json-output', noun: String.raw`\boutput[ \t]+(?:fields?|keys?|propert(?:y|ies))\b` },
+  { label: 'CLI flag', concept: 'cli', noun: CLI_FLAG },
+  { label: 'CLI command', concept: 'cli', noun: String.raw`\bsub-?commands?\b|\bcli[ \t]+commands?\b` },
+  { label: 'MCP tool', concept: 'mcp', noun: String.raw`\bmcp[ \t]+tools?\b` },
   {
     label: 'exported symbol',
-    noun: String.raw`\bexported\b|\bpublic\s+(?:functions?|types?|methods?|class(?:es)?|interfaces?|exports?|symbols?)\b`,
+    concept: 'exported',
+    noun: String.raw`\bexported\b|\bpublic[ \t]+(?:functions?|types?|methods?|class(?:es)?|interfaces?|exports?|symbols?)\b`,
   },
-  { label: 'output field', noun: String.raw`\boutput\s+(?:fields?|keys?|propert(?:y|ies))\b` },
+  {
+    label: 'API response',
+    concept: 'response',
+    noun: String.raw`\bresponses?[ \t]+(?:shapes?|schemas?|bod(?:y|ies)|payloads?|formats?|fields?|keys?|envelopes?)\b`,
+  },
 ];
 
-const CONTRACT_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
+/** `verb … noun` or `noun … verb`, at most six words apart on one line. */
+function nearVerb(noun: string): RegExp {
+  return new RegExp(String.raw`${BREAKING_VERB}${NEAR}(?:${noun})|(?:${noun})${NEAR}${BREAKING_VERB}`, 'i');
+}
+
+const CONTRACT_PATTERNS: ReadonlyArray<{ label: string; concept: ContractConcept; pattern: RegExp }> = [
   {
     label: 'conventional-commit breaking marker (type!:)',
-    pattern: /^\s*[a-z]+(?:\([^)]*\))?!:/i,
+    concept: 'breaking',
+    pattern: /^\s*[a-z]+(?:\([^)\n]*\))?!:/i,
   },
   {
-    label: 'BREAKING CHANGE',
-    pattern: /\bbreaking[ -]changes?\b/i,
+    // The Conventional Commits footer token: uppercase, at the start of a line.
+    // "no breaking changes" and "non-breaking change" in prose do not match.
+    label: 'BREAKING CHANGE footer',
+    concept: 'breaking',
+    pattern: /^BREAKING[ -]CHANGE:/m,
   },
   {
     label: 'JSON field/key/property/schema/output',
-    pattern: new RegExp(String.raw`(?<![.\w])json[ -](?:fields?|keys?|propert(?:y|ies)|schemas?|outputs?|shapes?|payloads?|responses?|envelopes?|structures?|formats?|contracts?)\b`, 'i'),
+    concept: 'json-output',
+    pattern: /(?<![.\w-])json[ \t-](?:fields?|keys?|propert(?:y|ies)|schemas?|outputs?|shapes?|envelopes?|structures?|formats?|contracts?)\b/i,
   },
   {
-    label: 'field/key/property in JSON, output or response',
-    pattern: /\b(?:fields?|keys?|propert(?:y|ies))\s+(?:in|of|from|to)\s+(?:the\s+)?(?:[\w-]+\s+){0,3}(?:json|outputs?|responses?|payloads?|envelopes?)\b/i,
+    label: 'field/key/property in JSON or output',
+    concept: 'json-output',
+    pattern: /\b(?:fields?|keys?|propert(?:y|ies))[ \t]+(?:in|of|from|to)[ \t]+(?:[\w-]+[ \t]+){0,3}(?:json|outputs?|envelopes?)\b(?!\.\w)/i,
   },
   {
     label: '--format json / --json',
+    concept: 'json-output',
     pattern: /--(?:format[= ]json|json)\b/i,
   },
   {
     label: 'output format',
+    concept: 'json-output',
     pattern: /\b(?:output[- ]formats?|machine[- ]readable)\b/i,
   },
   {
     label: 'exit/status code',
+    concept: 'exit-code',
     pattern: /\b(?:exit[- ]?(?:codes?|status(?:es)?)|(?:status|return)[- ]?codes?)\b/i,
   },
   {
     label: 'exit with a code',
-    pattern: /\bexit(?:s|ed|ing)?\s+(?:with\s+)?(?:code\s+)?(?:\d+|non[- ]?zero|zero)\b/i,
-  },
-  {
-    label: 'API response shape',
-    pattern: /\bresponses?\s+(?:shapes?|schemas?|bod(?:y|ies)|payloads?|formats?|fields?|keys?|envelopes?)\b/i,
+    concept: 'exit-code',
+    pattern: /\bexit(?:s|ed|ing)?[ \t]+(?:with[ \t]+)?(?:code[ \t]+)?(?:\d+|non[- ]?zero|zero)\b/i,
   },
   {
     label: 'MCP tool output',
-    pattern: /\bmcp\b(?:[\s-]+[\w-]+){0,3}?[\s-]+(?:outputs?|responses?|results?|schemas?|payloads?)\b/i,
+    concept: 'mcp',
+    pattern: /\bmcp(?:[ \t]+[\w-]+){0,3}?[ \t]+(?:outputs?|responses?|results?|schemas?|payloads?)\b/i,
   },
-  ...VERB_CONTRACT_NOUNS.map(({ label, noun }) => ({
+  ...VERB_CONTRACT_NOUNS.map(({ label, concept, noun }) => ({
     label: `rename/remove/change + ${label}`,
-    pattern: new RegExp(String.raw`^(?=[\s\S]*${BREAKING_VERB})(?=[\s\S]*(?:${noun}))`, 'i'),
+    concept,
+    pattern: nearVerb(noun),
   })),
 ];
 
@@ -149,27 +194,30 @@ export function heuristicClassify(subject: string): {
     }
   }
 
-  for (const { label, pattern } of CONTRACT_PATTERNS) {
+  const contractConcepts = new Set<ContractConcept>();
+  for (const { label, concept, pattern } of CONTRACT_PATTERNS) {
     if (pattern.test(subject)) {
       signals.push(`Contract pattern: ${label}`);
+      contractConcepts.add(concept);
     }
   }
 
   const surfaceSignals = signals.filter(s => s.startsWith('Surface'));
   // A contract change outranks every surface pattern, so it counts as cross-cutting.
-  const crossCuttingSignals = signals.filter(
-    s => s.startsWith('Cross-cutting') || s.startsWith('Contract')
-  );
+  // Overlapping contract patterns for one concept (say "field in JSON output",
+  // which matches two JSON patterns) count once, so HIGH means two independent signals.
+  const crossCuttingCount =
+    signals.filter(s => s.startsWith('Cross-cutting')).length + contractConcepts.size;
 
-  if (crossCuttingSignals.length > 0) {
+  if (crossCuttingCount > 0) {
     return {
       suggestedClass: 'CROSS_CUTTING',
-      confidence: crossCuttingSignals.length >= 2 ? 'HIGH' : 'MEDIUM',
+      confidence: crossCuttingCount >= 2 ? 'HIGH' : 'MEDIUM',
       signals,
     };
   }
 
-  if (surfaceSignals.length > 0 && crossCuttingSignals.length === 0) {
+  if (surfaceSignals.length > 0) {
     return {
       suggestedClass: 'SURFACE',
       confidence: surfaceSignals.length >= 2 ? 'HIGH' : 'MEDIUM',
