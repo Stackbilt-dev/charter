@@ -241,8 +241,8 @@ commit_with_hook() {
 # chmod +x on it every run, so on Linux and macOS clones it is often executable
 # on disk while tracked as 100644 (and a clone can lose a 100755 hook's exec
 # bit). Staging would commit that: put the staged mode back to $1. Call it only
-# right after the hook was staged: update-index --chmod also re-stages its
-# content from the work tree.
+# after staging: when the staged mode differs, update-index --chmod also
+# re-stages the hook's content from the work tree (a no-op when it matches).
 restore_hook_mode() {
   local want="$1" have
   [[ "$want" == '100644' || "$want" == '100755' ]] || return 0
