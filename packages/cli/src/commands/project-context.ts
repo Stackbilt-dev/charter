@@ -79,7 +79,7 @@ export interface TextContent {
  * - No files: one item, the ADF bundle (unchanged).
  * - Files, something binds: the bundle, then the preflight text, then
  *   `{ rules, ceilings, unreadable, binds, contract, tests, testsUnknown,
- *   fresh, nextActions }` JSON (the CLI's --format json fields).
+ *   fresh, nextActions, taskModules }` JSON (the CLI's --format json fields).
  * - Files only, nothing binds: the short preflight line first, then that JSON.
  *   The default-only bundle is left out, so an agent can skip Charter quickly.
  * - Task and files, nothing binds: the task's bundle is still returned (the
@@ -102,6 +102,7 @@ export function projectContextContent(result: ProjectContextResult): TextContent
       testsUnknown: preflight.testsUnknown,
       fresh: preflight.fresh,
       nextActions: preflight.nextActions,
+      taskModules: preflight.taskModules,
     }, null, 2),
   };
   const answer: TextContent = { type: 'text', text: preflightText };

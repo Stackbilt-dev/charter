@@ -131,9 +131,15 @@ describe('adf context --files preflight (fixture)', () => {
 
   it('names an on-demand module with no load-bearing rules', () => {
     setupRepo();
-    const logs = capture(() => adfContextCommand(textOptions, ['--files', 'src/plain.yml', '--keywords', 'docs']));
+    const logs = capture(() => adfContextCommand(textOptions, ['--files', 'docs/guide.yml']));
     expect(logs[0]).toBe('Binds:     empty.adf (no load-bearing rules)');
     expect(logs[1]).toBe('Headroom:  no ceiling tracks this file');
+    // Loaded by --keywords only, it is listed for the task, not as binding the file (#460).
+    const kw = capture(() => adfContextCommand(textOptions, ['--files', 'src/plain.yml', '--keywords', 'docs']));
+    expect(kw.slice(0, 2)).toEqual([
+      'Nothing binds src/plain.yml itself (no module its path triggers, no ceiling, no contract pin). The task loads:',
+      'For task:  empty.adf (no load-bearing rules)',
+    ]);
   });
 
   it('prints one short line when nothing binds the file', () => {
@@ -262,7 +268,7 @@ describe('adf context --files preflight (fixture)', () => {
 
   it('keeps existing JSON keys first and in order, list and --bundle alike (contract)', () => {
     setupRepo();
-    const added = ['contract', 'tests', 'testsUnknown', 'fresh', 'nextActions'];
+    const added = ['contract', 'tests', 'testsUnknown', 'fresh', 'nextActions', 'taskModules'];
     const list = runJson(['--files', 'src/billing/ledger.ts']);
     expect(Object.keys(list)).toEqual(['keywords', 'resolvedModules', 'triggerMatches', 'ceilings', 'rules', 'unreadable', 'binds', ...added]);
     const bundled = runJson(['--files', 'src/billing/ledger.ts', '--bundle']);

@@ -16,7 +16,7 @@ import { parseAdf, resolveModules } from '@stackbilt/adf';
 import type { Manifest, AdfSection } from '@stackbilt/adf';
 import { computeFileCeilings, displayFrom } from './adf-ceilings';
 import type { FileCeiling } from './adf-ceilings';
-import { fileRoutingKeywords, relativizeFilePath, resolvePathTokenRoot } from './adf-path-tokens';
+import { aiParentDir, fileRoutingKeywords, relativizeFilePath, resolvePathTokenRoot } from './adf-path-tokens';
 import { computePreflightParts, formatPreflightParts, preflightNextActions } from './adf-preflight-parts';
 import type { PreflightParts } from './adf-preflight-parts';
 
@@ -45,6 +45,12 @@ export interface Preflight extends PreflightParts {
   unreadable: UnreadableModule[];
   /** What to do next, from the evidence above; empty when none applies. */
   nextActions: string[];
+  /**
+   * Resolved on-demand modules that no file's own path keywords trigger:
+   * they came from the task or `--keywords` only (#460). Their rules stay in
+   * `rules`, but they never make a file bind.
+   */
+  taskModules: string[];
 }
 
 /** Split a comma-separated --files value. */
@@ -62,7 +68,8 @@ export function fileLabels(
   cwd: string = process.cwd(),
   root: string = resolvePathTokenRoot(aiDir, cwd),
 ): string[] {
-  return files.map(f => relativizeFilePath(f, root, cwd) ?? f);
+  const project = aiParentDir(aiDir, cwd);
+  return files.map(f => relativizeFilePath(f, root, cwd, project) ?? f);
 }
 
 function sectionItems(section: AdfSection): string[] {
@@ -229,20 +236,31 @@ export function buildPreflight(
   // ceilings and labels all resolve files against this one root.
   const { rules, unreadable } = readBindingRules(path.resolve(cwd, aiDir), manifest, resolvedModules, root);
   const ceilings = computeFileCeilings(aiDir, manifest, files, { cwd, root });
-  const parts = computePreflightParts(root, files, fileLabels(aiDir, files, cwd, root), cwd);
+  const parts = computePreflightParts(root, files, fileLabels(aiDir, files, cwd, root), cwd, aiParentDir(aiDir, cwd));
+  // Modules the files' own path keywords trigger; the rest came from the task.
+  const fromFiles = new Set(resolveModules(manifest, fileRoutingKeywords(files, aiDir, cwd, root)));
+  const taskModules = onDemandModules(manifest, resolvedModules).filter(m => !fromFiles.has(m));
   return {
     rules,
     ceilings,
     unreadable,
     ...parts,
-    nextActions: preflightNextActions(rules, ceilings, unreadable, parts),
+    nextActions: preflightNextActions(rules, ceilings, unreadable, parts, taskModules),
+    taskModules,
   };
+}
+
+/** The resolved modules that are ON_DEMAND and not also DEFAULT_LOAD, in order. */
+function onDemandModules(manifest: Manifest, resolvedModules: string[]): string[] {
+  const onDemand = new Set(manifest.onDemand.map(m => m.path));
+  return resolvedModules.filter(m => onDemand.has(m) && !manifest.defaultLoad.includes(m));
 }
 
 /**
  * For each resolved on-demand module, the labels of the files whose own path
  * keywords trigger it. A module no single file triggers came from the task
- * or `--keywords` and maps to an empty list. Text output only.
+ * or `--keywords` (`Preflight.taskModules`) and maps to an empty list.
+ * Text output only.
  */
 export function moduleFileAttribution(
   manifest: Manifest,
@@ -264,16 +282,36 @@ export function moduleFileAttribution(
 }
 
 /**
- * True when an on-demand module resolved, a ceiling tracks one of the files,
- * or a contract test pins one of them.
+ * True when a file's own path keywords resolve an on-demand module, a
+ * ceiling tracks one of the files, or a contract test pins one of them. A
+ * module only the task or `--keywords` resolves (`taskModules`) does not count.
  */
 export function preflightBinds(manifest: Manifest, resolvedModules: string[], p: Preflight): boolean {
-  const onDemand = new Set(manifest.onDemand.map(m => m.path));
   return p.ceilings.length > 0 || p.contract.pinned === true ||
-    resolvedModules.some(m => onDemand.has(m) && !manifest.defaultLoad.includes(m));
+    onDemandModules(manifest, resolvedModules).some(m => !p.taskModules.includes(m));
 }
 
-/** Human-readable preflight block. One short line when nothing binds the files. */
+const PAD = '           ';
+
+/** One line per load-bearing rule of `mod`, or one line saying why there is none. */
+function moduleLines(mod: string, p: Preflight, suffix: string): string[] {
+  const bad = p.unreadable.find(u => u.module === mod);
+  if (bad) return [`${mod} (unreadable: ${bad.reason})  (${bad.file})${suffix}`];
+  const modRules = p.rules.filter(r => r.module === mod);
+  if (modRules.length === 0) return [`${mod} (no load-bearing rules)${suffix}`];
+  return modRules.map(r => `${mod} → "${r.rule}"  (${r.file}:${r.line})${suffix}`);
+}
+
+/** `label` on the first line, the padding on the rest. */
+function labelled(label: string, lines: string[]): string[] {
+  return lines.map((l, i) => `${i === 0 ? label : PAD}${l}`);
+}
+
+/**
+ * Human-readable preflight block. One short line when nothing binds the
+ * files and the task loads no module of its own; the task's modules follow
+ * under `For task:` when it does.
+ */
 export function formatPreflight(
   manifest: Manifest,
   resolvedModules: string[],
@@ -281,36 +319,33 @@ export function formatPreflight(
   files: string[],
   attribution?: Map<string, string[]>,
 ): string[] {
+  const taskLines = p.taskModules.flatMap(mod => moduleLines(mod, p, ''));
+  const forTask = labelled('For task:  ', taskLines);
   if (!preflightBinds(manifest, resolvedModules, p)) {
-    return [`Nothing binds ${files.join(', ')}: no on-demand module or ceiling applies. Default modules only.`];
+    const list = files.join(', ');
+    if (taskLines.length === 0) return [`Nothing binds ${list}: no on-demand module or ceiling applies. Default modules only.`];
+    // Nothing binds the files, but the task loads modules of its own (#460).
+    const head = files.length > 1
+      ? `Nothing binds ${list} themselves (no module their paths trigger, no ceiling, no contract pin). The task loads:`
+      : `Nothing binds ${list} itself (no module its path triggers, no ceiling, no contract pin). The task loads:`;
+    return [head, ...forTask];
   }
-  const pad = '           ';
   const out: string[] = [];
   // With several files, name the file(s) each module and ceiling applies to.
   const many = files.length > 1;
-  const onDemand = resolvedModules.filter(m => manifest.onDemand.some(o => o.path === m) && !manifest.defaultLoad.includes(m));
-  const binds: string[] = [];
-  for (const mod of onDemand) {
+  const binds = onDemandModules(manifest, resolvedModules).filter(m => !p.taskModules.includes(m)).flatMap((mod) => {
     const owners = attribution?.get(mod);
     // No suffix when the module applies to every file: the list would be noise.
-    const forWhom = !many || !owners || owners.length === files.length ? ''
-      : owners.length > 0 ? ` for ${owners.join(', ')}` : ' for the task keywords';
-    const bad = p.unreadable.find(u => u.module === mod);
-    if (bad) {
-      binds.push(`${mod} (unreadable: ${bad.reason})  (${bad.file})${forWhom}`);
-      continue;
-    }
-    const modRules = p.rules.filter(r => r.module === mod);
-    if (modRules.length === 0) binds.push(`${mod} (no load-bearing rules)${forWhom}`);
-    for (const r of modRules) binds.push(`${mod} → "${r.rule}"  (${r.file}:${r.line})${forWhom}`);
-  }
+    const forWhom = !many || !owners || owners.length === 0 || owners.length === files.length ? '' : ` for ${owners.join(', ')}`;
+    return moduleLines(mod, p, forWhom);
+  });
   if (binds.length === 0) binds.push('no on-demand module (default modules only)');
-  binds.forEach((b, i) => out.push(`${i === 0 ? 'Binds:     ' : pad}${b}`));
+  out.push(...labelled('Binds:     ', binds), ...forTask);
 
   const head = p.ceilings.length === 0
     ? [many ? 'no ceiling tracks these files' : 'no ceiling tracks this file']
     : p.ceilings.map(c => `${c.metric} ${c.value}/${c.ceiling} → ${c.headroom} lines left [${c.status}] (${c.module})${many ? ` for ${c.file}` : ''}`);
-  head.forEach((h, i) => out.push(`${i === 0 ? 'Headroom:  ' : pad}${h}`));
+  out.push(...labelled('Headroom:  ', head));
 
   out.push(...formatPreflightParts(p, files));
   return out;

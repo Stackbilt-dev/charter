@@ -127,7 +127,7 @@ describe('adf context --files ceilings', () => {
     // Existing keys keep their order; #447's preflight keys are appended after them.
     expect(Object.keys(out)).toEqual([
       'keywords', 'resolvedModules', 'triggerMatches', 'ceilings', 'rules', 'unreadable', 'binds',
-      'contract', 'tests', 'testsUnknown', 'fresh', 'nextActions',
+      'contract', 'tests', 'testsUnknown', 'fresh', 'nextActions', 'taskModules',
     ]);
     expect(out.ceilings).toEqual([expect.objectContaining({
       file: 'src/roomy.ts', value: 21, ceiling: 50, headroom: 29, status: 'pass',

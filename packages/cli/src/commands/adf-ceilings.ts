@@ -10,7 +10,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseAdf, validateConstraints } from '@stackbilt/adf';
 import type { Manifest, MetricSource, ConstraintStatus } from '@stackbilt/adf';
-import { relativizeFilePath, resolvePathTokenRoot } from './adf-path-tokens';
+import { aiParentDir, fromMsysPath, relativizeFileReadings, resolvePathTokenRoot } from './adf-path-tokens';
 
 export interface AutoMeasurement {
   metric: string;
@@ -78,20 +78,21 @@ export interface FileCeilingOptions {
 
 /** Absolute comparison key; case-insensitive on Windows, `\` accepted everywhere. */
 function pathKey(base: string, p: string): string {
-  const abs = path.resolve(base, process.platform === 'win32' ? p : p.replace(/\\/g, '/'));
+  const abs = path.resolve(base, process.platform === 'win32' ? fromMsysPath(p) : p.replace(/\\/g, '/'));
   return process.platform === 'win32' ? abs.toLowerCase() : abs;
 }
 
 /**
- * Comparison key for one path: its repo-relative form from
- * `relativizeFilePath` (the same resolver path tokens and rule locations
- * use, so every part of the answer reads a file the same way from any cwd),
- * or its absolute form when it lies outside the repo.
+ * Comparison keys for one path: its repo-relative forms from
+ * `relativizeFileReadings` (the same resolver path tokens and rule locations
+ * use, so every part of the answer reads a file the same way from any cwd;
+ * both readings of an ambiguous new file), or its absolute form when it
+ * lies outside the repo.
  */
-function fileKey(root: string, cwd: string, p: string): string {
-  const rel = relativizeFilePath(p, root, cwd);
-  if (rel === null) return `abs:${pathKey(cwd, p)}`;
-  return `rel:${process.platform === 'win32' ? rel.toLowerCase() : rel}`;
+function fileKeys(root: string, cwd: string, project: string, p: string): string[] {
+  const rels = relativizeFileReadings(p, root, cwd, project);
+  if (rels.length === 0) return [`abs:${pathKey(cwd, p)}`];
+  return rels.map(rel => `rel:${process.platform === 'win32' ? rel.toLowerCase() : rel}`);
 }
 
 /**
@@ -103,8 +104,12 @@ function fileKey(root: string, cwd: string, p: string): string {
  * METRICS paths are read relative to the directory holding the `.ai/` dir
  * (with the default `--ai-dir .ai` that is cwd, as for `adf evidence`), so
  * the answer does not change when run from a subdirectory with `--ai-dir ../.ai`.
- * Requested files go through `relativizeFilePath`, so a repo-relative path
- * passed from a subdirectory or over MCP (any cwd) still finds its ceiling.
+ * Requested files go through `relativizeFileReadings` (see `fileKeys`), so a
+ * repo-relative path passed from a subdirectory or over MCP (any cwd) still
+ * finds its ceiling, and so does a path written from the `.ai/` parent when
+ * that is below the git root (a monorepo package with its own `.ai/`, #460).
+ * A new file with two readings is matched on both. Both sides are compared
+ * in one canonical form: repo-relative, case-folded on Windows.
  */
 export function computeFileCeilings(
   aiDir: string,
@@ -113,10 +118,13 @@ export function computeFileCeilings(
   options: FileCeilingOptions = {},
 ): FileCeiling[] {
   const cwd = options.cwd ?? process.cwd();
-  const metricBase = path.dirname(path.resolve(cwd, aiDir));
+  const metricBase = aiParentDir(aiDir, cwd);
   const root = options.root ?? resolvePathTokenRoot(aiDir, cwd);
-  const wanted = new Set(files.map((f) => fileKey(root, cwd, f)));
-  const sources = manifest.metrics.filter((ms) => wanted.has(fileKey(root, cwd, path.resolve(metricBase, ms.path))));
+  // Requested files missing under cwd are looked up from metricBase first,
+  // so a path written the way METRICS writes it finds its source from any cwd.
+  const keys = (p: string): string[] => fileKeys(root, cwd, metricBase, p);
+  const wanted = new Set(files.flatMap(keys));
+  const sources = manifest.metrics.filter((ms) => keys(path.resolve(metricBase, ms.path)).some(k => wanted.has(k)));
   if (sources.length === 0) return [];
 
   const modules = [...new Set([...manifest.defaultLoad, ...manifest.onDemand.map((m) => m.path)])];
@@ -157,9 +165,21 @@ export function computeFileCeilings(
   return results;
 }
 
-/** POSIX path of `abs` relative to `root`; absolute when outside it. */
+/**
+ * POSIX path of `abs` relative to `root`; absolute when outside it. When the
+ * two are spelled through different links (an `--ai-dir` reached through a
+ * symlink or junction, against git's real top level), their real paths are
+ * compared too.
+ */
 export function displayFrom(root: string, abs: string): string {
-  const rel = path.relative(root, abs);
-  const shown = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : abs;
-  return shown.split(path.sep).join('/');
+  const inside = (rel: string): boolean => rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  let rel = path.relative(root, abs);
+  if (!inside(rel)) {
+    try {
+      rel = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(abs));
+    } catch {
+      // Missing path: keep the spelling as given.
+    }
+  }
+  return (inside(rel) ? rel : abs).split(path.sep).join('/');
 }

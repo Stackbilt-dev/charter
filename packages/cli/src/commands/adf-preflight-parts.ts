@@ -11,7 +11,7 @@
 
 import * as path from 'node:path';
 import type { FileCeiling } from './adf-ceilings';
-import { canonicalRepoFile } from './adf-path-tokens';
+import { canonicalRepoFile, fromMsysPath } from './adf-path-tokens';
 import { CONTRACT_GUIDANCE, detectContractPins, summarizeContractPins } from './contract-pins';
 import type { ContractPin, PinnedState } from './contract-pins';
 import { readGitFingerprint } from './git-fingerprint';
@@ -93,12 +93,19 @@ export function rankFileTests(root: string, inputs: string[], labels: string[]):
 
 /**
  * Contract, first tests and freshness for `files`, resolved against `root`
- * (the repo root) from `cwd`. `labels` are the repo-relative names shown.
+ * (the repo root) from `cwd`, with `project` (the `.ai/` parent) as in
+ * `relativizeFilePath`. `labels` are the repo-relative names shown.
  */
-export function computePreflightParts(root: string, files: string[], labels: string[], cwd: string = process.cwd()): PreflightParts {
+export function computePreflightParts(
+  root: string,
+  files: string[],
+  labels: string[],
+  cwd: string = process.cwd(),
+  project: string = root,
+): PreflightParts {
   // Absolute, on-disk casing under the root where possible, so every part
   // sees the same file however it was spelled (#467).
-  const inputs = files.map(f => canonicalRepoFile(f, root, cwd) ?? path.resolve(cwd, f));
+  const inputs = files.map(f => canonicalRepoFile(f, root, cwd, project) ?? path.resolve(cwd, fromMsysPath(f)));
   const pins = detectContractPins(root, inputs);
   const summary = summarizeContractPins(pins);
   const testsByFile = rankFileTests(root, inputs, labels);
@@ -231,12 +238,16 @@ interface UnreadableLike {
  * What to do next, strongest first: make room before writing into a file
  * near its ceiling, read the rules that bind it, classify the version bump,
  * run the first test. Only actions the evidence supports; empty when none.
+ * Rules of a module in `taskModules` (loaded only for the task, #460) are
+ * listed after the binding ones and say so, since they do not bind the files;
+ * so does the fix action for such a module that cannot be parsed.
  */
 export function preflightNextActions(
   rules: RuleLike[],
   ceilings: FileCeiling[],
   unreadable: UnreadableLike[],
   parts: PreflightParts,
+  taskModules: string[] = [],
 ): string[] {
   const out: string[] = [];
   for (const c of ceilings) {
@@ -246,10 +257,15 @@ export function preflightNextActions(
   }
   const byModule = new Map<string, RuleLike[]>();
   for (const r of rules) byModule.set(r.module, [...(byModule.get(r.module) ?? []), r]);
-  for (const [mod, list] of byModule) {
-    out.push(`Follow the ${list.length} load-bearing rule${list.length === 1 ? '' : 's'} in ${mod} (${list[0].file})`);
+  const follow = (mod: string, list: RuleLike[]) =>
+    `Follow the ${list.length} load-bearing rule${list.length === 1 ? '' : 's'} in ${mod} (${list[0].file})`;
+  const forTask = [...byModule].filter(([mod]) => taskModules.includes(mod));
+  for (const [mod, list] of byModule) if (!taskModules.includes(mod)) out.push(follow(mod, list));
+  for (const [mod, list] of forTask) out.push(`${follow(mod, list)}, loaded for the task (they do not bind these files)`);
+  for (const u of unreadable) {
+    const note = taskModules.includes(u.module) ? ' (loaded for the task; it does not bind these files)' : '';
+    out.push(`Fix ${u.module} so its rules can be read${note}: ${u.reason}`);
   }
-  for (const u of unreadable) out.push(`Fix ${u.module} so its rules can be read: ${u.reason}`);
   const { contract, testsByFile } = parts;
   if (contract.pinned === true) {
     const what = contract.surfaces.length > 0 ? contract.surfaces.join(' and ') : 'behaviour';
