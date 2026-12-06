@@ -4,6 +4,7 @@
  * location, repo-root display paths, the MCP content array, --bundle text,
  * and multi-file output.
  */
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -189,6 +190,57 @@ describe('a module the ADF parser rejects', () => {
     const text = run('text', ['--files', 'src/billing/ledger.ts']);
     expect(text.code).toBe(0);
     expect(text.out[0]).toMatch(/^Binds: {5}billing\.adf \(unreadable: .*Unsupported ADF version: 9\.9\) {2}\(\.ai\/billing\.adf\)$/);
+  });
+});
+
+describe('an ON_DEMAND module the manifest lists but that cannot be read (#461)', () => {
+  it('missing file: reported as unreadable "not found", never "(no load-bearing rules)", exit 0', () => {
+    setupRepo();
+    fs.rmSync(path.join('.ai', 'billing.adf'));
+    const out = runJson(['--files', 'src/billing/ledger.ts']);
+    expect(out.resolvedModules).toContain('billing.adf');
+    expect(out.rules).toEqual([]);
+    expect(out.unreadable).toEqual([{ module: 'billing.adf', file: '.ai/billing.adf', reason: 'not found' }]);
+    expect(out.binds).toBe(true);
+    expect(out.nextActions).toContain('Fix billing.adf so its rules can be read: not found');
+
+    const text = run('text', ['--files', 'src/billing/ledger.ts']);
+    expect(text.code).toBe(0);
+    expect(text.out[0]).toBe('Binds:     billing.adf (unreadable: not found)  (.ai/billing.adf)');
+    expect(text.out.join('\n')).not.toContain('no load-bearing rules');
+  });
+
+  it('a directory at the module path: reported as unreadable "not a file", exit 0', () => {
+    setupRepo();
+    fs.rmSync(path.join('.ai', 'billing.adf'));
+    fs.mkdirSync(path.join('.ai', 'billing.adf'));
+    const out = runJson(['--files', 'src/billing/ledger.ts']);
+    expect(out.unreadable).toEqual([{ module: 'billing.adf', file: '.ai/billing.adf', reason: 'not a file' }]);
+    const text = run('text', ['--files', 'src/billing/ledger.ts']);
+    expect(text.code).toBe(0);
+    expect(text.out[0]).toBe('Binds:     billing.adf (unreadable: not a file)  (.ai/billing.adf)');
+  });
+
+  it('--bundle keeps failing with exit 2 (documented), as a parse error does', () => {
+    const root = setupRepo();
+    fs.rmSync(path.join('.ai', 'billing.adf'));
+    expect(() => run('json', ['--files', 'src/billing/ledger.ts', '--bundle'])).toThrow(/Module not found: billing\.adf/);
+    // Through the built CLI: the top-level handler maps the error to exit 2.
+    const cli = path.resolve(__dirname, '../../dist/bin.js');
+    const r = spawnSync(process.execPath, [cli, 'adf', 'context', '--files', 'src/billing/ledger.ts', '--bundle', '--format', 'json'], { cwd: root, encoding: 'utf-8' });
+    expect(r.status).toBe(2);
+    expect(`${r.stdout}${r.stderr}`).toMatch(/Module not found: billing\.adf/);
+  });
+
+  it('MCP getProjectContext keeps returning an error result for the same input (documented)', async () => {
+    const root = setupRepo();
+    fs.rmSync(path.join(root, '.ai', 'billing.adf'));
+    const handlers = new Map<string, (input: Record<string, unknown>) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>>();
+    const stub = { registerTool: (name: string, _cfg: unknown, handler: never) => { handlers.set(name, handler); } };
+    registerTools(stub as unknown as McpServer, path.join(root, '.ai'), opts('text'), 'test-session');
+    const res = await handlers.get('getProjectContext')!({ files: [path.join(root, 'src', 'billing', 'ledger.ts')] });
+    expect(res.isError).toBe(true);
+    expect(res.content.map(c => c.text).join('\n')).toMatch(/Module not found/);
   });
 });
 
