@@ -206,12 +206,6 @@ export function canonicalRepoFile(filePath: string, root: string, cwd: string = 
   return abs;
 }
 
-/** `relativizeFilePath` over a list, null for each path outside the root. */
-export function relativizeFilePaths(filePaths: string[], options: PathTokenOptions = {}): Array<string | null> {
-  const cwd = options.cwd ?? process.cwd();
-  const root = options.root ?? cwd;
-  return filePaths.map(fp => relativizeFilePath(fp, root, cwd, options.project ?? root));
-}
 
 const rootCache = new Map<string, string>();
 
@@ -324,7 +318,7 @@ export function filePathRoutingKeywords(filePaths: string[], options: PathTokenO
   return [...new Set([...filePathToKeywords(forSignals), ...tokensFromRelativePaths(relPaths)])];
 }
 
-/** `relativizeFileReadings` over a list, with `options` defaulted as in `relativizeFilePaths`. */
+/** `relativizeFileReadings` over a list: `cwd` defaults to `process.cwd()`, `root` to `cwd`, `project` to `root`. */
 function fileReadings(filePaths: string[], options: PathTokenOptions): string[][] {
   const cwd = options.cwd ?? process.cwd();
   const root = options.root ?? cwd;

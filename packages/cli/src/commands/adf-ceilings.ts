@@ -89,11 +89,12 @@ function fileKeys(root: string, cwd: string, project: string, p: string): string
  * METRICS paths are read relative to the directory holding the `.ai/` dir
  * (with the default `--ai-dir .ai` that is cwd, as for `adf evidence`), so
  * the answer does not change when run from a subdirectory with `--ai-dir ../.ai`.
- * Requested files go through `relativizeFilePath`, so a repo-relative path
- * passed from a subdirectory or over MCP (any cwd) still finds its ceiling,
- * and so does a path written from the `.ai/` parent when that is below the
- * git root (a monorepo package with its own `.ai/`, #460). Both sides are
- * compared in one canonical form: repo-relative, case-folded on Windows.
+ * Requested files go through `relativizeFileReadings` (see `fileKeys`), so a
+ * repo-relative path passed from a subdirectory or over MCP (any cwd) still
+ * finds its ceiling, and so does a path written from the `.ai/` parent when
+ * that is below the git root (a monorepo package with its own `.ai/`, #460).
+ * A new file with two readings is matched on both. Both sides are compared
+ * in one canonical form: repo-relative, case-folded on Windows.
  */
 export function computeFileCeilings(
   aiDir: string,
