@@ -85,6 +85,13 @@ describe('formatAdf keeps every line of a text section', () => {
     expect(once).toContain('  make build\n');
     expect(reformat(once)).toBe(once);
   });
+
+  it('trims a fence that opens in one section and closes in another, which a rewrite reorders', () => {
+    const text = 'ADF: 0.1\n\nNOTES:\n  Build:\n  ```sh\n  make build\n\nCONTEXT:\n  Example output:  \n  ```\n  ok\n  ```\n';
+    const once = reformat(text);
+    expect(once).toContain('  Example output:\n');
+    expect(reformat(once)).toBe(once);
+  });
 });
 
 // ============================================================================
@@ -110,14 +117,16 @@ describe('property: formatAdf(parseAdf(x)) is a fixed point', () => {
     () => pick(['', '  ', '\t']),
     () => 'plain at column 0  ',
     () => 'IMPORTANT: header-like',
+    () => `  ${fence()}`,
   ];
-  const HEADERS = ['CONTEXT:', '\u{1F4CB} CONTEXT [advisory]:', 'NOTES: inline', 'STATE:', 'DEFAULT_LOAD: core.adf', 'CONSTRAINTS:'];
+  // Out of canonical order, so a fence that opens in one section and closes in another moves on a rewrite.
+  const HEADERS = ['NOTES: inline', 'ZETA:', 'CONTEXT:', '\u{1F4CB} CONTEXT [advisory]:', 'STATE:', 'DEFAULT_LOAD: core.adf', 'CONSTRAINTS:'];
 
-  it('for random sections with tabs, unclosed and cut-short fences, and trailing spaces', () => {
+  it('for random sections with tabs, unclosed, cut-short and cross-section fences, and trailing spaces', () => {
     const failures: string[] = [];
-    for (let t = 0; t < 1500; t++) {
+    for (let t = 0; t < 3000; t++) {
       const parts = ['ADF: 0.1', ''];
-      for (let s = 0; s < 1 + Math.floor(rnd() * 3); s++) {
+      for (let s = 0; s < 1 + Math.floor(rnd() * 4); s++) {
         parts.push(pick(HEADERS));
         for (let i = 0; i < Math.floor(rnd() * 7); i++) parts.push(pick(LINES)());
         parts.push('');

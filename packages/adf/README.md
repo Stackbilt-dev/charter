@@ -165,7 +165,7 @@ console.log(result.moduleBudgetOverruns); // modules exceeding their per-module 
 
 ### `parseAdf(input: string): AdfDocument`
 
-Tolerant parser that handles messy LLM output. Strips emoji decorations, normalizes line endings, auto-detects content types (text, list, map, metric). Defaults to version `0.1` if version line is missing. Parses `[load-bearing]` and `[advisory]` weight annotations on section headers. Trailing whitespace is trimmed from every line except inside a code fence with its own closing line, where it is part of the code (a fence cut short by a less-indented line does not count). A line such as `IMPORTANT: text` at the start of a line is still read as a section header. When a header has text after its colon and a list, map or metric body, the text is kept in `inline` on the section, never among the items (before 3.0.0 it was dropped).
+Tolerant parser that handles messy LLM output. Strips emoji decorations, normalizes line endings, auto-detects content types (text, list, map, metric). Defaults to version `0.1` if version line is missing. Parses `[load-bearing]` and `[advisory]` weight annotations on section headers. Trailing whitespace is trimmed from every line except inside a code fence with its own closing line in the same section, where it is part of the code (a fence cut short by a less-indented line, or closed only in a later section, does not count). A line such as `IMPORTANT: text` at the start of a line is still read as a section header. When a header has text after its colon and a list, map or metric body, the text is kept in `inline` on the section, never among the items (before 3.0.0 it was dropped).
 
 ### `formatAdf(doc: AdfDocument): string`
 

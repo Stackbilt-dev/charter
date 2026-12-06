@@ -43,15 +43,18 @@ export function parseAdf(input: string): AdfDocument {
 }
 
 /**
- * The lines, trimmed at the end except inside a closed code fence, where the
+ * The lines, trimmed at the end except inside a code fence closed in its own section, where the
  * whitespace is part of the code: a fenced block in a text section then
  * round-trips byte for byte (#448). code[i]: line i is fenced code.
  */
 function normalizeInput(input: string): { lines: string[]; code: boolean[] } {
   const raw = input.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   const code = new Array<boolean>(raw.length).fill(false);
-  // Only a fence with its closing line: one cut short by a less-indented line may not be one next time
-  for (const fence of findCodeFences(raw)) if (fence.end > fence.bodyEnd) code.fill(true, fence.start + 1, fence.bodyEnd);
+  // Only a fence closed in its own section: one cut short, or spanning a header, may not be one next time
+  for (const fence of findCodeFences(raw)) {
+    const closed = fence.end > fence.bodyEnd && !raw.slice(fence.start + 1, fence.bodyEnd).some(l => SECTION_HEADER_RE.test(l));
+    if (closed) code.fill(true, fence.start + 1, fence.bodyEnd);
+  }
   return { lines: raw.map((line, i) => (code[i] ? line : line.trimEnd())), code };
 }
 

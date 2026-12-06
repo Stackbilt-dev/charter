@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { codeFenceMask, formatAdf, parseAdf, parseManifest } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { adfCommand } from '../commands/adf';
+import { bootstrapCommand } from '../commands/bootstrap';
 import { doctorCommand } from '../commands/doctor';
 import { charterTemplateLines } from '../commands/adf-vendor';
 import OLD_POINTERS from './fixtures/pointers.v2.1.0.json';
@@ -216,6 +217,18 @@ describe('near-duplicates', () => {
     write('GEMINI.md', body);
     expect(await adfCommand(TEXT, ['migrate', '--source', 'GEMINI.md', '--merge-strategy', 'dedupe', '--no-backup'])).toBe(0);
     expect(ai().split('wrangler deploy --env staging')).toHaveLength(2);
+  });
+
+  it('bootstrap --yes migrates the same code block once from two vendor files', async () => {
+    fs.rmSync('.ai', { recursive: true, force: true });
+    const body = '- Always run the smoke check first.\n\n~~~sh\nwrangler deploy --env staging\n~~~\n';
+    // Different headings route the same text to different modules.
+    write('CLAUDE.md', `# Project\n\n## Deploy with wrangler and docker\n\n${body}`);
+    write('AGENTS.md', `# Project\n\n## Testing the parser\n\n${body}`);
+    await bootstrapCommand(TEXT, ['--yes', '--preset', 'worker', '--skip-install', '--skip-doctor']);
+    expect(read('CLAUDE.md')).not.toContain('wrangler deploy --env staging');
+    expect(ai().split('wrangler deploy --env staging')).toHaveLength(2);
+    expect(ai().split('Always run the smoke check first.')).toHaveLength(2);
   });
 
   // 2.x tidy wrote code at column 0, so the parser cannot tell how far its lines were indented.
