@@ -240,6 +240,8 @@ export interface PackageContext {
   engines?: { node?: string; pnpm?: string };
   packageManager?: string;
   name?: string;
+  /** The package.json `bin` field as written (a path or a name → path map). */
+  bin?: string | Record<string, string>;
 }
 
 export async function setupCommand(options: CLIOptions, args: string[]): Promise<number> {
@@ -588,7 +590,12 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
     for (const dep of Object.keys(ctx.devDependencies || {})) depNames.add(dep);
   }
 
-  const hasFrontendDep = hasAny(depNames, ['next', 'react', 'vite', 'vue', '@angular/core', 'svelte']);
+  // vitest runs on vite, so vite next to vitest is a test-runner signal unless the
+  // repo has a vite app (an index.html or vite.config.*) (#449).
+  const viteIsFrontend = depNames.has('vite') && (!depNames.has('vitest') || hasViteApp(contexts));
+  const frontendDeps = ['next', 'react', 'vite', 'vue', '@angular/core', 'svelte']
+    .filter((dep) => dep !== 'vite' || viteIsFrontend);
+  const hasFrontendDep = hasAny(depNames, frontendDeps);
   const hasFrontendPathSignals = hasAnyPath(['client', 'frontend', 'apps/web', 'web']);
   const hasFrontend = hasFrontendDep || hasFrontendPathSignals;
   const hasBackend = hasAny(depNames, ['express', 'fastify', 'nestjs', '@nestjs/core', 'koa', 'hono']);
@@ -612,7 +619,7 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
   const state: string[] = [];
 
   if (hasFrontendDep) {
-    frameworks.push(...pick(depNames, ['next', 'react', 'vite', 'vue', '@angular/core', 'svelte']));
+    frameworks.push(...pick(depNames, frontendDeps));
   }
   if (hasBackend) {
     frameworks.push(...pick(depNames, ['express', 'fastify', 'nestjs', '@nestjs/core', 'koa', 'hono']));
@@ -834,6 +841,7 @@ export function loadPackageContexts(): PackageContext[] {
         engines: parsed.engines,
         packageManager: parsed.packageManager,
         name: parsed.name,
+        bin: parsed.bin,
       });
     } catch {
       // ignore malformed package file
@@ -1020,6 +1028,21 @@ export function inferProjectName(contexts: PackageContext[]): string {
 
 function hasAny(set: Set<string>, candidates: string[]): boolean {
   return candidates.some((c) => set.has(c));
+}
+
+/** True when the root or a package directory holds an index.html or a vite.config.* file. */
+function hasViteApp(contexts: PackageContext[]): boolean {
+  const dirs = new Set(['.', ...contexts.map((ctx) => path.dirname(ctx.source))]);
+  for (const dir of dirs) {
+    const abs = path.resolve(dir);
+    if (fs.existsSync(path.join(abs, 'index.html'))) return true;
+    try {
+      if (fs.readdirSync(abs).some((f) => /^vite\.config\.[cm]?[jt]s$/.test(f))) return true;
+    } catch {
+      // unreadable directory: no signal
+    }
+  }
+  return false;
 }
 
 function hasAnyPath(paths: string[]): boolean {

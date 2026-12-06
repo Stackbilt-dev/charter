@@ -48,8 +48,17 @@ const input = SurfaceInputSchema.parse({
 const result = analyze(input);
 
 console.log(result.summary);
-// { routeCount: 95, schemaTableCount: 50, routesByMethod: {...}, routesByFramework: {...} }
+// { routeCount: 95, schemaTableCount: 50, routesByMethod: {...}, routesByFramework: {...},
+//   routesByScope: { implemented: 78, generated: 17 } }
 ```
+
+Every route and table carries a `scope`. Only `implemented` results are what
+the project serves: `generated` routes are registrations inside a string or
+template literal (code a scaffold or generator emits), and `fixture`, `example`
+and `template` results come from files under those directories (see
+`classifyPathScope` below). Nothing is dropped, so `routeCount` still counts
+every route; filter on `scope` to get the endpoints. `excludeGlobs` still
+removes paths from the scan entirely.
 
 The lower-level primitives are still exported for callers that don't need
 the schema layer:
@@ -92,8 +101,13 @@ Extracts HTTP routes from a single source file.
 - Framework import detection: Hono, Express, itty-router
 - Strips block and line comments before scanning (jsdoc examples don't match)
 - Requires route paths to start with `/` to avoid matching unrelated method calls like `list.post(item)`
+- Scopes a registration that sits inside a string or template literal as `generated` (quoted strings end at the line, `${...}` interpolations and regex literals are handled, so a stray quote cannot turn the rest of the file into a string)
 
-**Returns:** `{ method, path, file, line, framework, prefix? }[]`
+**Returns:** `{ method, path, file, line, framework, prefix?, scope? }[]` (`scope` is always set; pass `filePath` relative to the scan root, since its directories decide `fixture`/`example`/`template`)
+
+### `classifyPathScope(relPath: string): SurfaceScope`
+
+Returns `fixture`, `example` or `template` when a directory in the path is `fixtures`/`fixture`/`testdata`, `examples`/`example`/`samples`/`sample`/`demo`/`demos`, or `templates`/`template` (leading/trailing underscores allowed), or the file name has a `.fixture.`, `.example.`/`.sample.`, or `.template.`/`.tmpl.` infix; otherwise `implemented`. `SURFACE_SCOPES` lists the five values, and `describeScopeCounts(items)` renders the non-implemented counts (`17 generated, 2 example`).
 
 ### `extractSchema(source: string, filePath: string): SchemaTable[]`
 
@@ -106,7 +120,7 @@ Parses `CREATE TABLE` statements from a SQL source string.
 - Skips table-level constraints (`FOREIGN KEY`, `CHECK`, `CONSTRAINT`)
 - Nested parens (balanced paren matching, not regex bracket soup)
 
-**Returns:** `SchemaTable[]` where each table has `{ name, columns, file, line }` and each column has `{ name, type, nullable, primaryKey, unique, defaultValue? }`.
+**Returns:** `SchemaTable[]` where each table has `{ name, columns, file, line, scope? }` (`scope` from the SQL file's path, always set) and each column has `{ name, type, nullable, primaryKey, unique, defaultValue? }`.
 
 ### `formatSurfaceMarkdown(surface: Surface): string`
 

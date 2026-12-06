@@ -48,6 +48,39 @@ export const DEFAULT_SURFACE_IGNORE_DIRS: readonly string[] = [
 
 const HTTP_METHODS = ['get', 'post', 'put', 'delete', 'patch', 'options', 'head', 'all'];
 
+/**
+ * Where a scan result comes from. Only `implemented` results describe what the
+ * scanned project itself exposes:
+ *   - `generated`: the registration sits inside a string literal, so it is code
+ *     the file emits (a scaffold or code generator), not code it runs.
+ *   - `fixture` / `example` / `template`: the file lives under a fixtures,
+ *     examples or templates directory (or is named `*.fixture.*`, `*.example.*`,
+ *     `*.template.*`).
+ */
+export const SURFACE_SCOPES = ['implemented', 'generated', 'fixture', 'example', 'template'] as const;
+export type SurfaceScope = (typeof SURFACE_SCOPES)[number];
+
+const PATH_SCOPES: Array<{ scope: SurfaceScope; dir: RegExp; infix: RegExp }> = [
+  { scope: 'fixture', dir: /^_*(?:fixtures?|testdata)_*$/i, infix: /\.fixtures?\./i },
+  { scope: 'example', dir: /^_*(?:examples?|samples?|demos?)_*$/i, infix: /\.(?:examples?|samples?)\./i },
+  { scope: 'template', dir: /^_*(?:templates?)_*$/i, infix: /\.(?:templates?|tmpl)\./i },
+];
+
+/**
+ * Classify a path (relative to the scan root) by the directories it sits in and
+ * its file name. Returns `implemented` when nothing marks it as a fixture,
+ * example or template. Directories above the scan root are never consulted, so
+ * pass root-relative paths.
+ */
+export function classifyPathScope(relPath: string): SurfaceScope {
+  const segments = relPath.replace(/\\/g, '/').split('/').filter((s) => s.length > 0 && s !== '.');
+  const fileName = segments.pop() ?? '';
+  for (const { scope, dir, infix } of PATH_SCOPES) {
+    if (segments.some((seg) => dir.test(seg)) || infix.test(fileName)) return scope;
+  }
+  return 'implemented';
+}
+
 // ============================================================================
 // Zod schemas — authoritative runtime contract shared with CLI + MCP adapters
 // ============================================================================
@@ -64,6 +97,12 @@ export const RouteSchema = z.object({
     .string()
     .optional()
     .describe('Router prefix if detected via `.basePath(...)`.'),
+  scope: z
+    .enum(SURFACE_SCOPES)
+    .optional()
+    .describe(
+      'Where the route comes from. Only `implemented` routes are endpoints the project serves; `generated` routes sit inside a string literal (code a generator emits), and `fixture`/`example`/`template` routes live under those directories. Always set by extractRoutes; treat a missing value as `implemented`.',
+    ),
 });
 
 export const SchemaColumnSchema = z.object({
@@ -80,6 +119,12 @@ export const SchemaTableSchema = z.object({
   columns: z.array(SchemaColumnSchema),
   file: z.string().describe('Source SQL file, relative to the scan root.'),
   line: z.number().int().positive().describe('1-based line number of the CREATE TABLE statement.'),
+  scope: z
+    .enum(SURFACE_SCOPES)
+    .optional()
+    .describe(
+      'Where the table comes from: `implemented`, or `fixture`/`example`/`template` when the SQL file lives under those directories. Always set by extractSchema; treat a missing value as `implemented`.',
+    ),
 });
 
 export type Route = z.infer<typeof RouteSchema>;
@@ -99,6 +144,8 @@ export interface Surface {
     schemaTableCount: number;
     routesByMethod: Record<string, number>;
     routesByFramework: Record<string, number>;
+    /** Count of routes per scope (see SURFACE_SCOPES). Always set by extractSurface. */
+    routesByScope?: Record<string, number>;
   };
 }
 
@@ -184,14 +231,19 @@ function walkFiles(
  *   - Route prefix via `app.route('/api', subRouter)` or `.basePath('/api')`
  *   - itty-router: same pattern as Hono
  *
- * Returns routes with the source file path and line number.
+ * Returns routes with the source file path, line number and scope. A
+ * registration that sits inside a string literal (code a generator emits) is
+ * scoped `generated`; a file under a fixtures, examples or templates directory
+ * gives its routes that scope (see classifyPathScope). Pass `filePath` relative
+ * to the scan root.
  */
 export function extractRoutes(source: string, filePath: string): Route[] {
   const routes: Route[] = [];
-  // Strip block comments and line comments before scanning.
-  // Preserves line numbers by replacing comment bodies with spaces.
-  const stripped = stripComments(source);
+  // Strip block comments and line comments before scanning, preserving line
+  // numbers, and note which characters sit inside string literals.
+  const { stripped, inString } = scanSource(source);
   const lines = stripped.split('\n');
+  const pathScope = classifyPathScope(filePath);
 
   // Detect basePath (applies to this router within the file)
   let basePath: string | undefined;
@@ -210,6 +262,7 @@ export function extractRoutes(source: string, filePath: string): Route[] {
     'gi'
   );
 
+  let lineStart = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     routePattern.lastIndex = 0;
@@ -217,6 +270,7 @@ export function extractRoutes(source: string, filePath: string): Route[] {
     while ((match = routePattern.exec(line)) !== null) {
       const method = match[2].toUpperCase();
       const routePath = match[3];
+      const emitted = inString[lineStart + match.index] === 1;
       routes.push({
         method,
         path: routePath,
@@ -224,68 +278,144 @@ export function extractRoutes(source: string, filePath: string): Route[] {
         line: i + 1,
         framework,
         prefix: basePath,
+        scope: pathScope !== 'implemented' ? pathScope : emitted ? 'generated' : 'implemented',
       });
     }
+    lineStart += line.length + 1;
   }
 
   return routes;
 }
 
+/** Significant characters after which a `/` starts a regex literal, not a division. */
+const REGEX_PRECEDERS = new Set(['', '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '<', '>', '~', '^']);
+
 /**
- * Strip block and line comments from source, preserving line numbers
- * by replacing stripped content with equivalent whitespace.
+ * Strip block and line comments from source, preserving line numbers and
+ * length by replacing comment bodies with whitespace, and mark every character
+ * that sits inside a string or template literal (outside `${...}`
+ * interpolations). Quoted strings end at a newline, as in JavaScript, and regex
+ * literals are skipped, so a stray quote cannot flip the rest of the file into
+ * string mode.
  */
-function stripComments(source: string): string {
-  let result = '';
-  let i = 0;
+function scanSource(source: string): { stripped: string; inString: Uint8Array } {
   const n = source.length;
+  const out: string[] = [];
+  const inString = new Uint8Array(n + 1);
+  // Brace depth at each open `${`; its template literal resumes at the `}`
+  // that brings the depth back to that value.
+  const interpolations: number[] = [];
+  let braceDepth = 0;
+  let prev = ''; // last significant code character ('a' for a word or closing bracket)
+  let i = 0;
+
+  const emit = (text: string, str: boolean) => {
+    for (let k = 0; k < text.length; k++) {
+      if (str) inString[out.length] = 1;
+      out.push(text[k]);
+    }
+  };
+
+  // Scan a template literal body from just after a backtick or `}`. Returns
+  // true when it stopped at `${` (code resumes), false at the closing backtick.
+  const scanTemplate = (): boolean => {
+    while (i < n) {
+      const ch = source[i];
+      if (ch === '\\' && i + 1 < n) {
+        emit(source.slice(i, i + 2), true);
+        i += 2;
+      } else if (ch === '`') {
+        emit(ch, true);
+        i++;
+        return false;
+      } else if (ch === '$' && source[i + 1] === '{') {
+        emit('${', true);
+        i += 2;
+        return true;
+      } else {
+        emit(ch, true);
+        i++;
+      }
+    }
+    return false;
+  };
+  const enterTemplate = () => {
+    if (scanTemplate()) {
+      interpolations.push(braceDepth);
+      prev = '{';
+    } else {
+      prev = 'a';
+    }
+  };
+
   while (i < n) {
     const ch = source[i];
     const next = source[i + 1];
-    // Block comment
     if (ch === '/' && next === '*') {
-      result += '  ';
-      i += 2;
-      while (i < n - 1 && !(source[i] === '*' && source[i + 1] === '/')) {
-        result += source[i] === '\n' ? '\n' : ' ';
-        i++;
-      }
-      result += '  ';
-      i += 2;
+      let j = i + 2;
+      while (j < n - 1 && !(source[j] === '*' && source[j + 1] === '/')) j++;
+      const end = Math.min(n, j + 2);
+      emit(source.slice(i, end).replace(/[^\n]/g, ' '), false);
+      i = end;
       continue;
     }
-    // Line comment
     if (ch === '/' && next === '/') {
-      while (i < n && source[i] !== '\n') {
-        result += ' ';
-        i++;
-      }
+      let j = i;
+      while (j < n && source[j] !== '\n') j++;
+      emit(' '.repeat(j - i), false);
+      i = j;
       continue;
     }
-    // String literal — preserve contents (contains real route paths)
-    if (ch === '"' || ch === "'" || ch === '`') {
-      const quote = ch;
-      result += ch;
-      i++;
-      while (i < n && source[i] !== quote) {
-        if (source[i] === '\\' && i + 1 < n) {
-          result += source[i] + source[i + 1];
-          i += 2;
+    if (ch === '/' && (REGEX_PRECEDERS.has(prev) || /\b(?:return|typeof|case|in|of)$/.test(out.slice(-12).join('').trimEnd()))) {
+      // Regex literal: up to the closing `/` outside a character class, on this line.
+      let j = i + 1;
+      let inClass = false;
+      while (j < n && source[j] !== '\n') {
+        if (source[j] === '\\') {
+          j += 2;
           continue;
         }
-        result += source[i];
-        i++;
+        if (source[j] === '[') inClass = true;
+        else if (source[j] === ']') inClass = false;
+        else if (source[j] === '/' && !inClass) break;
+        j++;
       }
-      if (i < n) {
-        result += source[i];
-        i++;
+      if (j < n && source[j] === '/') {
+        emit(source.slice(i, j + 1), false);
+        i = j + 1;
+        prev = 'a';
+        continue;
       }
+    }
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      while (j < n && source[j] !== ch && source[j] !== '\n') j += source[j] === '\\' ? 2 : 1;
+      const end = j < n && source[j] === ch ? j + 1 : Math.min(j, n);
+      emit(source.slice(i, end), true);
+      i = end;
+      prev = 'a';
       continue;
     }
-    result += ch;
+    if (ch === '`') {
+      emit(ch, true);
+      i++;
+      enterTemplate();
+      continue;
+    }
+    if (ch === '}' && interpolations.length > 0 && interpolations[interpolations.length - 1] === braceDepth) {
+      interpolations.pop();
+      emit(ch, true);
+      i++;
+      enterTemplate();
+      continue;
+    }
+    if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth--;
+    emit(ch, false);
     i++;
+    if (!/\s/.test(ch)) prev = /[A-Za-z0-9_$)\]]/.test(ch) ? 'a' : ch;
   }
-  return result;
+  return { stripped: out.join(''), inString };
 }
 
 function detectFramework(source: string): Route['framework'] {
@@ -330,6 +460,7 @@ export function extractSchema(source: string, filePath: string): SchemaTable[] {
       columns,
       file: filePath,
       line: lineNumber,
+      scope: classifyPathScope(filePath),
     });
   }
   return tables;
@@ -548,9 +679,12 @@ export function extractSurface(options: ExtractOptions = {}): Surface {
   // Summary
   const routesByMethod: Record<string, number> = {};
   const routesByFramework: Record<string, number> = {};
+  const routesByScope: Record<string, number> = {};
   for (const r of routes) {
+    const scope = r.scope ?? 'implemented';
     routesByMethod[r.method] = (routesByMethod[r.method] ?? 0) + 1;
     routesByFramework[r.framework] = (routesByFramework[r.framework] ?? 0) + 1;
+    routesByScope[scope] = (routesByScope[scope] ?? 0) + 1;
   }
 
   return {
@@ -562,8 +696,24 @@ export function extractSurface(options: ExtractOptions = {}): Surface {
       schemaTableCount: schemas.length,
       routesByMethod,
       routesByFramework,
+      routesByScope,
     },
   };
+}
+
+/**
+ * Describe how many items fall in each non-`implemented` scope, e.g.
+ * `17 generated, 2 example`, in SURFACE_SCOPES order.
+ */
+export function describeScopeCounts(items: ReadonlyArray<{ scope?: SurfaceScope }>): string {
+  const counts = new Map<SurfaceScope, number>();
+  for (const item of items) {
+    const scope = item.scope ?? 'implemented';
+    if (scope !== 'implemented') counts.set(scope, (counts.get(scope) ?? 0) + 1);
+  }
+  return SURFACE_SCOPES.filter((s) => counts.has(s))
+    .map((s) => `${counts.get(s)} ${s}`)
+    .join(', ');
 }
 
 /**
@@ -575,6 +725,11 @@ export function formatSurfaceMarkdown(surface: Surface): string {
   lines.push('# API Surface');
   lines.push('');
   lines.push(`**Routes:** ${surface.summary.routeCount}`);
+  const outOfScope = surface.routes.filter((r) => (r.scope ?? 'implemented') !== 'implemented');
+  if (outOfScope.length > 0) {
+    const implemented = surface.routes.length - outOfScope.length;
+    lines.push(`**Implemented routes:** ${implemented} (not served by this project: ${describeScopeCounts(outOfScope)})`);
+  }
   lines.push(`**Tables:** ${surface.summary.schemaTableCount}`);
   lines.push('');
 
@@ -591,7 +746,8 @@ export function formatSurfaceMarkdown(surface: Surface): string {
       lines.push(`### ${framework}`);
       for (const r of routes) {
         const fullPath = r.prefix ? `${r.prefix}${r.path}` : r.path;
-        lines.push(`- \`${r.method} ${fullPath}\` — ${r.file}:${r.line}`);
+        const scope = r.scope && r.scope !== 'implemented' ? ` (${r.scope})` : '';
+        lines.push(`- \`${r.method} ${fullPath}\` — ${r.file}:${r.line}${scope}`);
       }
       lines.push('');
     }
@@ -601,7 +757,7 @@ export function formatSurfaceMarkdown(surface: Surface): string {
     lines.push('## Schema');
     lines.push('');
     for (const t of surface.schemas) {
-      lines.push(`### ${t.name}`);
+      lines.push(t.scope && t.scope !== 'implemented' ? `### ${t.name} (${t.scope})` : `### ${t.name}`);
       for (const c of t.columns) {
         const flags: string[] = [];
         if (c.primaryKey) flags.push('pk');
@@ -664,6 +820,10 @@ export const SurfaceOutputSchema = z.object({
       routesByFramework: z
         .record(z.string(), z.number().int().nonnegative())
         .describe('Count of routes grouped by detected framework (hono/express/itty/unknown).'),
+      routesByScope: z
+        .record(z.string(), z.number().int().nonnegative())
+        .optional()
+        .describe('Count of routes grouped by scope (implemented/generated/fixture/example/template). Only `implemented` routes are endpoints the project serves. Always set by analyze.'),
     })
     .describe('Aggregate counts across the scanned project.'),
 });
