@@ -326,6 +326,9 @@ describe('adf evidence repair block (built CLI)', () => {
     expect(at(/The --context in Rerun still has/)).toBeLessThan(at(/^  Rerun: /));
     const items = json(dir, '--ci', '--context', '{"bundle_kb":7}').gateRepair?.items ?? [];
     expect(items.find(i => i.metrics[0].metric === 'app_loc')?.measure?.notes.join('\n')).toContain(OLD_VALUE);
+    const rerunNotes = json(dir, '--ci', '--context', '{"bundle_kb":7}').gateRepair?.rerun.notes ?? [];
+    expect(rerunNotes).toContain('Rerun repeats this run, which did not measure app_loc. It can fail again even when the file is within its ceiling. To check app_loc, use Measure.');
+    expect(rerunNotes.at(-1)).toMatch(/^Rerun repeats this run/);
     expect(runSh(measureOf(out), dir).status).toBe(1);
     expect(runSh(measureOf(out).replace('"bundle_kb":7', '"bundle_kb":4'), dir).status).toBe(0);
   });
@@ -565,6 +568,23 @@ describe('repair items and fallbacks', () => {
     expect(item.repair).toContain('removing lines cannot meet this ceiling');
   });
 
+  it('shows a metric unit with shell syntax as plain ASCII, not raw', () => {
+    const unit = `x$(echo PWNED)${String.fromCharCode(0x202e)}`;
+    const shown = '"x\\u0024\\u0028echo PWNED\\u0029\\u202e"';
+    const measured = buildGateRepair(input({
+      cwd: repo({ 'src/app.ts': body(5) }),
+      constraints: [{ ...input().constraints[0], unit }],
+    })).lines.join('\n');
+    expect(measured).toContain(`(declared as [${shown}], but the gate counts lines)`);
+    const declared = buildGateRepair(input({
+      cwd: repo({}), autoMeasured: [], metrics: [],
+      constraints: [{ ...input().constraints[0], unit }],
+    })).lines.join('\n');
+    expect(declared).toContain(`app_loc 6/5 [${shown}]`);
+    expect(declared).toContain(`5 [${shown}] or less`);
+    expect(`${measured}\n${declared}`).not.toContain('$(');
+  });
+
   it('a failed test search leaves the rest of the block in place', () => {
     vi.spyOn(parts, 'rankFileTests').mockImplementation(() => { throw new Error('scan broke'); });
     const out = buildGateRepair(input({ cwd: repo({ 'src/app.ts': body(5) }) })).lines.join('\n');
@@ -614,9 +634,13 @@ describe('rerun command', () => {
     expect(quoteArg('-fix.auth')).toEqual({ text: '"-fix.auth"', posixOnly: false });
     expect(quoteArg('-x=1.2')).toEqual({ text: '"-x=1.2"', posixOnly: false });
     expect(quoteArg('src/-x.y')).toEqual({ text: 'src/-x.y', posixOnly: false });
-    // Brackets, braces and letters pass in double quotes; ( ) do not (a .cmd shim's IF block reads them).
+    // Brackets and braces pass in double quotes; ( ) do not (a .cmd shim's IF block reads them).
     expect(quoteArg('src/[id]{a,b}')).toEqual({ text: '"src/[id]{a,b}"', posixOnly: false });
-    expect(quoteArg(`Jos${c(0xe9)}`)).toEqual({ text: `"Jos${c(0xe9)}"`, posixOnly: false });
+    // No non-ASCII character is printed for every shell: its bytes are read by the code page
+    // (a BOM-less .ps1 is cp1252, where a byte of the Cyrillic De is a curly quote).
+    expect(quoteArg(`Jos${c(0xe9)}`)).toEqual({ text: `'Jos${c(0xe9)}'`, posixOnly: true });
+    expect(quoteArg(`${c(0x414)} -x ${c(0x414)}`).posixOnly).toBe(true);
+    expect(quoteArg(`a${c(0x34f)}b`).posixOnly).toBe(true);
     expect(quoteArg('(group)').posixOnly).toBe(true);
     expect(hasControlChar(`a${c(0x202e)}b`)).toBe(true);
     expect(hasControlChar(`a${c(0x200b)}b`)).toBe(true);
@@ -647,6 +671,11 @@ describe('rerun command', () => {
     expect(split.notes[0]).toBe('The command is not shown: an argument has a line break, control or invisible formatting character. Its arguments are shown as JSON strings.');
     // A bidi override would make the printed line read differently from what runs.
     expect(gateRerun(['--ci', '--task', `a${String.fromCharCode(0x202e)}b`], dir, dir).command).toBeNull();
+    // A non-ASCII --task or --ai-dir is quoted for a POSIX shell only, with the note.
+    const cyr = String.fromCharCode(0x414);
+    const nonAscii = gateRerun(['--ci', '--task', `${cyr} -x ${cyr}`, '--ai-dir', `p${cyr}/.ai`], dir, dir);
+    expect(nonAscii.args).toBe(`adf evidence --ci --ai-dir 'p${cyr}/.ai' --task '${cyr} -x ${cyr}'`);
+    expect(nonAscii.notes).toContain(`The command is ${POSIX_QUOTED}. Run it there: PowerShell and cmd read its quoting differently and can run part of an argument as a command.`);
     // A value that starts with - is double-quoted; the fixed flags stay bare.
     expect(gateRerun(['--ci', '--task', '-fix.auth', '--ai-dir', '-pkg.v2/.ai'], dir, dir).args)
       .toBe('adf evidence --ci --ai-dir "-pkg.v2/.ai" --task "-fix.auth"');
@@ -666,6 +695,11 @@ describe('rerun command', () => {
     // --context is put on one line, re-serialized only when that keeps every value.
     expect(args('--ci', '--context', '{\n  "a": 1\n}')).toBe(`adf evidence --ci --context '{"a":1}'`);
     expect(args('--ci', '--context', '{\r\n  "a": 1e400,\n  "b": 2\n}')).toBe(`adf evidence --ci --context '{ "a": 1e400, "b": 2 }'`);
+    expect(args('--ci', '--context', '{"a": 1e400,\n\n\t "b": 2,   "c": 3}')).toBe(`adf evidence --ci --context '{"a": 1e400, "b": 2,   "c": 3}'`);
+    // Linear: a long run of spaces with no line break once took seconds.
+    const t = Date.now();
+    expect(args('--ci', '--context', `{"a": 1e400,${' '.repeat(131072)}"b": 2}`)).toContain(' --context ');
+    expect(Date.now() - t).toBeLessThan(1000);
   });
 
   it('starts the installed package by its own path, needing no charter on PATH and no package manager', () => {

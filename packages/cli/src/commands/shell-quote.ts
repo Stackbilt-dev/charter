@@ -3,9 +3,11 @@
  * the evidence gate's Rerun and Measure (#448) and the first test to run
  * (#444, #447).
  *
- * Only characters checked to read the same in bash, PowerShell 5.1 (through
- * a `.ps1` and a corepack-style `.cmd` shim) and cmd (code pages 65001 and
- * 437) are quoted for every shell. Others are read differently: PowerShell
+ * Only ASCII characters checked to read the same in bash, PowerShell 5.1
+ * (typed, or saved in a `.ps1` with or without a byte-order mark, through a
+ * `.ps1` and a corepack-style `.cmd` shim) and cmd (typed, or saved in a
+ * `.cmd` file, at code pages 65001 and 437) are quoted for every shell. A
+ * printed command never holds a non-ASCII character. Others are read differently: PowerShell
  * treats curly quotes (U+2018-U+201E) as quotes and splits a bare word that
  * starts with `-` at a `.`; a `.cmd` shim started from PowerShell drops the
  * double quotes around a word with no space, so `&`, `|`, `<`, `>`, `^` and
@@ -23,11 +25,13 @@ export const POSIX_ONLY_NOTE = `The command is ${POSIX_QUOTED}. Run it there: Po
 const BARE = /^[A-Za-z0-9_+=:./][A-Za-z0-9_+=:./-]*$/;
 /**
  * Read the same in every shell inside ASCII double quotes: safe ASCII plus
- * space, `,`, `@`, `[ ]` and `{ }`; letters of the Latin, Greek, Cyrillic, Han,
- * kana and Hangul scripts; and combining accents. Not `( )`, which a `.cmd`
- * shim's `IF` block reads once PowerShell drops the quotes.
+ * space, `,`, `@`, `[ ]` and `{ }`. Not `( )`, which a `.cmd` shim's `IF`
+ * block reads once PowerShell drops the quotes. Never a non-ASCII character:
+ * how its bytes are read depends on the code page (a BOM-less `.ps1` is read
+ * as cp1252, where the UTF-8 bytes of `\u0414` include a curly quote, and cmd at
+ * code page 65001 misreads a UTF-8 `.cmd` file with LF line endings).
  */
-const DOUBLE_QUOTED = /^(?:[A-Za-z0-9_+=:./,@ [\]{}-]|(?=[^\0-~])(?=\p{L})(?:\p{Script=Latin}|\p{Script=Greek}|\p{Script=Cyrillic}|\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul})|[\u0300-\u036f\u3099\u309a])+$/u;
+const DOUBLE_QUOTED = /^[A-Za-z0-9_+=:./,@ [\]{}-]+$/;
 /** Line breaks, control and invisible format characters (bidi overrides, zero-width): they break or disguise a printed line. */
 const CONTROL = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 /** Left as is in a displayed name; everything else is escaped. */
@@ -52,8 +56,9 @@ export function hasControlChar(arg: string): boolean {
  * `s` as a JSON string in plain ASCII: every character other than letters,
  * digits, space and `_ . / : = + , @ -` is a `\uXXXX` escape (quotes, `$`,
  * backticks, `%`, `!`, curly quotes, bidi and zero-width characters, line
- * breaks). One line, and inert when pasted into any shell. `JSON.parse`
- * gives `s` back.
+ * breaks). One line of JSON, not a command: pasted into bash, PowerShell or
+ * cmd it runs nothing. `JSON.parse` gives `s` back. It is not a usable path
+ * (on Windows the backslashes of the escapes are path separators).
  */
 export function displayName(s: string): string {
   let out = '"';

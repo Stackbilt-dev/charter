@@ -163,7 +163,7 @@ function contextNote(items: GateRepairItem[], args: string[]): ((where: string) 
 
 /** A failing number that did not come from measuring a file. */
 function unmeasuredItem(input: GateRepairInput, m: GateRepairMetric, source: 'supplied' | 'declared', cwd: string): GateRepairItem {
-  const target = `${m.ceiling} [${m.unit}] or less`;
+  const target = `${m.ceiling} [${shownPath(m.unit)}] or less`;
   const module = m.module === null ? 'its module' : shownPath(m.module);
   const paths = input.metrics.filter(ms => ms.key.toLowerCase() === m.metric).map(ms => ms.path);
   let unmeasuredFile = paths[paths.length - 1] ?? null;
@@ -285,8 +285,8 @@ function sourceLine(item: GateRepairItem, cwd: string, root: string): string {
 
 function numbers(item: GateRepairItem): string {
   return item.metrics.map((m) => {
-    if (item.source !== 'measured') return `${m.metric} ${m.value}/${m.ceiling} [${m.unit}]`;
-    const declared = /^(lines?|loc)$/i.test(m.unit) ? '' : ` (declared as [${m.unit}], but the gate counts lines)`;
+    if (item.source !== 'measured') return `${m.metric} ${m.value}/${m.ceiling} [${shownPath(m.unit)}]`;
+    const declared = /^(lines?|loc)$/i.test(m.unit) ? '' : ` (declared as [${shownPath(m.unit)}], but the gate counts lines)`;
     return `${m.metric} ${m.value}/${m.ceiling} [lines]${declared}`;
   }).join(', ');
 }
@@ -325,13 +325,7 @@ function formatRepair(items: GateRepairItem[], rerun: GateRerun, cwd: string, ro
     out.push('');
   }
   out.push(`  Ceiling:     ${CEILING_NOTE}`);
-  const toMeasure = items.filter(i => i.measure !== null);
-  const notes = [...rerun.notes];
-  if (toMeasure.length > 0) {
-    const names = unique(toMeasure.flatMap(i => i.metrics.map(m => m.metric)));
-    notes.push(`Rerun repeats this run, which did not measure ${names}. It can fail again even when the file is within its ceiling. To check ${names}, use Measure.`);
-  }
-  for (const note of notes) out.push(`  Note:        ${note}`);
+  for (const note of rerun.notes) out.push(`  Note:        ${note}`);
   if (rerun.cwd !== '.') out.push(`  Run from:    ${shownPath(rerun.cwd)}`);
   out.push(`  Rerun:       ${commandText(rerun)}`);
   out.push('');
@@ -355,6 +349,12 @@ export function buildGateRepair(input: GateRepairInput): GateRepair {
       // Each command carries its own notes, so this one names the command it sits with.
       rerun.notes.push(oldValue('Rerun'));
       for (const item of items) item.measure?.notes.push(oldValue('Measure'));
+    }
+    const toMeasure = items.filter(i => i.measure !== null);
+    if (toMeasure.length > 0) {
+      // In rerun.notes, so JSON readers get it as well as the text.
+      const names = unique(toMeasure.flatMap(i => i.metrics.map(m => m.metric)));
+      rerun.notes.push(`Rerun repeats this run, which did not measure ${names}. It can fail again even when the file is within its ceiling. To check ${names}, use Measure.`);
     }
     const failing = new Set(items.flatMap(i => i.metrics.map(m => m.metric)));
     const stale = unique(input.staleMetrics.filter(m => failing.has(m)));

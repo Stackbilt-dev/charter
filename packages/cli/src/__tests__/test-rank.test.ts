@@ -159,9 +159,8 @@ describe('firstTestCommand quoting (#448 review of PR #470)', () => {
     expect(firstTestCommand('src/a,b @c.test.ts')).toBe('pnpm exec vitest run "src/a,b @c.test.ts"');
   });
 
-  it('double-quotes brackets, braces, letters of other scripts and a - inside the path, which every shell reads alike there', () => {
-    const c = String.fromCharCode;
-    for (const name of ['src/[id].test.ts', 'src/[...slug]/page.test.ts', 'src/x{a,b}.test.ts', `src/Jos${c(0xe9)}.test.ts`, `src/e${c(0x301)}.test.ts`, `src/${c(0x65e5)}${c(0x672c)}.test.ts`, `src/${c(0x41f)}.test.ts`]) {
+  it('double-quotes brackets and braces, and leaves a - inside the path bare, which every shell reads alike', () => {
+    for (const name of ['src/[id].test.ts', 'src/[...slug]/page.test.ts', 'src/x{a,b}.test.ts']) {
       expect(firstTestCommand(name), name).toBe(`pnpm exec vitest run "${name}"`);
     }
     expect(firstTestCommand('src/-x.y.test.ts')).toBe('pnpm exec vitest run src/-x.y.test.ts');
@@ -183,6 +182,12 @@ describe('firstTestCommand quoting (#448 review of PR #470)', () => {
       `src/x${curly(0x200b)}y.test.ts`, // zero-width space
       `src/x${curly(0x2028)}.test.ts`,
       '-x.test.ts', // vitest would read it as an option
+      // Non-ASCII: a BOM-less .ps1 reads its bytes as cp1252, and cmd at 65001 misreads a UTF-8 .cmd file.
+      `src/Jos${curly(0xe9)}.test.ts`,
+      `src/${curly(0x414)}.test.ts`,
+      `src/ echo PWNED x ${curly(0x65e5).repeat(13)}.test.ts`,
+      `src/e${curly(0x301)}.test.ts`,
+      `src/${curly(0xff21)}.test.ts`,
     ]) {
       expect(firstTestCommand(name), name).toBeNull();
     }
@@ -203,6 +208,27 @@ describe('firstTestCommand quoting (#448 review of PR #470)', () => {
       });
       expect(byFile.get('src/a b.test.ts')?.command).toBe('pnpm exec vitest run "src/a b.test.ts"');
       expect(byFile.get('src/a b.test.ts')).not.toHaveProperty('commandNote');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('shows a seed file name with shell syntax or a bidi override in a reason as plain ASCII, not raw', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-test-rank-seed-'));
+    try {
+      const seed = `x$(echo PWNED)${String.fromCharCode(0x202e)}y.ts`;
+      const shown = '"x\\u0024\\u0028echo PWNED\\u0029\\u202ey.ts"';
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'src', seed), 'export const $odd = 1;\nexport const plain = 2;\n');
+      fs.writeFileSync(path.join(root, 'src/lonely.test.ts'), 'export {};\n');
+      expect(rankFirstTests(root, [`src/${seed}`]).unknown).toBe(`no test references or imports ${shown}; evidence ran out`);
+      fs.writeFileSync(path.join(root, 'src/side.test.ts'), `import './${seed.replace('.ts', '')}';\n`);
+      fs.writeFileSync(path.join(root, 'src/sym.test.ts'), `import { $odd, plain } from './${seed.replace('.ts', '')}';\n$odd; plain;\n`);
+      const byFile = new Map(rankFirstTests(root, [`src/${seed}`]).candidates.map(c => [c.file, c]));
+      expect(byFile.get('src/side.test.ts')?.reason).toBe(`imports ${shown} directly but none of its exported symbols`);
+      // A symbol name with `$` is shown the same way; a plain one as is.
+      expect(byFile.get('src/sym.test.ts')?.reason).toMatch(/^(calls|references) ("\\u0024odd" \(2\), plain \(2\)|plain \(2\), "\\u0024odd" \(2\))$/);
+      for (const c of byFile.values()) expect(c.reason).toMatch(/^[ -~]*$/);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

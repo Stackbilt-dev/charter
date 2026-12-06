@@ -16,7 +16,7 @@ import { CONTRACT_GUIDANCE, detectContractPins, summarizeContractPins } from './
 import type { ContractPin, PinnedState } from './contract-pins';
 import { readGitFingerprint } from './git-fingerprint';
 import { buildGraph } from '@stackbilt/blast';
-import { displayName } from './shell-quote';
+import { displayName, shownPath } from './shell-quote';
 import { isGraphSource, NO_COMMAND, rankFirstTests } from './test-rank';
 import type { FirstTestCandidate } from './test-rank';
 
@@ -138,7 +138,8 @@ export function computePreflightParts(root: string, files: string[], labels: str
 }
 
 function base(p: string): string {
-  return path.posix.basename(p);
+  // Shown, not raw: a test file name may hold shell syntax or a bidi override.
+  return shownPath(path.posix.basename(p));
 }
 
 function describePin(pin: Pick<ContractPin, 'pinned' | 'by' | 'surfaces' | 'guidance'>): string {
@@ -154,7 +155,7 @@ function contractLines(contract: PreflightContract, labels: string[]): string[] 
   if (labels.length <= 1 || contract.files.every(p => describePin(p) === describePin(contract.files[0]))) {
     return [describePin(contract.files[0] ?? { pinned: 'unknown', by: [], surfaces: [], guidance: CONTRACT_GUIDANCE.unknown })];
   }
-  return contract.files.map((p, i) => `${labels[i]}: ${describePin(p)}`);
+  return contract.files.map((p, i) => `${shownPath(labels[i])}: ${describePin(p)}`);
 }
 
 /**
@@ -189,7 +190,7 @@ function fileRunFirst(ft: FileTests, pin: ContractPin | undefined, prefix: strin
 
 function runFirstLines(parts: PreflightParts): string[] {
   const many = parts.testsByFile.length > 1;
-  return parts.testsByFile.flatMap((ft, i) => fileRunFirst(ft, parts.contract.files[i], many ? `${ft.label} → ` : ''));
+  return parts.testsByFile.flatMap((ft, i) => fileRunFirst(ft, parts.contract.files[i], many ? `${shownPath(ft.label)} → ` : ''));
 }
 
 function freshLine(fresh: PreflightFresh, many: boolean): string {
@@ -258,7 +259,7 @@ export function preflightNextActions(
   for (const ft of testsByFile) {
     const top = ft.tests[0];
     if (ft.unknown !== null || !top) continue;
-    const label = many ? ` for ${ft.label}` : '';
+    const label = many ? ` for ${shownPath(ft.label)}` : '';
     out.push(top.command !== null
       ? `Run ${top.command} first${label}: ${top.reason}`
       : `The first test${label} is ${displayName(top.file)}, with no command shown because ${NO_COMMAND}: ${top.reason}`);

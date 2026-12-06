@@ -27,7 +27,7 @@ import * as path from 'node:path';
 import { buildGraph, resolveSpecifier, DEFAULT_MAX_DEPTH } from '@stackbilt/blast';
 import type { DependencyGraph } from '@stackbilt/blast';
 import { canonicalRepoFile } from './adf-path-tokens';
-import { quoteArg } from './shell-quote';
+import { quoteArg, shownPath } from './shell-quote';
 
 export type FirstTestTier = 'seed' | 'symbol' | 'import' | 'transitive';
 
@@ -338,7 +338,8 @@ export function rankFirstTests(root: string, files: string[], opts: RankFirstTes
   const transitive = scored.filter((s) => s.tier === 'transitive');
   const shown = scored.filter((s) => s.tier !== 'transitive').concat(transitive.slice(0, cap));
   const hidden = transitive.slice(cap);
-  const seedLabel = seedsRel.length === 1 ? path.posix.basename(seedsRel[0]) : 'the seed files';
+  // Shown, not raw: a file name with shell syntax or a bidi override must not land after a command.
+  const seedLabel = seedsRel.length === 1 ? shownPath(path.posix.basename(seedsRel[0])) : 'the seed files';
 
   const candidates = shown.map((s, i): FirstTestCandidate => {
     const file = relOf(s);
@@ -347,7 +348,7 @@ export function rankFirstTests(root: string, files: string[], opts: RankFirstTes
     else if (s.tier === 'symbol') {
       const parts = Object.entries(s.refs)
         .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
-        .map(([sym, n]) => `${sym} (${n})`);
+        .map(([sym, n]) => `${shownPath(sym)} (${n})`);
       reason = `${s.called.size > 0 ? 'calls' : 'references'} ${parts.join(', ')}`;
     } else if (s.tier === 'import') reason = `imports ${seedLabel} directly but none of its exported symbols`;
     else reason = `reaches ${seedLabel} only transitively (depth ${s.depth})`;

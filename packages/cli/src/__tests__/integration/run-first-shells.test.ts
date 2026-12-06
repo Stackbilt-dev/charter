@@ -2,13 +2,17 @@
  * Integration tests: every command the evidence gate and the preflight answer
  * print must run as printed, and nothing else, in bash, PowerShell (through a
  * `.ps1` and a corepack-style `.cmd` shim) and cmd under code pages 437 and
- * 65001 (#448, reviews of PR #470). A stand-in `pnpm` prints the arguments
- * it receives.
+ * 65001, typed or saved in a UTF-8 `.cmd` file with LF line endings, and a
+ * `.ps1` file without a byte-order mark (#448, reviews of PR #470). A
+ * stand-in `pnpm` prints the arguments it receives.
  *
  * PowerShell reads curly quotes as quotes and splits a bare `-a.b`; a `.cmd`
  * shim started from PowerShell drops the double quotes around a word with no
  * space, so `&` runs and `)` closes the shim's `IF` block; cmd expands
- * `%VAR%` inside double quotes. A name with those characters gets no command,
+ * `%VAR%` inside double quotes. A non-ASCII character is read by its bytes in
+ * the file's code page: a BOM-less `.ps1` is read as cp1252 (a byte of `Д` is
+ * a curly quote there), and cmd at 65001 misreads a UTF-8 `.cmd` file with LF
+ * line endings. A name with any of those characters gets no command,
  * and the name it shows instead must be inert wherever it is pasted. The
  * PowerShell and cmd runs need Windows.
  */
@@ -41,6 +45,13 @@ const UNSAFE = [
   `src/a${ch(0x202e)}b.test.ts`,
   `src/x${ch(0x200b)}y.test.ts`,
   '-x.test.ts',
+  // Non-ASCII: misread by a BOM-less .ps1 or by cmd running a UTF-8 .cmd file at 65001.
+  `src/ echo PWNED x ${ch(0x65e5).repeat(13)}.test.ts`,
+  `src/${ch(0x414)}.test.ts`,
+  `src/${ch(0x414)} -x ${ch(0x414)}.test.ts`,
+  `src/Jos${ch(0xe9)}.test.ts`,
+  `src/my caf${ch(0xe9)}.test.ts`,
+  `src/${ch(0x65e5)}${ch(0x672c)}.test.ts`,
 ];
 /** Names bash, PowerShell and cmd read alike once quoted. */
 const SAFE = [
@@ -51,12 +62,11 @@ const SAFE = [
   'src/x[id].test.ts',
   'src/[...slug]/page.test.ts',
   'src/x{a,b}.test.ts',
-  `src/Jos${ch(0xe9)}.test.ts`,
-  `src/my caf${ch(0xe9)}.test.ts`,
-  `src/${ch(0x65e5)}${ch(0x672c)}.test.ts`,
 ];
 
 let bin = '';
+/** The console code page before the tests, put back after each run that changes it. */
+let codePage = 437;
 let env: NodeJS.ProcessEnv = {};
 const tempDirs: string[] = [];
 
@@ -80,6 +90,7 @@ beforeAll(() => {
   ].join('\r\n'));
   fs.writeFileSync(path.join(bin, 'pnpm.ps1'), '& node "$PSScriptRoot/../echoargs.js" $args\r\nexit $LASTEXITCODE\r\n');
   env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}` };
+  if (hasPowerShell) codePage = Number(/(\d+)/.exec(spawnSync('cmd.exe', ['/d', '/c', 'chcp'], { encoding: 'utf-8' }).stdout)?.[1] ?? 437);
 });
 
 afterAll(() => {
@@ -156,15 +167,25 @@ function sh(command: string, cwd: string): Run {
   return res(spawnSync('sh', ['-c', command], { cwd, encoding: 'utf-8', env }));
 }
 
-function ps(command: string, cwd: string): Run {
+/** In a `.ps1` file; without a byte-order mark, PowerShell 5.1 reads it in the ANSI code page. */
+function ps(command: string, cwd: string, bom = true): Run {
   const script = path.join(cwd, 'run-printed.ps1');
-  fs.writeFileSync(script, `${BOM}${command}\r\nexit $LASTEXITCODE\r\n`, 'utf-8');
+  fs.writeFileSync(script, `${bom ? BOM : ''}${command}\r\nexit $LASTEXITCODE\r\n`, 'utf-8');
   return res(spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], { cwd, encoding: 'utf-8', env }));
 }
 
-function cmd(command: string, cwd: string, codePage?: number): Run {
-  const line = codePage ? `chcp ${codePage} >nul & ${command}` : command;
-  return res(spawnSync('cmd.exe', ['/d', '/s', '/c', `"${line}"`], { cwd, encoding: 'utf-8', env, windowsVerbatimArguments: true }));
+function cmd(command: string, cwd: string, page?: number): Run {
+  const line = page ? `chcp ${page} >nul & ${command}` : command;
+  const run = res(spawnSync('cmd.exe', ['/d', '/s', '/c', `"${line}"`], { cwd, encoding: 'utf-8', env, windowsVerbatimArguments: true }));
+  if (page) spawnSync('cmd.exe', ['/d', '/c', `chcp ${codePage} >nul`]);
+  return run;
+}
+
+/** Saved in a UTF-8 `.cmd` file with LF line endings, run at code page `page`. */
+function cmdFile(command: string, cwd: string, page: number): Run {
+  const file = path.join(cwd, 'run-printed.cmd');
+  fs.writeFileSync(file, `@echo off\n${command}\n`, 'utf-8');
+  return cmd(`call "${file}"`, cwd, page);
 }
 
 /** What each shell runs for `command`, as the stand-in prints it. */
@@ -173,8 +194,11 @@ function runEverywhere(command: string, cwd: string): Record<string, Run> {
   if (!hasPowerShell) return runs;
   runs['powershell (.ps1 shim)'] = ps(command, cwd);
   runs['powershell (.cmd shim)'] = ps(command.replace(/^pnpm /, 'pnpm.cmd '), cwd);
+  runs['powershell (.ps1 file without a BOM)'] = ps(command, cwd, false);
   runs['cmd (code page 437)'] = cmd(command, cwd, 437);
   runs['cmd (code page 65001)'] = cmd(command, cwd, 65001);
+  runs['cmd (.cmd file, LF, code page 437)'] = cmdFile(command, cwd, 437);
+  runs['cmd (.cmd file, LF, code page 65001)'] = cmdFile(command, cwd, 65001);
   return runs;
 }
 
@@ -202,7 +226,11 @@ describe('Run first commands in bash, PowerShell and cmd', () => {
     expect(printed).toEqual([]);
   });
 
-  it.each(UNSAFE)('shows %s as plain ASCII that runs nothing wherever it is pasted', TIMEOUT, (name) => {
+  it.each([...UNSAFE, ...SAFE])('prints only ASCII commands for %s, whatever the code page', TIMEOUT, (name) => {
+    for (const command of printedCommands(fixture(name))) expect(command).toMatch(/^[ -~]+$/);
+  });
+
+  it.each(UNSAFE)('shows %s as plain ASCII JSON that runs nothing when pasted into bash, PowerShell or cmd', TIMEOUT, (name) => {
     const dir = fixture(name);
     const shown = displayedNames(dir);
     // Gate text, preflight text and nextActions all show the same name.
@@ -226,7 +254,7 @@ describe('Run first commands in bash, PowerShell and cmd', () => {
     expect(printed.length).toBeGreaterThan(0);
     for (const command of printed) {
       const runs = runEverywhere(command, dir);
-      expect(Object.keys(runs)).toHaveLength(hasPowerShell ? 5 : 1);
+      expect(Object.keys(runs)).toHaveLength(hasPowerShell ? 8 : 1);
       for (const [shell, run] of Object.entries(runs)) {
         expect(run.out, `${shell}: ${command}`).toBe(want(name));
       }

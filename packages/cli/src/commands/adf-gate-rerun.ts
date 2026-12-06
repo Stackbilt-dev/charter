@@ -63,7 +63,10 @@ function isInside(root: string, p: string): boolean {
 function contextValue(raw: string): string {
   const parsed: unknown = JSON.parse(raw);
   const compact = JSON.stringify(parsed);
-  return isDeepStrictEqual(JSON.parse(compact), parsed) ? compact : raw.replace(/\s*[\r\n]\s*/g, ' ');
+  if (isDeepStrictEqual(JSON.parse(compact), parsed)) return compact;
+  // Each whitespace run with a line break becomes one space. One pass over
+  // maximal runs: `\s*[\r\n]\s*` would retry at every space, quadratic in a long run.
+  return raw.replace(/\s+/g, run => (/[\r\n]/.test(run) ? ' ' : run));
 }
 
 /** The flags the gate ran with, in one fixed order, read as `adfEvidence` reads them. */
