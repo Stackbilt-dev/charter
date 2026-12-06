@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { codeFenceMask, formatAdf, parseAdf } from '@stackbilt/adf';
+import { codeFenceMask, formatAdf, parseAdf, parseManifest } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { adfCommand } from '../commands/adf';
 import { doctorCommand } from '../commands/doctor';
@@ -166,24 +166,66 @@ describe('near-duplicates', () => {
     }
   });
 
-  it('writes the same item from two vendor files once', async () => {
-    write('CLAUDE.md', `${CLAUDE_OLD}\n## Notes\n\n- Always review migrations by hand.\n`);
-    write('AGENTS.md', `${OLD_POINTERS['AGENTS.md']}\n## Notes\n\n- Always review migrations by hand.\n- Always  review migrations by hand.\n`);
+  // CommonMark indented code and code spans: whitespace counts there too.
+  it.each([
+    ['indented code', 'Run this:\n\n    if x:\n        deploy()\n    cleanup()\n', 'Run this:\n\n    if x:\n        deploy()\n        cleanup()\n', '        cleanup()'],
+    ['a code span', "- Format with `printf '%s  %s'` (two spaces)\n", "- Format with `printf '%s %s'` (two spaces)\n", "printf '%s %s'"],
+  ])('moves %s that differs from .ai/ only in whitespace', async (_name, first, second, kept) => {
+    write('CLAUDE.md', `${CLAUDE_OLD}\n## Deploy\n\n${first}`);
+    await tidy('CLAUDE.md');
+    fs.appendFileSync('CLAUDE.md', `\n## Deploy v2\n\n${second}`);
+    await tidy('CLAUDE.md');
+    rewriteModules();
+    expect(ai()).toContain(kept);
+    await tidy('CLAUDE.md');
+    expect(ai().split(kept)).toHaveLength(2);
+  });
+
+  it('still drops one line of prose that differs only in spaces outside a code span', async () => {
+    write('CLAUDE.md', `${CLAUDE_OLD}\n## Notes\n\n- Run  \`make  lint\`   before pushing.\n`);
+    await tidy('CLAUDE.md');
+    fs.appendFileSync('CLAUDE.md', '\n## More\n\n- Run `make  lint` before  pushing.\n');
+    await tidy('CLAUDE.md');
+    expect(ai().split('make  lint')).toHaveLength(2);
+  });
+
+  it('writes the same item once a run: two vendor files, two sections, two modules', async () => {
+    write('CLAUDE.md', `${CLAUDE_OLD}\n## Notes\n\n- Always review migrations by hand.\n\n## Deploy with wrangler and docker\n\n- Always run the smoke check first.\n`);
+    write('AGENTS.md', `${OLD_POINTERS['AGENTS.md']}\n## Notes\n\n- Always review migrations by hand.\n- Always  review migrations by hand.\n\n## Testing the parser\n\n- Always run the smoke check first.\n`);
     out = [];
     expect(await adfCommand(TEXT, ['tidy'])).toBe(0);
     expect(ai().split('review migrations by hand')).toHaveLength(2);
+    expect(ai().split('Always run the smoke check first.')).toHaveLength(2);
   });
 
-  it('does not count the generated context.adf as the user\'s text', async () => {
+  it('adf migrate writes the same item once a run too', async () => {
+    write('CLAUDE.md', '# CLAUDE.md\n\n## Rules\n\n- Always review migrations by hand.\n- Use pnpm, never npm.\n\n## More\n\n- Always review migrations by hand.\n');
+    out = [];
+    expect(await adfCommand(TEXT, ['migrate', '--source', 'CLAUDE.md', '--no-backup'])).toBe(0);
+    expect(ai().split('Always review migrations by hand.')).toHaveLength(2);
+  });
+
+  it.each([['as written'], ['after adf fmt --write'], ['with CRLF']])('does not count the generated context.adf as the user\'s text, %s', async how => {
     const generated = ['ADF: 0.1', 'ROLE: Live session snapshot for warm-start context', '', 'STATE:', '  GENERATED_AT: 2026-01-01T00:00:00.000Z', '  EXPIRES_AT: 2026-01-01T01:00:00.000Z', '  SOURCES_REQUESTED: git', '  SOURCES_USED: git', '  REPO_ROOT: repo', '', 'OPEN_WORK:', '  - none', '', 'RECENT_ACTIVITY:', '  - none', '', 'PENDING_DECISIONS:', '  - none', '', 'WARNINGS:', '  - Always review migrations by hand.', ''].join('\n');
-    write('.ai/context.adf', generated);
+    write('.ai/context.adf', how === 'with CRLF' ? generated.replace(/\n/g, '\r\n') : generated);
+    if (how === 'after adf fmt --write') expect(await adfCommand(TEXT, ['fmt', '.ai/context.adf', '--write'])).toBe(0);
+    const context = read('.ai/context.adf');
     write('CLAUDE.md', `${CLAUDE_OLD}\n## Notes\n\n- Always review migrations by hand.\n- none\n`);
     await tidy('CLAUDE.md');
     const modules = fs.readdirSync('.ai').filter(f => f !== 'context.adf').map(f => read(`.ai/${f}`)).join('\n');
     expect(modules).toContain('- Always review migrations by hand.');
     expect(modules).toContain('- none');
-    expect(read('.ai/context.adf')).toBe(generated);
+    expect(read('.ai/context.adf')).toBe(context);
   });
+
+  it('checks each item against .ai/ in linear time', async () => {
+    const rules = Array.from({ length: 5000 }, (_, i) => `- Never deploy service number ${i} on a Friday without approval from the on-call lead.`);
+    write('CLAUDE.md', `${CLAUDE_OLD}\n## Rules\n\n${rules.join('\n')}\n`);
+    const start = Date.now();
+    await tidy('CLAUDE.md');
+    expect(Date.now() - start).toBeLessThan(5000);
+    expect(ai()).toContain('service number 4999 ');
+  }, 60000);
 });
 
 // ============================================================================
@@ -217,9 +259,49 @@ describe('lines that look like ADF headers', () => {
   });
 
   it('keeps the text after the colon of a section whose body is a list', async () => {
-    write('.ai/core.adf', 'ADF: 0.1\n\n📋 CONTEXT:\n  - TypeScript monorepo\n\nIMPORTANT: run the full suite before pushing.\n  - The build uses tsc project references.\n');
+    const section = 'IMPORTANT: run the full suite before pushing.\n  - The build uses tsc project references.\n';
+    write('.ai/core.adf', `ADF: 0.1\n\n📋 CONTEXT:\n  - TypeScript monorepo\n\n${section}`);
     rewriteModules();
-    expect(read('.ai/core.adf')).toContain('IMPORTANT:\n  - run the full suite before pushing.\n  - The build uses tsc project references.\n');
+    expect(read('.ai/core.adf')).toContain(section);
+  });
+});
+
+// ============================================================================
+// 2c. Text after the colon of a manifest list is not a module (#448)
+// ============================================================================
+
+describe('manifest sections with text after the colon', () => {
+  const MANIFEST = 'ADF: 0.1\n\n🎯 ROLE: Test project\n\n📦 DEFAULT_LOAD:\n  - core.adf\n  - state.adf\n\n📂 ON_DEMAND:\n  - infra.adf (Triggers on: deploy, docker, wrangler)\n';
+
+  async function codes(): Promise<Record<string, number>> {
+    const result: Record<string, number> = {};
+    for (const args of [['evidence', '--ci'], ['bundle', '--task', 'deploy with wrangler'], ['fmt', '.ai/manifest.adf', '--check']]) {
+      out = [];
+      result[args[0]] = await adfCommand(TEXT, args).catch(() => -1);
+    }
+    return result;
+  }
+
+  it.each([
+    ['DEFAULT_LOAD', '📦 DEFAULT_LOAD:', '📦 DEFAULT_LOAD: always loaded'],
+    ['ON_DEMAND', '📂 ON_DEMAND:', '📂 ON_DEMAND: loaded by keyword'],
+    ['VENDORS', 'wrangler)\n', 'wrangler)\n\nVENDORS: as recorded by charter\n  - CLAUDE.md: pointer\n'],
+  ])('%s keeps its modules, and evidence and bundle exit as before', async (_key, plain, inline) => {
+    write('.ai/manifest.adf', MANIFEST);
+    const before = await codes();
+    expect(before.evidence).toBe(0);
+    expect(before.bundle).toBe(0);
+    write('.ai/manifest.adf', MANIFEST.replace(plain, inline));
+    const manifest = parseManifest(parseAdf(read('.ai/manifest.adf')));
+    expect(manifest.defaultLoad).toEqual(['core.adf', 'state.adf']);
+    expect(manifest.onDemand.map(m => m.path)).toEqual(['infra.adf']);
+    expect(manifest.vendors.every(v => v.file !== null)).toBe(true);
+    const { fmt: _fmt, ...withoutFmt } = before;
+    expect(await codes()).toMatchObject(withoutFmt);
+    // adf fmt keeps the text after the colon, and the result is canonical
+    rewriteModules();
+    expect(read('.ai/manifest.adf')).toContain(`${inline.split('\n').find(l => /: [a-z]/.test(l))!.replace(/^\S+ /, '')}\n`);
+    expect(await codes()).toEqual(before);
   });
 });
 

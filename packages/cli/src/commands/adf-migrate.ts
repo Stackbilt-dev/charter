@@ -16,14 +16,14 @@ import {
   parseManifest,
   parseMarkdownSections,
   classifyElement,
-  isExactDuplicate,
+  exactDuplicateKey,
   buildMigrationPlan,
 } from '@stackbilt/adf';
 import type { AdfDocument, PatchOperation, MigrationItem, MigrationPlan, TriggerMap } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
-import { codeBlockItem, stayItemText, textSectionItem } from './code-block-text';
+import { codeBlockItem, stayItemText, unseen } from './code-block-text';
 import { POINTER_CLAUDE_MD_HYBRID, pointerTemplateFor } from './pointer-templates';
 import { withoutPreflightLines } from './preflight-block';
 import {
@@ -390,9 +390,10 @@ export function migrateSource(
       fs.mkdirSync(aiDir, { recursive: true });
 
       // Merge into ADF modules
+      const seen = new Set<string>();
       for (const [module, sectionGroups] of Object.entries(moduleGroups)) {
         const modulePath = path.join(aiDir, module);
-        applyMigrationToModule(modulePath, sectionGroups, mergeStrategy);
+        applyMigrationToModule(modulePath, sectionGroups, mergeStrategy, seen);
       }
 
       registration = register();
@@ -449,7 +450,8 @@ function groupByModule(
 function applyMigrationToModule(
   modulePath: string,
   sectionGroups: Record<string, MigrationItem[]>,
-  mergeStrategy: 'append' | 'dedupe' | 'replace'
+  mergeStrategy: 'append' | 'dedupe' | 'replace',
+  seen: Set<string>,
 ): void {
   // Load or create module document
   let doc: AdfDocument;
@@ -466,37 +468,32 @@ function applyMigrationToModule(
     const weight = items.some(i => i.classification.weight === 'load-bearing')
       ? 'load-bearing' as const
       : 'advisory' as const;
+    // dedupe: one copy a run of the same text, from any section or module (#448)
+    const formattedItems = items.map(i => formatItemForAdf(i));
+    const newItems = mergeStrategy === 'dedupe' ? unseen(formattedItems, seen) : formattedItems;
 
     if (!existingSection) {
       // Add new section with all items as list
-      const listItems = items.map(i => formatItemForAdf(i));
       ops.push({
         op: 'ADD_SECTION',
         key: sectionKey,
-        content: { type: 'list', items: listItems },
+        content: { type: 'list', items: newItems },
         weight,
       });
     } else if (existingSection.content.type === 'text') {
       // Text sections can't receive ADD_BULLET — convert to list via REPLACE_SECTION
       const existingText = existingSection.content.value.trim();
-      const newItems = items.map(i => formatItemForAdf(i));
       ops.push({
         op: 'REPLACE_SECTION',
         key: sectionKey,
-        content: { type: 'list', items: existingText ? [textSectionItem(existingText), ...newItems] : newItems },
+        content: { type: 'list', items: existingText ? [existingText, ...newItems] : newItems },
       });
     } else {
-      // Add individual bullets to existing list/map section
-      for (const item of items) {
-        const formatted = formatItemForAdf(item);
-
-        // Dedup check for existing content
-        if (mergeStrategy === 'dedupe' && existingSection.content.type === 'list') {
-          const isDup = existingSection.content.items.some(existing =>
-            isExactDuplicate(existing, formatted)
-          );
-          if (isDup) continue;
-        }
+      // Add individual bullets to existing list/map section; dedupe skips what it has
+      const content = existingSection.content;
+      const existing = new Set(mergeStrategy === 'dedupe' && content.type === 'list' ? content.items.map(exactDuplicateKey) : []);
+      for (const formatted of newItems) {
+        if (existing.has(exactDuplicateKey(formatted))) continue;
 
         if (mergeStrategy === 'replace') {
           // Replace strategy: skip adds to existing sections (they get replaced below)

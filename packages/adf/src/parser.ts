@@ -131,6 +131,8 @@ function classifySection(raw: RawSection): AdfSection {
   if (raw.weight) {
     section.weight = raw.weight;
   }
+  // Text after the colon over a list, map or metric is kept beside it (#448)
+  if (raw.inlineValue && content.type !== 'text') section.inline = raw.inlineValue;
   return section;
 }
 
@@ -152,8 +154,7 @@ function classifyContent(inlineValue: string, bodyLines: string[]): AdfContent {
   const dedented = trimmedBody.map(l => dedentLine(l));
   const allList = dedented.every(l => l.trim() === '' || LIST_ITEM_RE.test(l));
   if (allList && dedented.some(l => LIST_ITEM_RE.test(l))) {
-    // Text after the colon is the first item, not dropped (#448).
-    const items: string[] = inlineValue ? [inlineValue] : [];
+    const items: string[] = [];
     for (const line of dedented) {
       const m = line.match(LIST_ITEM_RE);
       if (m) {

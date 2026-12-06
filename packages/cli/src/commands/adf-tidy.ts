@@ -15,7 +15,7 @@ import {
   applyPatches,
   parseManifest,
   parseMarkdownSections,
-  isExactDuplicate,
+  exactDuplicateKey,
   buildMigrationPlan,
   stripCharterSentinels,
   codeFenceMask,
@@ -27,7 +27,7 @@ import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag, getFlagValues } from '../flags';
 import { POINTER_MARKERS } from './adf';
-import { codeBlockItem, stayItemText, textSectionItem } from './code-block-text';
+import { codeBlockItem, stayItemText, unseen } from './code-block-text';
 import { editedSessionStart, pointerTemplateFor } from './pointer-templates';
 import { splitPreflightBlock, withEditedBlocks, withoutPristineBlocks } from './preflight-block';
 import { discoverAgentConfigFiles, fileIdentity } from './adf-migrate';
@@ -302,9 +302,10 @@ export async function adfTidyCommand(options: CLIOptions, args: string[]): Promi
 
   // Apply accumulated changes to ADF modules, then restore the thin pointers (if not dry-run)
   if (!dryRun) {
+    const seen = new Set<string>();
     for (const [module, sectionGroups] of Object.entries(allModuleGroups)) {
       const modulePath = path.join(aiDir, module);
-      applyMigrationToModule(modulePath, sectionGroups);
+      applyMigrationToModule(modulePath, sectionGroups, seen);
     }
     for (const restore of restores) restore();
   }
@@ -587,6 +588,7 @@ function groupByModule(
 function applyMigrationToModule(
   modulePath: string,
   sectionGroups: Record<string, MigrationItem[]>,
+  seen: Set<string>,
 ): void {
   let doc: AdfDocument;
   if (fs.existsSync(modulePath)) {
@@ -602,9 +604,8 @@ function applyMigrationToModule(
     const weight = items.some(i => i.classification.weight === 'load-bearing')
       ? 'load-bearing' as const
       : 'advisory' as const;
-    // The same item from two vendor files, or twice in one, is written once
-    const newItems = items.map(i => formatItemForAdf(i))
-      .filter((text, n, all) => !all.slice(0, n).some(earlier => isExactDuplicate(earlier, text)));
+    // One copy a run of the same text, from any vendor file, section or module
+    const newItems = unseen(items.map(i => formatItemForAdf(i)), seen);
 
     if (!existingSection) {
       ops.push({
@@ -618,18 +619,14 @@ function applyMigrationToModule(
       ops.push({
         op: 'REPLACE_SECTION',
         key: sectionKey,
-        content: { type: 'list', items: existingText ? [textSectionItem(existingText), ...newItems] : newItems },
+        content: { type: 'list', items: existingText ? [existingText, ...newItems] : newItems },
       });
     } else {
+      // Dedup against existing content: only the same text, never a near-duplicate (#448)
+      const content = existingSection.content;
+      const existing = new Set(content.type === 'list' ? content.items.map(exactDuplicateKey) : []);
       for (const formatted of newItems) {
-        // Dedup against existing content: only the same text, never a near-duplicate (#448)
-        if (existingSection.content.type === 'list') {
-          const isDup = existingSection.content.items.some(existing =>
-            isExactDuplicate(existing, formatted)
-          );
-          if (isDup) continue;
-        }
-        ops.push({ op: 'ADD_BULLET', section: sectionKey, value: formatted });
+        if (!existing.has(exactDuplicateKey(formatted))) ops.push({ op: 'ADD_BULLET', section: sectionKey, value: formatted });
       }
     }
   }

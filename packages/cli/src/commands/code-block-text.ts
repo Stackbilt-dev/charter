@@ -1,7 +1,15 @@
 /** Writing a parsed markdown code block back out, for adf tidy and adf migrate (#448). */
 
-import { findCodeFences } from '@stackbilt/adf';
+import { exactDuplicateKey } from '@stackbilt/adf';
 import type { MarkdownElement } from '@stackbilt/adf';
+
+/** The texts not in `seen` yet, the same text once; each is added to `seen` (#448). */
+export function unseen(texts: string[], seen: Set<string>): string[] {
+  return texts.filter(text => {
+    const key = exactDuplicateKey(text);
+    return !seen.has(key) && seen.add(key).size > 0;
+  });
+}
 
 /** The whole block between the fences it came with, so its own text cannot close it early. */
 export function fencedCodeBlock(el: MarkdownElement): string {
@@ -9,22 +17,12 @@ export function fencedCodeBlock(el: MarkdownElement): string {
   return `${fence}${el.language || ''}\n${el.content}\n${fence}`;
 }
 
-const indentAfterFirst = (text: string, by: string): string => text.replace(/\n(?=[^\n])/g, () => `\n${by}`);
-
 /**
- * The block as an item of an .adf list, indented under its bullet. At the start
- * of a line, code such as `PORT: 3000` would be read back as an ADF section.
+ * The block as an item of an .adf list. formatAdf indents every later line of
+ * an item two spaces (#448); these two more put the code under its fence.
  */
 export function codeBlockItem(el: MarkdownElement): string {
-  return indentAfterFirst(fencedCodeBlock(el), '    ');
-}
-
-/**
- * An .adf text section as one list item. With a code block in it, the lines
- * after the first keep their indent, for the same reason as codeBlockItem.
- */
-export function textSectionItem(text: string): string {
-  return findCodeFences(text.split('\n')).length > 0 ? indentAfterFirst(text, '  ') : text;
+  return fencedCodeBlock(el).replace(/\n(?=[^\n])/g, '\n  ');
 }
 
 /**

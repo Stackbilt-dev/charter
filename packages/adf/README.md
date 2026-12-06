@@ -165,11 +165,11 @@ console.log(result.moduleBudgetOverruns); // modules exceeding their per-module 
 
 ### `parseAdf(input: string): AdfDocument`
 
-Tolerant parser that handles messy LLM output. Strips emoji decorations, normalizes line endings, auto-detects content types (text, list, map, metric). Defaults to version `0.1` if version line is missing. Parses `[load-bearing]` and `[advisory]` weight annotations on section headers. Trailing whitespace is trimmed from every line except inside a closed code fence, where it is part of the code. A line such as `IMPORTANT: text` at the start of a line is still read as a section header; when that section's body is a list, the text after the colon becomes its first item (before 3.0.0 it was dropped).
+Tolerant parser that handles messy LLM output. Strips emoji decorations, normalizes line endings, auto-detects content types (text, list, map, metric). Defaults to version `0.1` if version line is missing. Parses `[load-bearing]` and `[advisory]` weight annotations on section headers. Trailing whitespace is trimmed from every line except inside a closed code fence, where it is part of the code. A line such as `IMPORTANT: text` at the start of a line is still read as a section header. When a header has text after its colon and a list, map or metric body, the text is kept in `inline` on the section, never among the items (before 3.0.0 it was dropped).
 
 ### `formatAdf(doc: AdfDocument): string`
 
-Strict emitter producing canonical ADF. Sorts sections by canonical key order, auto-injects standard emoji decorations when missing, uses 2-space indent for body content. Emits weight annotations and metric entries in canonical form, and collapses repeated list markers (`- - - X` becomes `X`). A text section keeps every line, HTML comments and table rows included, so reformatting keeps a fenced code block in it byte for byte. A list item or map value that spans lines has every later line indented two more spaces when any of them would start a line, so a line such as `IMPORTANT: text` in it is not read back as a section. Before 3.0.0 the formatter deleted HTML comments and table rows from text sections.
+Strict emitter producing canonical ADF. Sorts sections by canonical key order, auto-injects standard emoji decorations when missing, uses 2-space indent for body content. Emits weight annotations and metric entries in canonical form, and collapses repeated list markers (`- - - X` becomes `X`). A text section keeps every line, HTML comments and table rows included, so reformatting keeps a fenced code block in it byte for byte. A list item or map value that spans lines has every later line written two more spaces in, which `parseAdf` takes off again, so the item reads back exactly as written and a line such as `IMPORTANT: text` in it is not read back as a section; a lone `\r` counts as a line break. A later line of a map value that reads `KEY: value` reads back as an entry of its own. A section's `inline` text is written after the header's colon. Before 3.0.0 the formatter deleted HTML comments and table rows from text sections.
 
 ### `applyPatches(doc: AdfDocument, ops: PatchOperation[]): AdfDocument`
 
@@ -215,7 +215,7 @@ Classify a single markdown element into an ADF routing decision. Returns STAY (e
 
 ### `buildMigrationPlan(sections: MarkdownSection[], existingAdf?: AdfDocument): MigrationPlan`
 
-Build a complete migration plan from parsed markdown sections. If `existingAdf` is provided, an item the document already holds as the same text (see `isExactDuplicate`: prose ignoring whitespace, code line for line) is marked STAY with reason `Already exists in ADF (deduplicated)`. A code block matches its fenced form, and items inside a text section are found too. Before 3.0.0 this used Jaccard similarity (`isDuplicateItem`), which also skipped near-duplicates such as a command that differs by one flag. Returns classified items, STAY/MIGRATE split, target modules, and summary counts.
+Build a complete migration plan from parsed markdown sections. If `existingAdf` is provided, an item the document already holds as the same text (see `exactDuplicateKey`) is marked STAY with reason `Already exists in ADF (deduplicated)`. A code block matches its fenced form, and items inside a text section are found too. Before 3.0.0 this used Jaccard similarity (`isDuplicateItem`), which also skipped near-duplicates such as a command that differs by one flag. Returns classified items, STAY/MIGRATE split, target modules, and summary counts.
 
 ### `isDuplicateItem(existing: string, candidate: string): boolean`
 
@@ -223,7 +223,15 @@ Check if two text items are near-duplicates using Jaccard word similarity with a
 
 ### `isExactDuplicate(existing: string, candidate: string): boolean`
 
-Check if two text items are the same text. Prose is compared once whitespace (line breaks, indentation, runs of spaces) is ignored. An item that opens with a code fence is code and must match line for line: only line endings, the fence characters (```` ``` ````, `~~~`, longer fences) and the indent its list item gives every line after the first are ignored, so code that differs in indentation, tabs or spacing is not a duplicate. Case, punctuation and every word count.
+Check if two text items are the same text: `exactDuplicateKey(existing) === exactDuplicateKey(candidate)`. Case, punctuation and every word count.
+
+### `exactDuplicateKey(text: string): string`
+
+What `isExactDuplicate` compares; use it to look items up in a `Set`. Line endings never count.
+
+- An item that opens with a code fence is code and must match line for line. Only the fence characters (```` ``` ````, `~~~`, longer fences) and the indent its list item gives every line after the first are ignored; that indent is read from the closing fence, and is at most the two spaces of `- `. So code that differs in indentation, tabs or spacing is not a duplicate.
+- Any other item on more than one line keeps the indent of every later line; only line ends are trimmed.
+- One line of prose has every run of whitespace made one space, except inside a `` `code span` ``.
 
 ## AST Types
 
@@ -235,6 +243,7 @@ interface AdfSection  {
   decoration: string | null;
   content: AdfContent;
   weight?: 'load-bearing' | 'advisory';
+  inline?: string;  // text after the header's colon when the body is a list, map or metric
 }
 
 type AdfContent =

@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { formatAdf } from '../formatter';
 import { parseAdf } from '../parser';
 import { applyPatches } from '../patcher';
-import { buildMigrationPlan, isDuplicateItem, isExactDuplicate } from '../content-classifier';
+import { buildMigrationPlan, exactDuplicateKey, isDuplicateItem, isExactDuplicate } from '../content-classifier';
 import { parseMarkdownSections } from '../markdown-parser';
 import type { MarkdownElement } from '../markdown-parser';
 
@@ -110,16 +110,52 @@ describe('formatAdf indents the later lines of a list item', () => {
     expect(reformat(patched)).toBe(patched);
   });
 
-  it('leaves an item whose later lines are already indented as it was', () => {
-    const item = '```sh\n    make deploy\n\n    ```';
-    expect(doc([item])).toContain(`  - ${item}\n`);
+  it('always, so an item reads back exactly as written, indent and all', () => {
+    for (const item of ['```sh\n    make deploy\n\n    ```', 'Run this:\n    if x:\n        deploy()\n    cleanup()', 'a\n  b\nc']) {
+      const once = doc(['First', item]);
+      expect(once).toContain(`  - ${item.replace(/\n(?=.)/g, '\n  ')}\n`);
+      expect(parseAdf(once).sections[0].content).toEqual({ type: 'text', value: `- First\n- ${item}` });
+      // Read back it is a text section: the same lines, a blank one written as two spaces
+      expect(reformat(once)).toBe(once.replace('deploy\n\n', 'deploy\n  \n'));
+      expect(reformat(reformat(once))).toBe(reformat(once));
+    }
+  });
+
+  it('reads a lone \\r as a line break, as the parser does', () => {
+    for (const value of ['note\rIMPORTANT: keep this', 'note\r\nIMPORTANT: keep this']) {
+      const patched = formatAdf(applyPatches(parseAdf('ADF: 0.1\n\nCONTEXT:\n  - a\n'), [
+        { op: 'ADD_BULLET', section: 'CONTEXT', value },
+        { op: 'ADD_BULLET', section: 'CONTEXT', value: 'last' },
+      ]));
+      expect(patched).not.toContain('\r');
+      expect(parseAdf(patched).sections.map(s => [s.key, s.content])).toEqual([['CONTEXT', { type: 'text', value: '- a\n- note\nIMPORTANT: keep this\n- last' }]]);
+    }
+    expect(formatAdf({ version: '0.1', sections: [{ key: 'CONTEXT', decoration: null, content: { type: 'text', value: 'a\rIMPORTANT: b' } }] }))
+      .toBe('ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  a\n  IMPORTANT: b\n');
+  });
+
+  it('keeps a map value whose later line reads KEY: value, as an entry of its own', () => {
+    const once = formatAdf({ version: '0.1', sections: [{ key: 'STATE', decoration: null, content: { type: 'map', entries: [{ key: 'NEXT', value: 'ship\nBLOCKED: on review' }] } }] });
+    expect(parseAdf(once).sections[0].content).toEqual({ type: 'map', entries: [{ key: 'NEXT', value: 'ship' }, { key: 'BLOCKED', value: 'on review' }] });
   });
 });
 
-describe('parseAdf keeps the text after the colon', () => {
-  it('as the first item when the body is a list', () => {
-    const doc = parseAdf('ADF: 0.1\n\nIMPORTANT: run the suite.\n  - The build uses tsc.\n');
-    expect(doc.sections[0].content).toEqual({ type: 'list', items: ['run the suite.', 'The build uses tsc.'] });
+describe('parseAdf keeps the text after the colon of a list, map or metric', () => {
+  it.each([
+    ['a list', 'IMPORTANT: run the suite.\n  - The build uses tsc.\n', { type: 'list', items: ['The build uses tsc.'] }],
+    ['a manifest list', '\u{1F4E6} DEFAULT_LOAD: always loaded\n  - core.adf\n', { type: 'list', items: ['core.adf'] }],
+    ['a map', '\u{1F9E0} STATE: as of today\n  CURRENT: Active\n', { type: 'map', entries: [{ key: 'CURRENT', value: 'Active' }] }],
+    ['a metric', '\u{1F4CA} METRICS: ceilings\n  loc: 10 / 20 [lines]\n', { type: 'metric', entries: [{ key: 'loc', value: 10, ceiling: 20, unit: 'lines' }] }],
+  ])('beside %s, not in it', (_name, section, content) => {
+    const text = `ADF: 0.1\n\n${section}`;
+    const doc = parseAdf(text);
+    expect(doc.sections[0].content).toEqual(content);
+    expect(doc.sections[0].inline).toBe(section.split('\n')[0].split(': ').slice(1).join(': '));
+    expect(formatAdf(doc)).toBe(text);
+  });
+
+  it('as text when the body is text, as before', () => {
+    expect(parseAdf('ADF: 0.1\n\nNOTES: first\n  second\n').sections[0]).toEqual({ key: 'NOTES', decoration: null, content: { type: 'text', value: 'first\nsecond' } });
   });
 });
 
@@ -132,21 +168,35 @@ const code = (content: string, language = 'sh', fence?: string): MarkdownElement
 const rule = (content: string): MarkdownElement => ({ type: 'rule', content, strength: 'imperative' });
 
 describe('isExactDuplicate', () => {
-  it('ignores whitespace and nothing else', () => {
-    expect(isExactDuplicate('Never push  to\n    main', ' Never push to main ')).toBe(true);
-    expect(isExactDuplicate('```sh\nmake deploy\n```', '```sh\n    make deploy\n    ```')).toBe(true);
+  it('ignores whitespace in one line of prose, outside code spans, and nothing else', () => {
+    expect(isExactDuplicate('Never push  to\tmain ', ' Never push to main')).toBe(true);
+    expect(isExactDuplicate('Run  `make  lint`  first', 'Run `make  lint` first')).toBe(true);
+    expect(isExactDuplicate("Use `printf '%s  %s'`", "Use `printf '%s %s'`")).toBe(false);
+    expect(isExactDuplicate('Use ``a `b`  c``', 'Use ``a `b` c``')).toBe(false);
     expect(isExactDuplicate('wrangler deploy --env production', 'wrangler deploy --env production --minify')).toBe(false);
     expect(isExactDuplicate('Never push to main.', 'never push to main')).toBe(false);
     expect(isExactDuplicate('', '  ')).toBe(true);
+    expect(exactDuplicateKey('Never push  to main')).toBe('Never push to main');
+  });
+
+  it('keeps the indent of every later line of an item on more than one line', () => {
+    const v1 = 'Run this:\n    if x:\n        deploy()\n    cleanup()';
+    expect(isExactDuplicate(v1, `  ${v1.replace(/\n/g, '   \r\n')}  \n`)).toBe(true);
+    expect(isExactDuplicate(v1, v1.replace('    cleanup', '        cleanup'))).toBe(false);
+    expect(isExactDuplicate('Never push\nto main', 'Never push to main')).toBe(false);
+    expect(isExactDuplicate('Never push\nto main', 'Never push\n  to main')).toBe(false);
   });
 
   it('compares code line for line: only line endings, fences and the list indent are ignored', () => {
-    const item = (body: string, by = '    ') => `\`\`\`py\n${body.replace(/\n(?=.)/g, `\n${by}`).replace(/^/, by)}\n${by}\`\`\``;
+    const item = (body: string, by = '  ') => `\`\`\`py\n${body.replace(/\n(?=.)/g, `\n${by}`).replace(/^/, by)}\n${by}\`\`\``;
     const py = 'if x:\n    deploy()\ncleanup()';
     expect(isExactDuplicate(item(py), `\`\`\`py\n${py}\n\`\`\``)).toBe(true);
-    expect(isExactDuplicate(item(py, '  '), `\`\`\`py\r\n${py.replace(/\n/g, '\r\n')}\r\n\`\`\``)).toBe(true);
+    expect(isExactDuplicate(item(py), `\`\`\`py\r\n${py.replace(/\n/g, '\r\n')}\r\n\`\`\``)).toBe(true);
     expect(isExactDuplicate(item(py), '````py\nif x:\n    deploy()\ncleanup()\n````')).toBe(true);
     expect(isExactDuplicate(item(py), '```py\nif x:\n    deploy()\n    cleanup()\n```')).toBe(false);
+    // Never more than the two spaces of `- `, even when the closing fence is indented further
+    expect(isExactDuplicate(item(py, '    '), `\`\`\`py\n${py}\n\`\`\``)).toBe(false);
+    expect(isExactDuplicate('```sh\n    make\n    ```', '```sh\nmake\n```')).toBe(false);
     expect(isExactDuplicate('```make\n\tpnpm build\n```', '```make\n    pnpm build\n```')).toBe(false);
     expect(isExactDuplicate('```sh\necho "a  b"\n```', '```sh\necho "a b"\n```')).toBe(false);
     expect(isExactDuplicate('```sh\nmake deploy \n```', '```sh\nmake deploy\n```')).toBe(false);

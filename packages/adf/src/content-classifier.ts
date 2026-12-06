@@ -474,46 +474,53 @@ export function isDuplicateItem(existing: string, candidate: string): boolean {
 
 const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})(.*)$/;
 
-/** The longest run of leading whitespace every one of `lines` starts with. */
-function commonIndent(lines: string[]): string {
-  const indents = lines.filter(l => l.trim() !== '').map(l => /^\s*/.exec(l)?.[0] ?? '');
-  return indents.reduce((a, b) => {
-    let i = 0;
-    while (i < a.length && a[i] === b[i]) i++;
-    return a.slice(0, i);
-  }, indents[0] ?? '');
+/** Runs of whitespace made one space, except inside `code spans`. */
+function collapseOutsideCodeSpans(line: string): string {
+  let out = '';
+  let last = 0;
+  for (const span of line.matchAll(/(`+)[^`][\s\S]*?\1/g)) {
+    out += line.slice(last, span.index).replace(/\s+/g, ' ') + span[0];
+    last = (span.index ?? 0) + span[0].length;
+  }
+  return (out + line.slice(last).replace(/\s+/g, ' ')).trim();
 }
 
-/**
- * What a duplicate check compares. An item that opens with a code fence is
- * code: it is compared line for line, ignoring only line endings, the fence
- * characters, and the indent its list item gives every line after the first,
- * so code that differs in indentation, tabs or spacing is not a duplicate.
- * Other text has every run of whitespace made one space.
- */
-function dedupKey(text: string): string {
-  const lines = text.replace(/\r\n?/g, '\n').split('\n');
-  const open = FENCE_OPEN_RE.exec(lines[0]);
-  if (!open) return text.replace(/\s+/g, ' ').trim();
-  const rest = lines.slice(1);
-  while (rest.length > 0 && rest[rest.length - 1].trim() === '') rest.pop();
-  const indent = commonIndent(rest);
-  const body = rest.map(l => (l.startsWith(indent) ? l.slice(indent.length) : ''));
-  const close = body.length > 0 ? /^(`{3,}|~{3,})\s*$/.exec(body[body.length - 1]) : null;
-  if (close && close[1][0] === open[1][0] && close[1].length >= open[1].length) body.pop();
+/** A fenced item: info string and body, without the fences and the list item's indent. */
+function codeKey(open: RegExpExecArray, rest: string[]): string {
+  // The writer puts the closing fence at the list item's indent: at most the two spaces of `- `.
+  const close = /^( *)(`{3,}|~{3,})\s*$/.exec(rest[rest.length - 1] ?? '');
+  const closes = close !== null && close[2][0] === open[1][0] && close[2].length >= open[1].length;
+  const indent = closes ? close[1].slice(0, 2) : '';
+  const body = (closes ? rest.slice(0, -1) : rest).map(l => (l.startsWith(indent) ? l.slice(indent.length) : l));
   return `\u0000code ${open[2].trim()}\n${body.join('\n')}`;
 }
 
 /**
- * Check if two text items are the same text. Prose ignores whitespace: line
- * breaks, indentation and runs of spaces. Code (an item that opens with a
- * fence) must match line for line, ignoring only line endings, the fence
- * characters and the indent of the list item it sits in. Case, punctuation
- * and every word count, so an item that differs by one flag is not a
- * duplicate (#448).
+ * What a duplicate check compares (#448). Line endings never count.
+ * - An item that opens with a code fence is code: line for line, without its
+ *   fence characters and the indent of the list item that holds it.
+ * - An item on more than one line (a paragraph, indented code) keeps every
+ *   space at the start of its later lines; only line ends are trimmed.
+ * - One line of prose has every run of whitespace made one space, except
+ *   inside a `code span`.
+ */
+export function exactDuplicateKey(text: string): string {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  while (lines.length > 1 && lines[lines.length - 1].trim() === '') lines.pop();
+  const open = FENCE_OPEN_RE.exec(lines[0]);
+  if (open) return codeKey(open, lines.slice(1));
+  if (lines.length > 1) return [lines[0].trim(), ...lines.slice(1).map(l => l.trimEnd())].join('\n');
+  return collapseOutsideCodeSpans(lines[0]);
+}
+
+/**
+ * Check if two text items are the same text, as exactDuplicateKey compares
+ * them: whitespace is ignored only in one line of prose outside code spans.
+ * Case, punctuation and every word count, so an item that differs by one
+ * flag is not a duplicate (#448).
  */
 export function isExactDuplicate(existing: string, candidate: string): boolean {
-  return dedupKey(existing) === dedupKey(candidate);
+  return exactDuplicateKey(existing) === exactDuplicateKey(candidate);
 }
 
 /**
@@ -573,11 +580,11 @@ export function buildMigrationPlan(
     for (const section of existingAdf.sections) {
       if (section.content.type === 'list') {
         for (const item of section.content.items) {
-          existingItems.add(dedupKey(item));
+          existingItems.add(exactDuplicateKey(item));
         }
       } else if (section.content.type === 'text') {
-        existingItems.add(dedupKey(section.content.value));
-        for (const item of textSectionItems(section.content.value)) existingItems.add(dedupKey(item));
+        existingItems.add(exactDuplicateKey(section.content.value));
+        for (const item of textSectionItems(section.content.value)) existingItems.add(exactDuplicateKey(item));
       }
     }
   }
@@ -588,7 +595,7 @@ export function buildMigrationPlan(
 
       // Dedup against existing ADF
       if (classification.decision === 'MIGRATE' && existingItems.size > 0) {
-        const isDup = existingItems.has(dedupKey(dedupText(element)));
+        const isDup = existingItems.has(exactDuplicateKey(dedupText(element)));
         if (isDup) {
           // Still track as STAY (already migrated)
           items.push({

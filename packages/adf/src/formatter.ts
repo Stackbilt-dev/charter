@@ -22,7 +22,7 @@ export function formatAdf(doc: AdfDocument): string {
     const decoration = section.decoration
       ? canonicalDecoration(section.key, section.decoration)
       : section.decoration ?? STANDARD_DECORATIONS[section.key] ?? null;
-    const header = formatHeader(section.key, decoration, section.content, section.weight);
+    const header = formatHeader(section.key, decoration, section.content, section.weight, section.inline);
     lines.push(header);
 
     const bodyLines = formatBody(section.content);
@@ -58,11 +58,16 @@ function formatHeader(
   key: string,
   decoration: string | null,
   content: AdfContent,
-  weight?: 'load-bearing' | 'advisory'
+  weight?: 'load-bearing' | 'advisory',
+  inline?: string,
 ): string {
   const decorPart = decoration ? `${decoration} ` : '';
   const weightPart = weight ? ` [${weight}]` : '';
   const prefix = `${decorPart}${key}${weightPart}:`;
+
+  // Text after the colon of a list, map or metric section stays there (#448)
+  const after = inline?.replace(/\s*\n\s*/g, ' ').trim();
+  if (after && content.type !== 'text') return `${prefix} ${after}`;
 
   // For single-line text, put value on same line as header
   if (content.type === 'text' && !content.value.includes('\n') && content.value.length > 0) {
@@ -95,15 +100,14 @@ function formatBody(content: AdfContent): string[] {
 }
 
 /**
- * A list item or map value that spans lines, its later lines indented under it if
- * any would not be. A line at the start of a line is not part of the section:
- * one like `IMPORTANT: run the suite` becomes a section of its own, and its
- * text can be lost on the next rewrite (#448). Every line moves by the same
- * two spaces, so code in the item keeps its indent.
+ * A list item or map value that spans lines, every later line indented two
+ * spaces under it. Unindented, a line is not part of the section: one like
+ * `IMPORTANT: run the suite` becomes a section of its own, and its text can be
+ * lost on the next rewrite (#448). The parser takes the two spaces off again,
+ * so the item reads back exactly as written, code indent included. Read back,
+ * such a section is a text section, which the next write leaves as it is.
  */
 function indentContinuation(item: string): string {
-  const rest = item.split('\n').slice(1);
-  if (rest.every(line => line === '' || line.startsWith('  '))) return item;
   return item.replace(/\n(?=[^\n])/g, '\n  ');
 }
 
@@ -111,9 +115,12 @@ function indentContinuation(item: string): string {
 // Structural Normalization (#75)
 // ============================================================================
 
+/** Line breaks as the parser reads them: a lone \r ends a line too. */
+const lf = (text: string): string => text.replace(/\r\n?/g, '\n');
+
 /** Collapse duplicate list markers (- - - X → X) in list items. */
 function normalizeListItem(item: string): string {
-  return item.replace(/^(?:-\s+)+/, '').trim();
+  return lf(item).replace(/^(?:-\s+)+/, '').trim();
 }
 
 /**
@@ -134,7 +141,10 @@ function normalizeSection(section: AdfSection): AdfSection {
       return { ...section, content: { type: 'list', items: normalized } };
     }
     case 'text': {
-      return { ...section, content: { type: 'text', value: content.value.trim() } };
+      return { ...section, content: { type: 'text', value: lf(content.value).trim() } };
+    }
+    case 'map': {
+      return { ...section, content: { type: 'map', entries: content.entries.map(e => ({ ...e, value: lf(e.value) })) } };
     }
     default:
       return section;
