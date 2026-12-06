@@ -29,6 +29,8 @@ import type { VendorModeRow } from '../commands/doctor';
 import { scoreCommand, SCORE_POPULATE_AI_DIR } from '../commands/score';
 import { bootstrapCommand, pointerAction } from '../commands/bootstrap';
 import { restoredPointer } from '../commands/adf-vendor';
+import { LEGACY_SESSION_START } from '../commands/pointer-templates';
+import { preflightBlock } from '../commands/preflight-block';
 
 // doctor's `git repository` check must not depend on the host temp dir.
 vi.mock('../git-helpers', async (importOriginal) => {
@@ -871,7 +873,7 @@ describe('adf vendor restore keeps every user line (review round 1)', () => {
   const repros: Array<[string, (t: string) => string, string]> = [
     ['an edited title', t => t.replace('# CLAUDE.md', '# Acme Payments — agent notes'), '# Acme Payments — agent notes'],
     ['an extra blockquote line', t => t.replace('> See `.ai/manifest.adf` for the module routing manifest.\n', '> See `.ai/manifest.adf` for the module routing manifest.\n> Escalate prod incidents to #oncall-payments.\n'), '> Escalate prod incidents to #oncall-payments.'],
-    ['edited Session Start text', t => t.replace(/Call `charter_context`[^\n]*\n/, 'Our CI token lives in 1Password vault Eng-Prod.\n'), 'Our CI token lives in 1Password vault Eng-Prod.'],
+    ['edited Session Start text (a 2.x pointer)', t => t.replace(preflightBlock(), () => LEGACY_SESSION_START.trimEnd()).replace(/Call `charter_context`[^\n]*\n/, 'Our CI token lives in 1Password vault Eng-Prod.\n'), 'Our CI token lives in 1Password vault Eng-Prod.'],
     ['prose after the module-index end marker', t => t.replace('<!-- charter:module-index:end -->\n', '<!-- charter:module-index:end -->\nDeploys go through the release train on Tuesdays.\n'), 'Deploys go through the release train on Tuesdays.'],
   ];
 
@@ -920,7 +922,8 @@ describe('adf vendor restore keeps every user line (review round 1)', () => {
     fs.writeFileSync('CLAUDE.md', v1);
     expect((await restore('CLAUDE.md')).json).toMatchObject({ status: 'restored', refusal: null });
     expect(read('CLAUDE.md')).toContain('<!-- charter:module-index:start -->');
-    const v2 = POINTER_CLAUDE_MD.replace(/## Session Start[\s\S]*?(?=## Environment)/, '');
+    const v2 = POINTER_CLAUDE_MD.replace(`${preflightBlock()}\n\n`, '');
+    expect(v2).not.toBe(POINTER_CLAUDE_MD);
     fs.writeFileSync('CLAUDE.md', v2);
     expect((await restore('CLAUDE.md')).json.status).toBe('restored');
     // The old lowercase-titled agents pointer.

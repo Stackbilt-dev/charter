@@ -5,6 +5,7 @@
  * and detects rule strength (imperative vs advisory).
  */
 
+import { findCodeFences } from './code-fence';
 import { stripCharterSentinels } from './sentinels';
 
 // ============================================================================
@@ -20,8 +21,14 @@ export interface MarkdownElement {
   content: string;
   /** For rule elements: detected strength */
   strength?: RuleStrength;
-  /** For code-block elements: language tag */
+  /** For code-block elements: language tag, plus anything else after the opening fence */
   language?: string;
+  /**
+   * For code-block elements: the opening fence, set unless its line was exactly
+   * ``` and an optional one-word language. Reuse it when writing the block back:
+   * the code may hold shorter fences.
+   */
+  fence?: string;
   /** For code-block elements: full block content (multi-line) */
   block?: string;
 }
@@ -82,7 +89,8 @@ function detectStrength(text: string, config?: StrengthConfig): RuleStrength {
  *
  * Splits on `## ` (H2) headings. Content before the first H2 becomes a
  * "preamble" section with heading "". Within each section, sub-elements
- * are classified as rules, code blocks, table rows, or prose.
+ * are classified as rules, code blocks, table rows, or prose. Nothing inside a
+ * code fence is a heading, rule or table.
  */
 export function parseMarkdownSections(input: string, config?: StrengthConfig): MarkdownSection[] {
   // Strip charter-managed sentinel blocks (e.g., module index tables) before
@@ -92,9 +100,7 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
 
   let currentHeading = '';
   let currentElements: MarkdownElement[] = [];
-  let inCodeBlock = false;
-  let codeBlockLang = '';
-  let codeBlockLines: string[] = [];
+  const fences = new Map(findCodeFences(lines).map(f => [f.start, f]));
   let tableLines: string[] = [];
 
   function flushTable(): void {
@@ -108,26 +114,8 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
     }
   }
 
-  function flushCodeBlock(): void {
-    if (codeBlockLines.length > 0) {
-      const block = codeBlockLines.join('\n');
-      currentElements.push({
-        type: 'code-block',
-        content: block,
-        language: codeBlockLang,
-        block,
-      });
-      codeBlockLines = [];
-      codeBlockLang = '';
-    }
-  }
-
   function flushSection(): void {
     flushTable();
-    if (inCodeBlock) {
-      flushCodeBlock();
-      inCodeBlock = false;
-    }
     // Only add section if it has content or is not preamble
     if (currentElements.length > 0 || currentHeading !== '') {
       sections.push({ heading: currentHeading, elements: currentElements });
@@ -135,23 +123,23 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
     currentElements = [];
   }
 
-  for (const line of lines) {
-    // Code block fence detection
-    const fenceMatch = line.match(/^```(\w*)$/);
-    if (fenceMatch) {
-      if (!inCodeBlock) {
-        inCodeBlock = true;
-        codeBlockLang = fenceMatch[1] || '';
-        codeBlockLines = [];
-      } else {
-        flushCodeBlock();
-        inCodeBlock = false;
-      }
-      continue;
-    }
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
 
-    if (inCodeBlock) {
-      codeBlockLines.push(line);
+    const fence = fences.get(i);
+    if (fence) {
+      const body = lines.slice(fence.start + 1, fence.bodyEnd);
+      if (body.length > 0) {
+        const block = body.map(l => l.replace(/\r$/, '')).join('\n');
+        currentElements.push({
+          type: 'code-block',
+          content: block,
+          language: fence.info,
+          block,
+          ...(/^```\w*$/.test(line) ? {} : { fence: fence.marker }),
+        });
+      }
+      i = fence.end - 1;
       continue;
     }
 

@@ -15,7 +15,9 @@ import { EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import { detectPackageManager, inferProjectName, loadPackageContexts } from './setup';
 import { hasCommits, isGitRepo, runGit } from '../git-helpers';
-import { CHARTER_OWNED_MARKERS, POINTER_CLAUDE_MD } from './adf';
+import { CHARTER_OWNED_MARKERS } from './adf';
+import { LEGACY_SNAPSHOT_FALLBACK } from './pointer-templates';
+import { withoutPreflightLines } from './preflight-block';
 import { resolveVendorMode, withoutVendorsSection } from './adf-vendor';
 import type { ModeSource, VendorFile, VendorMode } from './adf-vendor';
 
@@ -440,10 +442,12 @@ function buildScoreReport(inventory: RepoInventory, aiDir: string): ScoreReport 
     if (!raw) continue;
     // The VENDORS record names vendor files, not paths under .ai/ (#318).
     let content = file === (manifestPathInInventory ?? manifestPath) ? withoutVendorsSection(raw) : raw;
+    // The preflight example names files in Charter's own repo, not this one (#448).
+    if (file === '.cursorrules' || AGENT_FILES.includes(file)) content = withoutPreflightLines(content, aiDir);
     // Generated nested pointers can refer to directories containing spaces. Validate their
     // exact targets directly rather than tokenizing their known preamble into path fragments.
     if (file === COPILOT_INSTRUCTIONS_FILE && resolveVendorMode(aiDir, file).mode === 'pointer') {
-      const template = copilotPointer(aiDir);
+      const template = copilotPointer(aiDir, '');
       const normalized = content.replace(/\r\n/g, '\n');
       if (normalized.startsWith(template)) {
         content = normalized.slice(template.length);
@@ -455,13 +459,10 @@ function buildScoreReport(inventory: RepoInventory, aiDir: string): ScoreReport 
       }
     }
     if (file === 'CLAUDE.md' && claude.mode === 'pointer') {
-      // The generated fallback explicitly offers to create this optional snapshot (#402).
+      // Pointers from 2.x: the generated fallback explicitly offers to create this optional snapshot (#402).
       // Remove only that template line, keeping user-authored references to the same path.
-      const fallback = POINTER_CLAUDE_MD.split(/\r?\n/).find((line) => line.startsWith('If `charter serve`'));
-      if (fallback) {
-        const generatedFallback = fallback.replaceAll('.ai/', `${aiDir}/`);
-        content = content.split(/\r?\n/).filter((line) => line !== generatedFallback).join('\n');
-      }
+      const generatedFallback = LEGACY_SNAPSHOT_FALLBACK.replaceAll('.ai/', `${aiDir}/`);
+      content = content.split(/\r?\n/).filter((line) => line !== generatedFallback).join('\n');
     }
 
     for (const candidate of extractPathCandidates(content)) {
@@ -1162,7 +1163,8 @@ function agentFileSignal(
 
 function isSubstantiveInstruction(content: string): boolean {
   if (!content) return false;
-  let normalized = content;
+  // The preflight block is the same in every repo, so it adds no project substance (#448).
+  let normalized = withoutPreflightLines(content);
   for (const marker of CHARTER_OWNED_MARKERS) {
     normalized = normalized.replaceAll(marker, '');
   }
