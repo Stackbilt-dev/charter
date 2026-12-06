@@ -323,4 +323,47 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
     expect(r.stderr).toContain(message);
     expect(git('rev-list', '--count', 'HEAD').trim()).toBe('1');
   });
+
+  // Mode bits only exist where git tracks them (core.fileMode), not on NTFS.
+  describe.skipIf(process.platform === 'win32')('file modes', () => {
+    const modeOf = (file: string) => git('ls-tree', 'HEAD', '--', file).split(/\s/)[0];
+    const committed = () => git('show', '--name-only', '--format=', 'HEAD').trim().split('\n');
+
+    it('never commits the mode change its own chmod of a non-executable hook makes', () => {
+      expect(modeOf('.githooks/pre-commit')).toBe('100644');
+      writeFile('packages/cli/src/a.ts', 'export const a = 5;\n');
+      const r = runScript('-m', 'fix(cli): five');
+      expect(r.status, r.stderr).toBe(0);
+      expect(committed()).toEqual(['packages/cli/src/a.ts']);
+      expect(modeOf('.githooks/pre-commit')).toBe('100644');
+      expect(hookRuns()).toBe(1);
+    });
+
+    it('commits a mode change the user made (chmod +x), whatever the git version', () => {
+      writeFile('scripts/run.sh', '#!/usr/bin/env bash\necho run\n');
+      git('add', 'scripts/run.sh');
+      git('commit', '-q', '-m', 'chore: add run.sh', '--no-verify');
+      // A first run leaves the hook executable in the work tree (100644 in the index).
+      writeFile('packages/cli/src/a.ts', 'export const a = 6;\n');
+      expect(runScript('-m', 'fix(cli): six').status).toBe(0);
+      fs.chmodSync(path.join(repo, 'scripts', 'run.sh'), 0o755);
+      const r = runScript('-m', 'chore: make run.sh executable');
+      expect(r.status, r.stderr).toBe(0);
+      expect(committed()).toEqual(['scripts/run.sh']);
+      expect(modeOf('scripts/run.sh')).toBe('100755');
+    });
+
+    it('still commits a non-executable hook whose content changed', () => {
+      writeFile('.githooks/pre-commit', [
+        '#!/usr/bin/env bash',
+        'gd="$(git rev-parse --git-dir)"',
+        'echo ran >> "$gd/hook-ran"',
+        '# edited',
+        '',
+      ].join('\n'));
+      const r = runScript('-m', 'chore: edit the hook');
+      expect(r.status, r.stderr).toBe(0);
+      expect(committed()).toEqual(['.githooks/pre-commit']);
+    });
+  });
 });

@@ -142,6 +142,9 @@ if [[ ! -f ".githooks/pre-commit" ]]; then
   exit 1
 fi
 
+# Git skips a hook that isn't executable. Where the filesystem tracks modes and
+# the hook is tracked as 100644, this leaves a mode-only change in the work
+# tree on this and every later run; it is excluded from commits below.
 chmod +x .githooks/pre-commit 2>/dev/null || true
 
 # Plain UTF-8 paths in listings (core.quotePath would C-quote them).
@@ -201,6 +204,14 @@ if [[ -n "$MESSAGE_FILE_REL" && -n "${CANDIDATE[$MESSAGE_FILE_REL]:-}" ]]; then
   echo "Not committing the message file: $MESSAGE_FILE_REL"
 fi
 
+# The chmod above, not the user, made a tracked hook's mode-only change: never
+# commit it. A content change to the hook is still committed.
+if [[ -n "${CANDIDATE[.githooks/pre-commit]:-}" ]] \
+  && git ls-files --error-unmatch -- .githooks/pre-commit >/dev/null 2>&1 \
+  && git -c core.fileMode=false diff --quiet -- .githooks/pre-commit; then
+  unset 'CANDIDATE[.githooks/pre-commit]'
+fi
+
 if [[ "${#CANDIDATE[@]}" -eq 0 ]]; then
   echo 'No unstaged or untracked changes found.'
   exit 0
@@ -214,8 +225,14 @@ is_substantive_change() {
   fi
 
   if git ls-files --error-unmatch -- "$file" >/dev/null 2>&1; then
-    git diff -w --quiet -- "$file"
-    [[ "$?" -ne 0 ]]
+    if ! git diff -w --quiet -- "$file"; then
+      return 0
+    fi
+    # Older git ignores a mode-only change under -w and newer git doesn't;
+    # either way a mode change (e.g. chmod +x) is substantive.
+    local summary
+    summary="$(gitq diff --summary -- "$file")"
+    [[ "$summary" == *' mode change '* ]]
     return
   fi
 

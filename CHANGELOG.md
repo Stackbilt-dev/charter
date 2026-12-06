@@ -50,6 +50,7 @@ The format is based on Keep a Changelog and follows Semantic Versioning.
 
 ### Fixed
 
+- **`scripts/smart-commit.sh` handles file modes the same on every git version** (PR `#476`). Where git tracks modes (Linux, macOS), the script's own `chmod +x` of a `.githooks/pre-commit` tracked as 100644 left a mode-only change, which git 2.56 counts under `git diff -w` and older git ignores, so newer git committed the hook into unrelated commits. That mode-only change is now never committed. A mode change the user made (such as `chmod +x` on a script) is now committed on every git version; older git used to drop it silently.
 - **The generated pre-commit hook could not run Charter under Yarn Plug'n'Play, and could fetch an unrelated package** (`#366`). Every Charter call in the hook (vendor tidy, the scoped `doctor --staged` gate #365 added, `adf evidence`) was a bare `npx charter`. Under PnP there is no `node_modules/.bin`, so npx missed the installed CLI and fell back to the registry package `charter` (0.0.2, which has no binary), and the gate failed before `yarn run verify:adf` was reached. The same fallback fetched that package in any repo without Charter installed. The hook now picks the package manager once. It takes the first candidate whose marker exists and whose binary is on `PATH`, in this order:
   1. Yarn Plug'n'Play (`.pnp.cjs`, `.pnp.js`, or `.yarnrc.yml` with `nodeLinker: pnp`) with `yarn`.
   2. `pnpm-lock.yaml` with `pnpm`.
