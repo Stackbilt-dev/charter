@@ -472,15 +472,45 @@ export function isDuplicateItem(existing: string, candidate: string): boolean {
   return union > 0 && intersection / union >= 0.8;
 }
 
-/** The text with every run of whitespace, line breaks and indentation included, made one space. */
-function dedupKey(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
+const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})(.*)$/;
+
+/** The longest run of leading whitespace every one of `lines` starts with. */
+function commonIndent(lines: string[]): string {
+  const indents = lines.filter(l => l.trim() !== '').map(l => /^\s*/.exec(l)?.[0] ?? '');
+  return indents.reduce((a, b) => {
+    let i = 0;
+    while (i < a.length && a[i] === b[i]) i++;
+    return a.slice(0, i);
+  }, indents[0] ?? '');
 }
 
 /**
- * Check if two text items are the same text once whitespace is ignored: line
- * breaks, indentation and runs of spaces. Case, punctuation and every word
- * count, so an item that differs by one flag is not a duplicate (#448).
+ * What a duplicate check compares. An item that opens with a code fence is
+ * code: it is compared line for line, ignoring only line endings, the fence
+ * characters, and the indent its list item gives every line after the first,
+ * so code that differs in indentation, tabs or spacing is not a duplicate.
+ * Other text has every run of whitespace made one space.
+ */
+function dedupKey(text: string): string {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const open = FENCE_OPEN_RE.exec(lines[0]);
+  if (!open) return text.replace(/\s+/g, ' ').trim();
+  const rest = lines.slice(1);
+  while (rest.length > 0 && rest[rest.length - 1].trim() === '') rest.pop();
+  const indent = commonIndent(rest);
+  const body = rest.map(l => (l.startsWith(indent) ? l.slice(indent.length) : ''));
+  const close = body.length > 0 ? /^(`{3,}|~{3,})\s*$/.exec(body[body.length - 1]) : null;
+  if (close && close[1][0] === open[1][0] && close[1].length >= open[1].length) body.pop();
+  return `\u0000code ${open[2].trim()}\n${body.join('\n')}`;
+}
+
+/**
+ * Check if two text items are the same text. Prose ignores whitespace: line
+ * breaks, indentation and runs of spaces. Code (an item that opens with a
+ * fence) must match line for line, ignoring only line endings, the fence
+ * characters and the indent of the list item it sits in. Case, punctuation
+ * and every word count, so an item that differs by one flag is not a
+ * duplicate (#448).
  */
 export function isExactDuplicate(existing: string, candidate: string): boolean {
   return dedupKey(existing) === dedupKey(candidate);
@@ -503,11 +533,11 @@ function textSectionItems(value: string): string[] {
   return items.map(item => item.join('\n').replace(/^- /, ''));
 }
 
-/** The forms an element can take in an .adf file: a code block with or without its fences. */
-function dedupForms(element: MarkdownElement): string[] {
-  if (element.type !== 'code-block') return [element.content];
+/** The element as an .adf item holds it: a code block in its fences. */
+function dedupText(element: MarkdownElement): string {
+  if (element.type !== 'code-block') return element.content;
   const fence = element.fence ?? '```';
-  return [element.content, `${fence}${element.language ?? ''}\n${element.content}\n${fence}`];
+  return `${fence}${element.language ?? ''}\n${element.content}\n${fence}`;
 }
 
 function tokenize(text: string): string[] {
@@ -537,7 +567,7 @@ export function buildMigrationPlan(
 ): MigrationPlan {
   const items: MigrationItem[] = [];
 
-  // Collect existing ADF content for dedup, keyed with whitespace ignored
+  // Collect existing ADF content for dedup, keyed as isExactDuplicate compares
   const existingItems = new Set<string>();
   if (existingAdf) {
     for (const section of existingAdf.sections) {
@@ -558,7 +588,7 @@ export function buildMigrationPlan(
 
       // Dedup against existing ADF
       if (classification.decision === 'MIGRATE' && existingItems.size > 0) {
-        const isDup = dedupForms(element).some(form => existingItems.has(dedupKey(form)));
+        const isDup = existingItems.has(dedupKey(dedupText(element)));
         if (isDup) {
           // Still track as STAY (already migrated)
           items.push({

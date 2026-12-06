@@ -134,6 +134,93 @@ describe('near-duplicates', () => {
     expect(ai()).toContain('verbose flag');
     expect(ai()).toContain('quiet flag');
   });
+
+  // Code in .ai/ and code in the vendor file that differ only in whitespace: not a duplicate.
+  it.each([
+    ['py', 'python indentation', 'if x:\n    deploy()\ncleanup()', 'if x:\n    deploy()\n    cleanup()'],
+    ['make', 'Makefile tabs', 'build:\n\tpnpm run build', 'build:\n    pnpm run build'],
+    ['yaml', 'YAML nesting', 'jobs:\n  test:\n    steps: 2', 'jobs:\n  test:\n  steps: 2'],
+    ['sh', 'spaces in a quoted string', 'echo "a  b"', 'echo "a b"'],
+    ['sh', 'a trailing space', 'make deploy', 'make deploy '],
+  ])('moves a %s block that differs from .ai/ only in %s', async (lang, _name, inAi, inVendor) => {
+    for (const eol of ['\n', '\r\n']) {
+      scaffold();
+      write('.ai/core.adf', `ADF: 0.1\n\n📋 CONTEXT:\n  - TypeScript monorepo\n  - \`\`\`${lang}\n    ${inAi.replace(/\n/g, '\n    ')}\n    \`\`\`\n`);
+      write('CLAUDE.md', `${CLAUDE_OLD}\n## Context\n\n\`\`\`${lang}\n${inVendor}\n\`\`\`\n`.replace(/\n/g, eol));
+      await tidy('CLAUDE.md');
+      rewriteModules();
+      expect(ai(), eol).toContain(`\`\`\`${lang}\n    ${inVendor.replace(/\n/g, '\n    ')}\n    \`\`\``);
+      expect(ai(), eol).toContain(`\`\`\`${lang}\n    ${inAi.replace(/\n/g, '\n    ')}\n    \`\`\``);
+    }
+  });
+
+  it('drops the same code block, line endings and the list indent aside', async () => {
+    for (const eol of ['\n', '\r\n']) {
+      scaffold();
+      const code = 'build:\n\tpnpm run build\n\n  if [ -n "$X" ]; then  echo  "x"; fi';
+      write('.ai/core.adf', `ADF: 0.1\n\n📋 CONTEXT:\n  - TypeScript monorepo\n  - \`\`\`make\n    ${code.replace(/\n(?=.)/g, '\n    ')}\n    \`\`\`\n`);
+      write('CLAUDE.md', `${CLAUDE_OLD}\n## Context\n\n\`\`\`make\n${code}\n\`\`\`\n\n- A new rule.\n`.replace(/\n/g, eol));
+      await tidy('CLAUDE.md');
+      expect(ai().split('pnpm run build'), eol).toHaveLength(2);
+      expect(ai(), eol).toContain('A new rule.');
+    }
+  });
+
+  it('writes the same item from two vendor files once', async () => {
+    write('CLAUDE.md', `${CLAUDE_OLD}\n## Notes\n\n- Always review migrations by hand.\n`);
+    write('AGENTS.md', `${OLD_POINTERS['AGENTS.md']}\n## Notes\n\n- Always review migrations by hand.\n- Always  review migrations by hand.\n`);
+    out = [];
+    expect(await adfCommand(TEXT, ['tidy'])).toBe(0);
+    expect(ai().split('review migrations by hand')).toHaveLength(2);
+  });
+
+  it('does not count the generated context.adf as the user\'s text', async () => {
+    const generated = ['ADF: 0.1', 'ROLE: Live session snapshot for warm-start context', '', 'STATE:', '  GENERATED_AT: 2026-01-01T00:00:00.000Z', '  EXPIRES_AT: 2026-01-01T01:00:00.000Z', '  SOURCES_REQUESTED: git', '  SOURCES_USED: git', '  REPO_ROOT: repo', '', 'OPEN_WORK:', '  - none', '', 'RECENT_ACTIVITY:', '  - none', '', 'PENDING_DECISIONS:', '  - none', '', 'WARNINGS:', '  - Always review migrations by hand.', ''].join('\n');
+    write('.ai/context.adf', generated);
+    write('CLAUDE.md', `${CLAUDE_OLD}\n## Notes\n\n- Always review migrations by hand.\n- none\n`);
+    await tidy('CLAUDE.md');
+    const modules = fs.readdirSync('.ai').filter(f => f !== 'context.adf').map(f => read(`.ai/${f}`)).join('\n');
+    expect(modules).toContain('- Always review migrations by hand.');
+    expect(modules).toContain('- none');
+    expect(read('.ai/context.adf')).toBe(generated);
+  });
+});
+
+// ============================================================================
+// 2b. A line that looks like an ADF header stays the user's text
+// ============================================================================
+
+describe('lines that look like ADF headers', () => {
+  const NOTES = '\n## Notes\n\nThe repo is a pnpm workspace.\nIMPORTANT: run the full suite before pushing.\n\n## Build\n\nThe build uses tsc project references.\n';
+
+  it.each([['a second tidy'], ['adf fmt --write']])('keeps a paragraph line like IMPORTANT: through %s', async how => {
+    for (const eol of ['\n', '\r\n']) {
+      scaffold();
+      write('CLAUDE.md', (CLAUDE_OLD + NOTES).replace(/\n/g, eol));
+      await tidy('CLAUDE.md');
+      if (how === 'a second tidy') {
+        fs.appendFileSync('CLAUDE.md', '\n## More\n\n- Never force-push to main.\n');
+        await tidy('CLAUDE.md');
+      } else {
+        for (const f of fs.readdirSync('.ai').filter(n => n.endsWith('.adf'))) {
+          out = [];
+          expect(await adfCommand(TEXT, ['fmt', `.ai/${f}`, '--write'])).toBe(0);
+        }
+      }
+      rewriteModules();
+      const after = ai();
+      expect(after, eol).toContain('IMPORTANT: run the full suite before pushing.');
+      expect(after, eol).toContain('The build uses tsc project references.');
+      expect(after, eol).not.toMatch(/^IMPORTANT/m);
+      for (const f of fs.readdirSync('.ai')) expect(parseAdf(read(`.ai/${f}`)).sections.map(s => s.key), f).not.toContain('IMPORTANT');
+    }
+  });
+
+  it('keeps the text after the colon of a section whose body is a list', async () => {
+    write('.ai/core.adf', 'ADF: 0.1\n\n📋 CONTEXT:\n  - TypeScript monorepo\n\nIMPORTANT: run the full suite before pushing.\n  - The build uses tsc project references.\n');
+    rewriteModules();
+    expect(read('.ai/core.adf')).toContain('IMPORTANT:\n  - run the full suite before pushing.\n  - The build uses tsc project references.\n');
+  });
 });
 
 // ============================================================================
@@ -233,7 +320,8 @@ const BODIES: Record<string, string> = {
   'text that stays': '\n## Deploys\n\n- On WSL, use foo.\n- Never deploy on a Friday afternoon.\n- Do not edit this file by hand; regenerate it with make gen.\n\nWindows users: run the PowerShell script instead.\n\n| shell | windows command |\n|-------|-----------------|\n| pwsh  | ./deploy.ps1    |\n\n### WSL notes\n\n```sh\n# windows only\nmake win\n```\n',
   'kept sections': '\n## Boot Protocol\n\n- Read the runbook.\n- On WSL, export DISPLAY first.\n\n## Deploys\n\n- On WSL, use foo.\n- Never deploy on a Friday afternoon.\n',
   'session start': '\n## Session Start\n\nMy own session note.\n\n- On WSL, start the agent first.\n\n## Deploys\n\n- Never deploy on a Friday afternoon.\n',
-  'a fence never closed': '\n## Deploys\n\n- Never deploy on a Friday afternoon.\n- On WSL, use foo.\n\n```sh\nmake deploy\n## Environment\n- Use WSL\n',
+  'header-like lines': '\n## Notes\n\nThe repo is a pnpm workspace.\nIMPORTANT: run the full suite before pushing.\nPORT: 3000 on a continuation line\nALLCAPS:\n\n- NOTE: a list item that looks like a header\n- KEY: value in a list item\n\n```sh\nDEPLOY: now\n    INDENTED: too\nmake deploy\n```\n\nWARNING: a paragraph that starts like one.\nCONSTRAINTS: and goes on.\n\nThe build uses tsc project references.\n',
+  'a fence never closed':'\n## Deploys\n\n- Never deploy on a Friday afternoon.\n- On WSL, use foo.\n\n```sh\nmake deploy\n## Environment\n- Use WSL\n',
 };
 
 const BASES: Array<[name: string, file: string, pointer: string]> = [

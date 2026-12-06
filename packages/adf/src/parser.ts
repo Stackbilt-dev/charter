@@ -152,7 +152,8 @@ function classifyContent(inlineValue: string, bodyLines: string[]): AdfContent {
   const dedented = trimmedBody.map(l => dedentLine(l));
   const allList = dedented.every(l => l.trim() === '' || LIST_ITEM_RE.test(l));
   if (allList && dedented.some(l => LIST_ITEM_RE.test(l))) {
-    const items: string[] = [];
+    // Text after the colon is the first item, not dropped (#448).
+    const items: string[] = inlineValue ? [inlineValue] : [];
     for (const line of dedented) {
       const m = line.match(LIST_ITEM_RE);
       if (m) {

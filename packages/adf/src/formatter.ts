@@ -81,10 +81,10 @@ function formatBody(content: AdfContent): string[] {
       return content.value.split('\n').map(line => `  ${line}`);
     }
     case 'list': {
-      return content.items.map(item => `  - ${item}`);
+      return content.items.map(item => `  - ${indentContinuation(item)}`);
     }
     case 'map': {
-      return content.entries.map(entry => `  ${entry.key}: ${entry.value}`);
+      return content.entries.map(entry => `  ${entry.key}: ${indentContinuation(entry.value)}`);
     }
     case 'metric': {
       return content.entries.map(entry =>
@@ -92,6 +92,19 @@ function formatBody(content: AdfContent): string[] {
       );
     }
   }
+}
+
+/**
+ * A list item or map value that spans lines, its later lines indented under it if
+ * any would not be. A line at the start of a line is not part of the section:
+ * one like `IMPORTANT: run the suite` becomes a section of its own, and its
+ * text can be lost on the next rewrite (#448). Every line moves by the same
+ * two spaces, so code in the item keeps its indent.
+ */
+function indentContinuation(item: string): string {
+  const rest = item.split('\n').slice(1);
+  if (rest.every(line => line === '' || line.startsWith('  '))) return item;
+  return item.replace(/\n(?=[^\n])/g, '\n  ');
 }
 
 // ============================================================================

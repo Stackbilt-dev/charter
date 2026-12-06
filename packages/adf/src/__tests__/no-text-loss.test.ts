@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { formatAdf } from '../formatter';
 import { parseAdf } from '../parser';
+import { applyPatches } from '../patcher';
 import { buildMigrationPlan, isDuplicateItem, isExactDuplicate } from '../content-classifier';
 import { parseMarkdownSections } from '../markdown-parser';
 import type { MarkdownElement } from '../markdown-parser';
@@ -79,6 +80,49 @@ describe('formatAdf keeps every line of a text section', () => {
   });
 });
 
+describe('formatAdf indents the later lines of a list item', () => {
+  const doc = (items: string[]) => formatAdf({ version: '0.1', sections: [{ key: 'CONTEXT', decoration: null, content: { type: 'list', items } }] });
+
+  it.each([
+    ['WORD:', 'The repo is a pnpm workspace.\nIMPORTANT:'],
+    ['KEY: value', 'The repo is a pnpm workspace.\nPORT: 3000'],
+    ['ALLCAPS: text', 'Notes\nNEVER PUSH: to main on a Friday'],
+    ['an emoji header', 'Notes\n\u{1F4CB} CONTEXT: more'],
+    ['code at column 0', '```py\nif x:\n    deploy()\nRUN: now\n```'],
+  ])('so a line like %s is not a section, through every later rewrite', (_name, item) => {
+    const once = doc(['First', item, 'Last']);
+    const parsed = parseAdf(once);
+    expect(parsed.sections.map(s => s.key)).toEqual(['CONTEXT']);
+    expect(parsed.sections[0].content).toEqual({ type: 'text', value: `- First\n- ${item}\n- Last` });
+    expect(reformat(once)).toBe(once);
+  });
+
+  it('after adf patch or the MCP patch tool adds a bullet to a text section or a map', () => {
+    const text = parseAdf('ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  The repo is a pnpm workspace.\n  IMPORTANT: run the full suite.\n\n\u{1F9E0} STATE:\n  CURRENT: Active\n');
+    const patched = formatAdf(applyPatches(text, [
+      { op: 'ADD_BULLET', section: 'CONTEXT', value: 'The build uses tsc.' },
+      { op: 'ADD_BULLET', section: 'STATE', value: 'NEXT: ship\nBLOCKED: on review' },
+    ]));
+    expect(parseAdf(patched).sections.map(s => s.key)).toEqual(['CONTEXT', 'STATE']);
+    for (const line of ['IMPORTANT: run the full suite.', 'The build uses tsc.', 'NEXT: ship', 'BLOCKED: on review']) {
+      expect(reformat(patched)).toContain(line);
+    }
+    expect(reformat(patched)).toBe(patched);
+  });
+
+  it('leaves an item whose later lines are already indented as it was', () => {
+    const item = '```sh\n    make deploy\n\n    ```';
+    expect(doc([item])).toContain(`  - ${item}\n`);
+  });
+});
+
+describe('parseAdf keeps the text after the colon', () => {
+  it('as the first item when the body is a list', () => {
+    const doc = parseAdf('ADF: 0.1\n\nIMPORTANT: run the suite.\n  - The build uses tsc.\n');
+    expect(doc.sections[0].content).toEqual({ type: 'list', items: ['run the suite.', 'The build uses tsc.'] });
+  });
+});
+
 // ============================================================================
 // Duplicates: only the same text, whitespace aside
 // ============================================================================
@@ -94,6 +138,20 @@ describe('isExactDuplicate', () => {
     expect(isExactDuplicate('wrangler deploy --env production', 'wrangler deploy --env production --minify')).toBe(false);
     expect(isExactDuplicate('Never push to main.', 'never push to main')).toBe(false);
     expect(isExactDuplicate('', '  ')).toBe(true);
+  });
+
+  it('compares code line for line: only line endings, fences and the list indent are ignored', () => {
+    const item = (body: string, by = '    ') => `\`\`\`py\n${body.replace(/\n(?=.)/g, `\n${by}`).replace(/^/, by)}\n${by}\`\`\``;
+    const py = 'if x:\n    deploy()\ncleanup()';
+    expect(isExactDuplicate(item(py), `\`\`\`py\n${py}\n\`\`\``)).toBe(true);
+    expect(isExactDuplicate(item(py, '  '), `\`\`\`py\r\n${py.replace(/\n/g, '\r\n')}\r\n\`\`\``)).toBe(true);
+    expect(isExactDuplicate(item(py), '````py\nif x:\n    deploy()\ncleanup()\n````')).toBe(true);
+    expect(isExactDuplicate(item(py), '```py\nif x:\n    deploy()\n    cleanup()\n```')).toBe(false);
+    expect(isExactDuplicate('```make\n\tpnpm build\n```', '```make\n    pnpm build\n```')).toBe(false);
+    expect(isExactDuplicate('```sh\necho "a  b"\n```', '```sh\necho "a b"\n```')).toBe(false);
+    expect(isExactDuplicate('```sh\nmake deploy \n```', '```sh\nmake deploy\n```')).toBe(false);
+    expect(isExactDuplicate('```sh\nmake\n```', '```bash\nmake\n```')).toBe(false);
+    expect(isExactDuplicate('```sh\nmake\n```', 'make')).toBe(false);
   });
 
   it('isDuplicateItem still reports near-duplicates', () => {
@@ -125,10 +183,15 @@ describe('buildMigrationPlan drops only exact duplicates', () => {
       .toEqual(['MIGRATE', 'MIGRATE']);
   });
 
-  it('still drops the same code block and the same rule, whitespace aside', () => {
-    const items = plan([code(flags), code(`  ${flags.replace(/ /g, '   ')}`), rule('Never deploy the web app on a Friday  afternoon to production.')]).items;
-    expect(items.map(i => i.classification.decision)).toEqual(['STAY', 'STAY', 'STAY']);
+  it('still drops the same code block, and the same rule whitespace aside', () => {
+    const items = plan([code(flags), rule('Never deploy the web app on a Friday  afternoon to production.')]).items;
+    expect(items.map(i => i.classification.decision)).toEqual(['STAY', 'STAY']);
     expect(items.every(i => i.classification.reason === 'Already exists in ADF (deduplicated)')).toBe(true);
+  });
+
+  it('moves code that differs only in whitespace', () => {
+    expect(decisions([code(`  ${flags}`), code(flags.replace(/ /g, '  ')), code(`${flags} `), code(`${flags}\n`)]))
+      .toEqual(['MIGRATE', 'MIGRATE', 'MIGRATE', 'MIGRATE']);
   });
 
   it('finds an item inside a text section, but not a code line that only looks like one', () => {

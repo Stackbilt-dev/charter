@@ -32,6 +32,7 @@ import { editedSessionStart, pointerTemplateFor } from './pointer-templates';
 import { splitPreflightBlock, withEditedBlocks, withoutPristineBlocks } from './preflight-block';
 import { discoverAgentConfigFiles, fileIdentity } from './adf-migrate';
 import { charterTemplateLines, isVendorFile, resolveVendorMode } from './adf-vendor';
+import { isGeneratedContextModule } from './generated-context';
 import type { ModeSource, VendorFile, VendorMode } from './adf-vendor';
 
 // ============================================================================
@@ -601,26 +602,26 @@ function applyMigrationToModule(
     const weight = items.some(i => i.classification.weight === 'load-bearing')
       ? 'load-bearing' as const
       : 'advisory' as const;
+    // The same item from two vendor files, or twice in one, is written once
+    const newItems = items.map(i => formatItemForAdf(i))
+      .filter((text, n, all) => !all.slice(0, n).some(earlier => isExactDuplicate(earlier, text)));
 
     if (!existingSection) {
-      const listItems = items.map(i => formatItemForAdf(i));
       ops.push({
         op: 'ADD_SECTION',
         key: sectionKey,
-        content: { type: 'list', items: listItems },
+        content: { type: 'list', items: newItems },
         weight,
       });
     } else if (existingSection.content.type === 'text') {
       const existingText = existingSection.content.value.trim();
-      const newItems = items.map(i => formatItemForAdf(i));
       ops.push({
         op: 'REPLACE_SECTION',
         key: sectionKey,
         content: { type: 'list', items: existingText ? [textSectionItem(existingText), ...newItems] : newItems },
       });
     } else {
-      for (const item of items) {
-        const formatted = formatItemForAdf(item);
+      for (const formatted of newItems) {
         // Dedup against existing content: only the same text, never a near-duplicate (#448)
         if (existingSection.content.type === 'list') {
           const isDup = existingSection.content.items.some(existing =>
@@ -753,6 +754,7 @@ function restorePointer(filePath: string, analysis: Pick<AnalysisResult, 'stayIt
  * Load and merge all .adf modules in aiDir into a single synthetic AdfDocument
  * for dedup checking. This ensures items previously routed to any domain module
  * (backend.adf, security.adf, etc.) are recognized as duplicates on re-injection.
+ * The generated context.adf is not the user's text, so it is left out (#448).
  */
 function loadAllAdfModules(aiDir: string): AdfDocument | undefined {
   if (!fs.existsSync(aiDir)) return undefined;
@@ -768,7 +770,9 @@ function loadAllAdfModules(aiDir: string): AdfDocument | undefined {
 
   for (const file of files) {
     try {
-      const doc = parseAdf(fs.readFileSync(path.join(aiDir, file), 'utf-8'));
+      const text = fs.readFileSync(path.join(aiDir, file), 'utf-8');
+      if (isGeneratedContextModule(file, text)) continue;
+      const doc = parseAdf(text);
       allSections.push(...doc.sections);
     } catch {
       // skip unparseable modules
