@@ -195,7 +195,7 @@ describe('a module the ADF parser rejects', { timeout: PREFLIGHT_TIMEOUT }, () =
 
 describe('an ON_DEMAND module the manifest lists but that cannot be read (#461)', { timeout: PREFLIGHT_TIMEOUT }, () => {
   it('read errors give a short reason by code, never the absolute path Node puts in the message', () => {
-    const err = (code: string) => Object.assign(new Error(`${code}: operation failed, open 'C:\Users\me\repo\.ai\billing.adf'`), { code });
+    const err = (code: string) => Object.assign(new Error(String.raw`${code}: operation failed, open 'C:\Users\me\repo\.ai\billing.adf'`), { code });
     expect(readFailureReason(err('ENOENT'))).toBe('not found');
     expect(readFailureReason(err('ENOTDIR'))).toBe('not found');
     expect(readFailureReason(err('EACCES'))).toBe('permission denied (EACCES)');
