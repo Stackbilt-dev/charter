@@ -57,8 +57,11 @@ const SEP = String.raw`[^\w${LINE_END}]+`;
 /** Up to six words between a verb and the contract surface it acts on, on the same line. */
 const NEAR = String.raw`(?:${SEP}\w+){0,6}${SEP}`;
 
-/** Verbs that turn a named contract surface into a contract break. */
-const BREAKING_VERB = String.raw`\b(?:renam(?:e|es|ed|ing)|remov(?:e|es|ed|ing|al)|drop(?:s|ped|ping)?|delet(?:e|es|ed|ing)|deprecat(?:e|es|ed|ing)|replac(?:e|es|ed|ing)|chang(?:e|es|ed|ing)|restructur(?:e|es|ed|ing)|reshap(?:e|es|ed|ing))\b`;
+/**
+ * Verbs that turn a named contract surface into a contract break. "changes" is
+ * left out: in commit text it is usually the noun ("evidence JSON changes").
+ */
+const BREAKING_VERB = String.raw`\b(?:renam(?:e|es|ed|ing)|remov(?:e|es|ed|ing|al)|drop(?:s|ped|ping)?|delet(?:e|es|ed|ing)|deprecat(?:e|es|ed|ing)|replac(?:e|es|ed|ing)|chang(?:e|ed|ing)|restructur(?:e|es|ed|ing)|reshap(?:e|es|ed|ing))\b`;
 
 /** Words that can follow a head noun without the noun modifying them. */
 const CONNECTIVE = String.raw`(?:and|or|of|to|in|into|for|from|when|with|on|instead|now|no|not|so|by|as|is|are|was|were)\b`;
@@ -116,34 +119,6 @@ const FLAG_RENAMED = new RegExp([
 /** An exit, status or return code named as a noun ("exit codes", "exitCode", "HTTP status code"). */
 const EXIT_CODE_NOUN = String.raw`\b(?:exit[- ]?(?:codes?|status(?:es)?)|(?:status|return)[- ]?codes?)${HEAD_END}`;
 
-/**
- * Programs and services whose exit or status codes this project reads but
- * does not define. An exit-code match next to one of them is not a contract
- * change: "git exits 128", "exit code of git 2.45", "status codes from GitHub
- * API", "exit 128 (git ls-tree HEAD failed)".
- */
-const OTHER_PROGRAM = String.raw`(?:git|npm|npx|pnpm|yarn|node|deno|bun|gh|github|gitlab|docker|podman|curl|wget|tsc|eslint|prettier|vitest|jest|bash|zsh|pwsh|powershell|python|pip|cargo|ssh|kubectl|terraform|wrangler|subprocess|child[ \t]+process(?:es)?|spawned[ \t]+process(?:es)?)`;
-
-/** The program right before the match: "git exits", "when git push exits", "npm's exit code". */
-const PROGRAM_BEFORE = new RegExp(String.raw`(?<![\w.-])\x60?${OTHER_PROGRAM}\x60?(?:'s)?(?:[ \t]+[^\s]+){0,2}?[ \t]+$`, 'i');
-
-/** The program or API the code belongs to, right after it: "code of git", "codes from the GitHub API", "128 (git". */
-const PROGRAM_AFTER = new RegExp(
-  String.raw`\b(?:codes?|status(?:es)?)[ \t]+(?:of|from)[ \t]+(?:the[ \t]+|an?[ \t]+)?\x60?(?:${OTHER_PROGRAM}\b|(?:[\w.-]+[ \t]+){0,2}apis?\b)|\d[ \t]*\([ \t]*\x60?${OTHER_PROGRAM}\b`,
-  'i',
-);
-
-/** Whether an exit-code match at `start`..`end` reads another program's code rather than changing this one's. */
-function readsOtherProgram(text: string, start: number, end: number): boolean {
-  const from = Math.max(0, start - 64);
-  let before = text.slice(from, start);
-  before = before.slice(before.search(/[^\n\r\u2028\u2029]*$/));
-  // A cut through a word would turn "legit" into "git".
-  if (from > 0 && before.length === start - from && /[\w.-]/.test(text[from - 1])) before = before.replace(/^[\w.-]+/, '');
-  const after = /^[^\n\r\u2028\u2029]{0,48}/.exec(text.slice(end, end + 48))?.[0] ?? '';
-  return PROGRAM_BEFORE.test(before) || PROGRAM_AFTER.test(text.slice(start, end) + after);
-}
-
 type ContractConcept = 'breaking' | 'json-output' | 'exit-code' | 'cli' | 'mcp' | 'exported' | 'response';
 
 /**
@@ -181,11 +156,21 @@ function nearVerb(noun: string): RegExp {
 }
 
 /**
- * The Conventional Commits breaking-change marker on any line, so a squashed
- * body line "* feat(cli)!: drop --json flag" counts: `feat!:`, `feat(cli)!:`,
- * `feat(a)(b)!:`, `feat(cli) !:`, `[skip ci] feat!:`, `- feat!:`.
+ * The Conventional Commits breaking-change marker on any line outside a ```
+ * fence, so a squashed body line "* feat(cli)!: drop --json flag" counts:
+ * `feat!:`, `feat(cli)!:`, `feat(a)(b)!:`, `feat(cli) !:`, `[skip ci] feat!:`,
+ * `- feat!:`. Only the Conventional Commits types count, so "TODO!:" and
+ * "Note!:" do not.
  */
-const BREAKING_MARKER = /^[ \t]*(?:[*-][ \t]+)?(?:\[[^\]\n\r]*\][ \t]*)*[a-z]+(?:\([^)\n\r]*\))*[ \t]*!:/gim;
+const BREAKING_MARKER = /^[ \t]*(?:[*-][ \t]+)?(?:\[[^\]\n\r]*\][ \t]*)*(?:feat|fix|refactor|perf|build|ci|chore|docs|style|test|revert)(?:\([^)\n\r]*\))*[ \t]*!:/gim;
+
+/** A fenced code block, to the closing fence or the end of the text. */
+const FENCED_BLOCK = /^[ \t]*```[^\n]*\n[\s\S]*?(?:^[ \t]*```|(?![\s\S]))/gm;
+
+/** The text with fenced code blocks blanked out, offsets unchanged. */
+function withoutFences(text: string): string {
+  return text.includes('```') ? text.replace(FENCED_BLOCK, block => block.replace(/[^\n]/g, ' ')) : text;
+}
 
 /**
  * The Conventional Commits footer token: uppercase, at the start of a line
@@ -198,11 +183,12 @@ const BREAKING_FOOTER = /^[ \t]*BREAKING[ -]CHANGES?:/gm;
 interface ContractPattern {
   label: string;
   concept: ContractConcept;
-  /** Global, so the search can go on past a match that reads another program's exit code. */
   pattern: RegExp;
   requires?: RegExp;
   /** The pattern comes from `nearVerb` and captures the noun. */
   verbBound?: boolean;
+  /** Read the text with fenced code blocks blanked out. */
+  unfenced?: boolean;
 }
 
 /** "feat(mcp): …", "fix(serve,mcp): …": a commit scoped to the MCP server, where "tool" means an MCP tool. */
@@ -210,8 +196,8 @@ const MCP_SCOPE = /^[ \t]*[a-z]+\((?:[\w-]+,[ \t]*)*mcp(?:,[ \t]*[\w-]+)*\)/i;
 
 /** Explicit breaking-change markers; they also lift the non-behaviour commit-type skip. */
 const BREAKING_CONTRACTS: ReadonlyArray<ContractPattern> = [
-  { label: 'conventional-commit breaking marker (type!:)', concept: 'breaking', pattern: BREAKING_MARKER },
-  { label: 'BREAKING CHANGE footer', concept: 'breaking', pattern: BREAKING_FOOTER },
+  { label: 'conventional-commit breaking marker (type!:)', concept: 'breaking', pattern: BREAKING_MARKER, unfenced: true },
+  { label: 'BREAKING CHANGE footer', concept: 'breaking', pattern: BREAKING_FOOTER, unfenced: true },
 ];
 
 const CONTRACT_PATTERNS: ReadonlyArray<ContractPattern> = [
@@ -250,10 +236,11 @@ const CONTRACT_PATTERNS: ReadonlyArray<ContractPattern> = [
   },
   {
     // "exit code 2", "exit status 2 on usage errors", "the exit code is now 2",
-    // "exit code for usage errors is 2, not 1", "exitCode = 2", "exit code to 2".
+    // "exit code for usage errors is 2, not 1", "exitCode = 2", "exit code to 2";
+    // not "log exit code in 2 places".
     label: 'exit code with a number',
     concept: 'exit-code',
-    pattern: /\bexit[- ]?(?:codes?|status(?:es)?)(?:[ \t]+[a-z]+){0,4}(?:[ \t]*[=:])?[ \t]*\d+\b/gi,
+    pattern: /\bexit[- ]?(?:codes?|status(?:es)?)(?:(?:[ \t]+[a-z][\w-]*){0,4}[ \t]+(?:is|are|to|of|now|becomes?|was|from))?(?:[ \t]*[=:])?[ \t]*\d+\b/gi,
   },
   {
     label: 'MCP tool output',
@@ -289,29 +276,25 @@ const BREAKING_VERB_RE = new RegExp(BREAKING_VERB, 'i');
 const NON_BEHAVIOUR_TYPE = /^\s*(?:(docs|test|tests|style|ci)(?:\([^)\n]*\))?|((?:chore|build)\(deps(?:-dev)?\))):/i;
 
 /**
- * The first match of a contract pattern that counts, as the span of the
- * contract surface it names. An exit-code match next to another program's
- * name is skipped, and the search goes on.
+ * The first match of a contract pattern, as the span of the contract surface
+ * it names. `unfenced` is the text with fenced code blocks blanked out.
  */
 function findContract(
-  { pattern, concept, verbBound }: ContractPattern,
+  { pattern, verbBound, unfenced: readUnfenced }: ContractPattern,
   text: string,
+  unfenced: string,
 ): { start: number; end: number } | null {
   pattern.lastIndex = 0;
-  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
-    const start = match.index;
-    const end = start + match[0].length;
-    if (match[0].length === 0) pattern.lastIndex++;
-    if (concept === 'exit-code' && readsOtherProgram(text, start, end)) continue;
-    pattern.lastIndex = 0;
-    if (!verbBound) return { start, end };
-    // Group 1 ends the `verb … noun` alternative; group 2 starts the `noun … verb` one.
-    return match[1] !== undefined
-      ? { start: end - match[1].length, end }
-      : { start, end: start + (match[2] ?? match[0]).length };
-  }
+  const match = pattern.exec(readUnfenced ? unfenced : text);
   pattern.lastIndex = 0;
-  return null;
+  if (!match) return null;
+  const start = match.index;
+  const end = start + match[0].length;
+  if (!verbBound) return { start, end };
+  // Group 1 ends the `verb … noun` alternative; group 2 starts the `noun … verb` one.
+  return match[1] !== undefined
+    ? { start: end - match[1].length, end }
+    : { start, end: start + (match[2] ?? match[0]).length };
 }
 
 /** Where a cross-cutting or contract signal matched, and which concept it stands for. */
@@ -388,14 +371,15 @@ export function heuristicClassify(subject: string): {
   const crossCuttingCount = hits.length;
 
   const nonBehaviour = NON_BEHAVIOUR_TYPE.exec(subject);
-  const breaking = nonBehaviour !== null && BREAKING_CONTRACTS.some(contract => findContract(contract, subject) !== null);
+  const unfenced = withoutFences(subject);
+  const breaking = nonBehaviour !== null && BREAKING_CONTRACTS.some(contract => findContract(contract, subject, unfenced) !== null);
   const skipContract = nonBehaviour !== null && !breaking;
   const hasVerb = BREAKING_VERB_RE.test(subject);
   let skipped = false;
   for (const contract of CONTRACT_PATTERNS) {
     const { label, concept, requires } = contract;
     if (requires && (!hasVerb || !requires.test(subject))) continue;
-    const span = findContract(contract, subject);
+    const span = findContract(contract, subject, unfenced);
     if (!span) continue;
     if (skipContract) {
       skipped = true;

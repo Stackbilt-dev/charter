@@ -100,8 +100,17 @@ describe('heuristicClassify contract changes (#446)', () => {
     ['fix(cli): exit status 2 on usage errors', 'exit code with a number'],
     ['fix: use exit code 2 for usage errors', 'exit code with a number'],
     ['fix: change HTTP status code for missing tenant', 'breaking verb + exit code'],
-    // another program named elsewhere on the line does not hide this one's exit code
+    // a program named near the exit wording does not hide this one's exit code (#446 round 5)
     ['fix(cli): exit 2 instead of 1 when git exits 128', 'exit with a code'],
+    ['fix(cli): `npx charter doctor` exits 1 on WARN', 'exit with a code'],
+    ['fix(cli): pnpm charter validate exits 2', 'exit with a code'],
+    ['fix(cli): under GitHub Actions exit 1 on drift', 'exit with a code'],
+    ['fix(hook): git hook exits 1 on violations', 'exit with a code'],
+    ['fix(cli): exit 2 instead of 1 (git-style)', 'exit with a code'],
+    ['fix(cli): on node 18 exit 1 instead of crashing', 'exit with a code'],
+    ['fix(cli): in docker exit 2 when the socket is missing', 'exit with a code'],
+    ['fix(cli): exit code of git-hook mode is now 2', 'exit code with a number'],
+    ['feat(cli): drop exit code 3 (git)', 'exit code with a number'],
     ['fix(cli): exit 2 when git is dirty', 'exit with a code'],
     // the noun first, the verb after
     ['adf evidence JSON renames verdict to status', 'breaking verb + JSON'],
@@ -173,6 +182,20 @@ describe('heuristicClassify contract changes (#446)', () => {
   });
 
   it.each([
+    // a breaking marker and the surface it breaks are two concepts
+    ['feat(cli)!: rename --ci', 'HIGH'],
+    // an exit code and JSON output are two concepts
+    ['change exit code in JSON output', 'HIGH'],
+    // the marker alone, or one surface alone, is one
+    ['feat(cli)!: x', 'MEDIUM'],
+    ['feat(cli): rename --ci', 'MEDIUM'],
+  ])('scores %j as %s: confidence counts distinct concepts', (subject, confidence) => {
+    const result = heuristicClassify(subject);
+    expect(result.suggestedClass).toBe('CROSS_CUTTING');
+    expect(result.confidence).toBe(confidence);
+  });
+
+  it.each([
     // cross-cutting words between a verb and its contract noun are still independent signals
     'fix: remove auth and database fields from evidence JSON',
     'change api response schema',
@@ -220,7 +243,40 @@ describe('heuristicClassify contract changes (#446)', () => {
     ['test: rename fixtures\n\nBREAKING CHANGE: exits 2 on bad input', 'exit with a code'],
     ['chore(deps): bump x\n\n* feat(cli)!: drop --json flag', 'breaking verb + CLI flag'],
     ['docs: x\n\n    BREAKING CHANGE: drop --json', '--format json / --json'],
+    ['docs: fix typo\n\n```\nfeat!: example\n```\nfeat!: real', 'conventional-commit breaking marker (type!:)'],
   ])('still raises a non-behaviour commit with a breaking marker: %j', (subject, label) => {
+    const result = heuristicClassify(subject);
+    expect(result.suggestedClass).toBe('CROSS_CUTTING');
+    expect(result.signals).toContain(`Contract pattern: ${label}`);
+  });
+
+  it.each([
+    ['docs: explain exit codes\n\nNote!: read twice', 'LOCAL'],
+    ['test: add cases\n\nTODO!: cover windows', 'LOCAL'],
+    ['docs: x\n\nWARNING!: do not merge', 'LOCAL'],
+    ['docs: x\n\nhttp!: x', 'LOCAL'],
+    ['docs: fix typo\n\n```\nfeat!: example\n```', 'SURFACE'],
+    ['docs: fix typo\n\n```\nfeat!: example', 'SURFACE'],
+  ])('does not take %j as a breaking marker (stays %s)', (subject, expected) => {
+    const result = heuristicClassify(subject);
+    expect(result.suggestedClass).toBe(expected);
+    expect(result.signals.some(s => s.startsWith('Contract pattern:'))).toBe(false);
+  });
+
+  it.each([
+    // Known false hits, kept on purpose: a false CROSS_CUTTING costs a review,
+    // a false LOCAL lets a break through. Another program's exit code:
+    ['fix: retry when git exits 128', 'exit with a code'],
+    ['fix: surface stderr when git exits non-zero', 'exit with a code'],
+    ['fix: npm exits 1 on audit warnings, ignore it', 'exit with a code'],
+    ['fix: handle exit code 128 from git', 'exit code with a number'],
+    ['fix: handle exit status 128 of git', 'exit code with a number'],
+    ['fix: handle changed exit code of git 2.45', 'breaking verb + exit code'],
+    ['fix: x\n\nThe walk stopped with exit 128 (git ls-tree HEAD failed: not a tree)', 'exit with a code'],
+    // exit codes described rather than changed, and a flag that ends a build command
+    ['feat: document exit codes 0, 1 and 2', 'exit code with a number'],
+    ['chore: remove --frozen-lockfile', 'CLI flag renamed or removed'],
+  ])('raises the known false hit %j (via %s)', (subject, label) => {
     const result = heuristicClassify(subject);
     expect(result.suggestedClass).toBe('CROSS_CUTTING');
     expect(result.signals).toContain(`Contract pattern: ${label}`);
@@ -266,19 +322,18 @@ describe('heuristicClassify contract changes (#446)', () => {
     ['fix: handle malformed JSON responses from backends', 'LOCAL'],
     ['fix: response body parsing', 'LOCAL'],
     ['handle response body', 'LOCAL'],
-    // reading someone else's exit or status code is not changing ours
+    // a code named without a change verb or a number is read, not changed
     ['fix: handle non-zero exit code from git', 'LOCAL'],
     ['fix: check return code of spawned process', 'LOCAL'],
     ['fix(git): read exit status of git log', 'LOCAL'],
     ['fix: log status code on fetch failure', 'LOCAL'],
-    ['fix: retry when git exits 128', 'LOCAL'],
-    ['fix: surface stderr when git exits non-zero', 'LOCAL'],
-    ['fix: npm exits 1 on audit warnings, ignore it', 'LOCAL'],
-    ['fix: pnpm test exits 1 on Windows', 'LOCAL'],
-    ['fix: handle changed exit code of git 2.45', 'LOCAL'],
-    // CROSS_CUTTING through the older `api` pattern only
-    ['fix: handle changed status codes from GitHub API', 'CROSS_CUTTING'],
-    ['fix: x\n\nThe walk stopped with exit 128 (git ls-tree HEAD failed: not a tree)', 'LOCAL'],
+    // a number that is not the exit code
+    ['fix: log exit code in 2 places', 'LOCAL'],
+    ['fix: show exit code and stderr for 3 retries', 'LOCAL'],
+    ['fix(ui): show exit code in 2 columns', 'LOCAL'],
+    // "changes" is the noun here, not the verb
+    ['evidence JSON changes', 'LOCAL'],
+    ['fix: changes to the exit code docs', 'LOCAL'],
     // "exported", "subcommand" and "MCP tool" as modifiers, not the thing changed
     ['fix(report): exported CSV drops header row', 'LOCAL'],
     ['refactor: rename non-exported helper', 'SURFACE'],
@@ -386,7 +441,7 @@ describe('heuristicClassify runs in linear time (#446)', () => {
     'mcp', 'MCP tool', 'json', '--json', '--format', 'rename', 'remove', 'drop', 'change',
     'field', 'key in', 'exit', 'exits with', 'exit code', 'response', 'output', 'public',
     'exported', 'cli', 'flag', 'option', '--ci', 'subcommand', 'BREAKING CHANGE', 'feat(cli',
-    'git exits', 'exit 1 (git', '[skip ci]', '--a is now', 'tsconfig',
+    'git exits', 'exit 1 (git', '[skip ci]', '--a is now', 'tsconfig', '```', 'exit code is',
   ];
   const fillers = ['-', ' ', '\n', '\t', '`', '- ', 'a-', '--', 'json ', 'rename ', 'drop --x ', '(', '[a]'];
 
@@ -432,6 +487,9 @@ describe('heuristicClassify runs in linear time (#446)', () => {
     ['git exits 1… (99,000 chars)', 'git exits 1 '.repeat(8250)],
     ['exit 1 (git… (99,000 chars)', 'exit 1 (git\n'.repeat(8250)],
     ['* feat!: x… (99,000 chars)', '* feat!: x\n'.repeat(9000)],
+    ['```… (99,000 chars)', '```\n'.repeat(24750)],
+    ['an open fence then 99,000 chars', 'docs: x\n\n```\n' + 'feat!: x\n'.repeat(11000)],
+    ['exit code a a a… (99,000 chars)', 'exit code a a a a '.repeat(5500)],
     ['a 65,536-character body (the GitHub PR-body cap)', ('feat: x\n\n' + phrase.repeat(Math.ceil(65536 / phrase.length))).slice(0, 65536)],
   ])(`classifies %s in under ${BOUND_MS} ms`, (_name, input) => {
     heuristicClassify('warm up the regex engine');
