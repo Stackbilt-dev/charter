@@ -426,5 +426,58 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
       expect(m.status, m.stderr).toBe(0);
       expect(modeOf('.githooks/pre-commit')).toBe('100755');
     });
+
+    it('--merge commits the mode the merge produced: hook only on the other side', () => {
+      git('checkout', '-q', '-b', 'nohook');
+      git('rm', '-q', '.githooks/pre-commit');
+      git('commit', '-q', '-m', 'chore: drop hook', '--no-verify');
+      git('checkout', '-q', 'main');
+      writeFile('main.txt', 'main\n');
+      git('add', 'main.txt');
+      git('commit', '-q', '-m', 'feat: main', '--no-verify');
+      git('checkout', '-q', 'nohook');
+      git('merge', '-q', '--no-ff', '--no-commit', '-s', 'ours', 'main');
+      git('checkout', 'main', '--', '.githooks/pre-commit');
+      fs.chmodSync(path.join(repo, '.githooks', 'pre-commit'), 0o644);
+      const r = runScript('--merge', '-m', 'merge: main into nohook');
+      expect(r.status, r.stderr).toBe(0);
+      expect(modeOf('.githooks/pre-commit')).toBe('100644');
+    });
+
+    it('--merge commits the mode the merge produced: the other side made it 100644', () => {
+      git('checkout', '-q', '-b', 'exec');
+      git('update-index', '--chmod=+x', '.githooks/pre-commit');
+      git('commit', '-q', '-m', 'chore: hook executable', '--no-verify');
+      git('checkout', '-q', '-b', 'plain');
+      git('update-index', '--chmod=-x', '.githooks/pre-commit');
+      git('commit', '-q', '-m', 'chore: hook not executable', '--no-verify');
+      git('checkout', '-q', 'exec');
+      writeFile('exec.txt', 'exec\n');
+      git('add', 'exec.txt');
+      git('commit', '-q', '-m', 'feat: exec', '--no-verify');
+      git('merge', '-q', '--no-ff', '--no-commit', 'plain');
+      expect(git('ls-files', '-s', '--', '.githooks/pre-commit').split(' ')[0]).toBe('100644');
+      const r = runScript('--merge', '-m', 'merge: plain into exec');
+      expect(r.status, r.stderr).toBe(0);
+      expect(modeOf('.githooks/pre-commit')).toBe('100644');
+    });
+
+    it('makes the first commit of a repo with no HEAD yet', () => {
+      const fresh = fs.mkdtempSync(path.join(os.tmpdir(), 'smart-commit-unborn-'));
+      try {
+        const g = (...args: string[]) => spawnSync('git', args, { cwd: fresh, encoding: 'utf-8', env: ENV });
+        g('init', '-q', '-b', 'main');
+        g('config', 'commit.gpgsign', 'false');
+        fs.mkdirSync(path.join(fresh, '.githooks'));
+        fs.writeFileSync(path.join(fresh, '.githooks', 'pre-commit'), '#!/usr/bin/env bash\nexit 0\n');
+        fs.writeFileSync(path.join(fresh, 'a.txt'), 'a\n');
+        const r = runScriptIn(fresh, '-m', 'chore: first');
+        expect(r.status, r.stderr).toBe(0);
+        expect(g('rev-list', '--count', 'HEAD').stdout.trim()).toBe('1');
+        expect(g('diff', '--cached', '--name-only').stdout.trim()).toBe('');
+      } finally {
+        fs.rmSync(fresh, { recursive: true, force: true });
+      }
+    });
   });
 });

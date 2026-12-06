@@ -142,36 +142,44 @@ if [[ ! -f ".githooks/pre-commit" ]]; then
   exit 1
 fi
 
+HOOK=.githooks/pre-commit
+
+# The hook's mode as the index holds it before the chmod below: HEAD's, or a
+# merge's result. With a merge conflict in the hook (no stage 0), 100644 when
+# every side that has it tracks it as 100644. Empty when it isn't tracked.
+# Reads only the index, so an unborn HEAD is fine.
+hook_intended_mode() {
+  local entries
+  entries="$(git ls-files -s -- "$HOOK" 2>/dev/null || true)"
+  [[ -n "$entries" ]] || return 0
+  awk '
+    { split($0, f, /[ \t]/); mode[f[3]] = f[1] }
+    END {
+      if ("0" in mode) { print mode["0"]; exit }
+      out = "100644"
+      for (s in mode) if (s != "1" && mode[s] != "100644") out = mode[s]
+      print out
+    }' <<<"$entries"
+}
+HOOK_INTENDED_MODE="$(hook_intended_mode)"
+
 # Git skips a hook that isn't executable. Where the filesystem tracks modes and
 # the hook is tracked as 100644, this leaves a mode-only change in the work
-# tree on this and every later run; it is excluded from commits below.
-chmod +x .githooks/pre-commit 2>/dev/null || true
+# tree on this and every later run; it is kept out of commits below.
+chmod +x "$HOOK" 2>/dev/null || true
 
 # Plain UTF-8 paths in listings (core.quotePath would C-quote them).
 gitq() {
   git -c core.quotePath=false "$@"
 }
 
-HOOK=.githooks/pre-commit
-
-# The hook's mode in <rev>, or nothing if it isn't there.
-hook_mode_in() {
-  git ls-tree "$1" -- "$HOOK" 2>/dev/null | cut -d' ' -f1
-}
-
 # After staging: if the hook is staged as executable only because of the chmod
-# above (HEAD, and MERGE_HEAD during a merge, track it as 100644 or not at
-# all), stage it with its tracked mode again. Its content is kept.
+# above, stage it with the mode the index held before it. Its content is kept.
 restore_hook_index_mode() {
-  local staged head theirs
-  staged="$(git ls-files -s -- "$HOOK" | cut -d' ' -f1)"
+  local staged
+  [[ "$HOOK_INTENDED_MODE" == '100644' ]] || return 0
+  staged="$(git ls-files -s -- "$HOOK" 2>/dev/null | cut -d' ' -f1 || true)"
   [[ "$staged" == '100755' ]] || return 0
-  head="$(hook_mode_in HEAD)"
-  [[ "$head" == '100644' ]] || return 0
-  if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
-    theirs="$(hook_mode_in MERGE_HEAD)"
-    [[ -z "$theirs" || "$theirs" == '100644' ]] || return 0
-  fi
   git update-index --chmod=-x -- "$HOOK"
 }
 
@@ -236,7 +244,7 @@ if [[ -n "${CANDIDATE[$HOOK]:-}" ]] \
   && git -c core.fileMode=false diff --quiet -- "$HOOK"; then
   unset 'CANDIDATE[$HOOK]'
   echo "Not committing $HOOK: only its mode differs (made executable so it can run)."
-  echo "  To track it as executable: git update-index --chmod=+x $HOOK, then commit that."
+  echo "  To track it as executable, stage that with git update-index --chmod=+x $HOOK and commit it with git (this script commits only unstaged changes)."
 fi
 
 if [[ "${#CANDIDATE[@]}" -eq 0 ]]; then
