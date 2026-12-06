@@ -49,7 +49,7 @@ const CROSS_CUTTING_PATTERNS = [
  */
 
 /** Line terminators; a separator never crosses one. */
-const LINE_END = String.raw`\n\r  `;
+const LINE_END = String.raw`\n\r\u2028\u2029`;
 
 /** A separator between two words on one line. */
 const SEP = String.raw`[^\w${LINE_END}]+`;

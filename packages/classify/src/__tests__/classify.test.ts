@@ -151,7 +151,7 @@ describe('heuristicClassify contract changes (#446)', () => {
     ['feat: drop verdict\n\nBREAKING-CHANGE: verdict removed', 'BREAKING CHANGE footer'],
     ['feat: drop verdict\n\nBREAKING CHANGES: verdict removed', 'BREAKING CHANGE footer'],
     ['feat: drop verdict\n\n    BREAKING CHANGE: verdict removed', 'BREAKING CHANGE footer'],
-    // a footer or marker counts on every line, whatever code fences are around it (#446 rounds 5 and 6)
+    // a footer or marker counts on every line, code blocks included (#446 rounds 5 and 6)
     ['fix(cli): tidy\n\n```charter classify --ci``` now exits\n\nBREAKING CHANGE: --ci renamed to --check', 'BREAKING CHANGE footer'],
     ['fix(cli): tidy\n\n````\n```\ninner\n````\n\nBREAKING CHANGE: --ci renamed', 'BREAKING CHANGE footer'],
     ['fix(cli): tidy\n\n```js\nx\n```bash\nmore\n```\n\nBREAKING CHANGE: --ci renamed', 'BREAKING CHANGE footer'],
@@ -522,9 +522,9 @@ describe('heuristicClassify runs in linear time (#446)', () => {
     ['exit 1 (git… (99,000 chars)', 'exit 1 (git\n'.repeat(8250)],
     ['* feat!: x… (99,000 chars)', '* feat!: x\n'.repeat(9000)],
     ['```… (99,000 chars)', '```\n'.repeat(24750)],
-    ['an open fence then 99,000 chars', 'docs: x\n\n```\n' + 'feat!: x\n'.repeat(11000)],
-    ['~~~ fences… (99,000 chars)', 'docs: x\n\n' + '~~~~\n~~~\nfeat!: x\n'.repeat(5500)],
-    ['a 99,000-character fence opener line', 'docs: x\n\n' + '`'.repeat(99000)],
+    ['``` then 11,000 feat!: lines (99,000 chars)', 'docs: x\n\n```\n' + 'feat!: x\n'.repeat(11000)],
+    ['~~~~ and ~~~ lines… (99,000 chars)', 'docs: x\n\n' + '~~~~\n~~~\nfeat!: x\n'.repeat(5500)],
+    ['a 99,000-character run of backticks', 'docs: x\n\n' + '`'.repeat(99000)],
     ['exit code a a a… (99,000 chars)', 'exit code a a a a '.repeat(5500)],
     ['a 65,536-character body (the GitHub PR-body cap)', ('feat: x\n\n' + phrase.repeat(Math.ceil(65536 / phrase.length))).slice(0, 65536)],
   ])(`classifies %s in under ${BOUND_MS} ms`, (_name, input) => {
