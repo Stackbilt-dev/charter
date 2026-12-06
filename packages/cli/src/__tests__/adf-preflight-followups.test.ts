@@ -323,6 +323,55 @@ describe('2. .ai/ one level below the git root (#460)', () => {
     expect(runJson(['--files', 'src/billing/new.ts', '--ai-dir', aiDir]).keywords).toEqual(['web', 'billing', 'new']);
   }, 30_000);
 
+  it('a cwd above the git root: a path that reaches into the repo is read as that file (flat and nested, CLI and MCP)', () => {
+    const above = tempDir('charter-460-above-');
+    const pinnedFile = (r: { contract?: unknown }) => (r.contract as { files: Array<{ file: string }> }).files[0].file;
+    const layouts: Array<[string, string, string]> = [
+      // [label, project dir relative to `above`, repo-relative prefix]
+      ['flat', 'repo', ''],
+      ['nested', path.join('mono', 'apps', 'web'), 'apps/web/'],
+    ];
+    for (const [layout, projectRel, prefix] of layouts) {
+      const gitRoot = path.join(above, projectRel.split(path.sep)[0]);
+      fs.mkdirSync(gitRoot, { recursive: true });
+      execFileSync('git', ['init', '-q'], { cwd: gitRoot, stdio: 'ignore' });
+      const project = path.join(above, projectRel);
+      writeProject(project);
+      process.chdir(project);
+      const reference = runJson(['--files', 'src/billing/ledger.ts']);
+      expect(values(reference.ceilings), layout).toHaveLength(1);
+
+      process.chdir(above);
+      const spelled = (f: string) => [projectRel.split(path.sep).join('/'), f].join('/');
+      const aiRel = spelled('.ai');
+      for (const [file, label] of [['src/billing/ledger.ts', `${prefix}src/billing/ledger.ts`], ['src/billing/new.ts', `${prefix}src/billing/new.ts`]]) {
+        const cli = runJson(['--files', spelled(file), '--ai-dir', aiRel]);
+        const mcp = resolveProjectContext(path.join(project, '.ai'), undefined, [spelled(file)]);
+        expect.soft(pinnedFile(cli), `${layout} CLI ${file}`).toBe(label);
+        expect.soft(pinnedFile(mcp.preflight ?? {}), `${layout} MCP ${file}`).toBe(label);
+        expect.soft(mcp.keywords, `${layout} ${file}`).toEqual(cli.keywords);
+        expect.soft(cli.keywords, `${layout} ${file}`).not.toContain('repo');
+        expect.soft(cli.keywords, `${layout} ${file}`).not.toContain('mono');
+        if (file === 'src/billing/ledger.ts') {
+          expect.soft(cli.keywords).toEqual(reference.keywords);
+          expect.soft(cli.ceilings, `${layout} CLI`).toEqual(reference.ceilings);
+          expect.soft(mcp.preflight?.ceilings, `${layout} MCP`).toEqual(reference.ceilings);
+        }
+      }
+    }
+  }, 30_000);
+
+  it('a new top-level file from a cwd outside the repo is read under the .ai/ parent', () => {
+    const { project } = nestedRepo();
+    const aiDir = path.join(project, '.ai');
+    // README.md exists nowhere: neither at the git root nor in apps/web.
+    process.chdir(tempDir('charter-460-other-readme-'));
+    const mcp = resolveProjectContext(aiDir, undefined, ['README.md']);
+    expect((mcp.preflight?.contract.files ?? [])[0]?.file).toBe('apps/web/README.md');
+    expect(mcp.keywords).toContain('web');
+    expect(runJson(['--files', 'README.md', '--ai-dir', aiDir]).keywords).toEqual(mcp.keywords);
+  });
+
   it('an --ai-dir reached through a junction or symlink shows locations relative to the git root', (ctx) => {
     const real = tempDir('charter-460-real-');
     execFileSync('git', ['init', '-q'], { cwd: real, stdio: 'ignore' });

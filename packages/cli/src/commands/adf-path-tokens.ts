@@ -122,9 +122,11 @@ function canonicalPath(p: string): string {
  * that holds its first segment when `cwd` does not
  * (`packages/adf/src/new-file.ts` from `packages/cli`); it may also be a new
  * file under `cwd`, which `relativizeFileReadings` reports as a second
- * reading. When `cwd` itself is outside the root, it is ignored: the path is
- * read from `project`, else the root, where it (or its first segment)
- * exists, and from `project` otherwise (unless it climbs out with `../`).
+ * reading. When `cwd` itself is outside the root, a path that resolves from
+ * it into the root (from a directory above the repo) is read that way;
+ * otherwise `cwd` is ignored: the path is read from `project`, else the
+ * root, where it (or its first segment) exists, and from `project` otherwise
+ * (unless it climbs out with `../`).
  */
 export function relativizeFilePath(filePath: string, root: string, cwd: string = root, project: string = root): string | null {
   return relativizeFileReadings(filePath, root, cwd, project)[0] ?? null;
@@ -167,16 +169,20 @@ export function relativizeFileReadings(filePath: string, root: string, cwd: stri
   const first = filePath.split(/[\\/]+/).find(s => s && s !== '.');
   const startsAt = (base: string): boolean => first !== undefined && first !== '..' && fs.existsSync(flavor.resolve(base, first));
 
+  const fromCwd = flavor.resolve(cwd, filePath);
   if (fromRoot(cwd) === null) {
-    // A cwd outside the repo (an MCP server started elsewhere) says nothing
-    // about which file is meant, even when it holds the same path (#460):
-    // read it from the `.ai/` parent, else the root, where it exists or
-    // where its first segment does; otherwise from the `.ai/` parent.
+    // From a cwd above the root, a path that reaches into it means that file.
+    const rel = clean(fromRoot(fromCwd));
+    if (rel !== null) return [rel];
+    // A path that resolves outside the repo from a cwd outside it (an MCP
+    // server started elsewhere) says nothing about which file is meant, even
+    // when that cwd holds the same path (#460): read it from the `.ai/`
+    // parent, else the root, where it exists or where its first segment
+    // does; otherwise from the `.ai/` parent.
     const base = (native ? bases.find(b => fs.existsSync(under(b))) ?? bases.find(startsAt) : undefined) ?? project;
     return list(clean(fromRoot(under(base))));
   }
 
-  const fromCwd = flavor.resolve(cwd, filePath);
   if (native && !fs.existsSync(fromCwd)) {
     const existing = bases.find(b => fs.existsSync(under(b)));
     if (existing !== undefined) {
