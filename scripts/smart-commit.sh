@@ -149,54 +149,71 @@ gitq() {
   git -c core.quotePath=false "$@"
 }
 
-# Git skips a hook that isn't executable. Make it executable only while
-# `git commit` runs, and put its mode back right after (and on any exit), so
-# the script stages files before its own chmod and the work tree keeps the
-# user's modes. A marker in the git dir records the chmod, so a run killed
-# mid-commit (SIGKILL, a tool timeout) is undone by the next run.
-HOOK_MARK="$(git rev-parse --git-dir)/smart-commit-hook-exec"
-HOOK_MADE_EXEC=0
-hook_exec_on() {
-  [[ ! -x "$HOOK" ]] || return 0
-  : > "$HOOK_MARK"
-  if chmod +x "$HOOK" 2>/dev/null; then
-    # Set whenever chmod succeeded: on a noexec mount -x stays false, but the
-    # mode bit still changed and must be put back.
-    HOOK_MADE_EXEC=1
+# Git skips a hook that isn't executable. Rather than chmod the hook (a mode
+# change in the work tree, which staging could then commit), a hook without its
+# exec bit runs through executable wrappers in the git dir, for that commit
+# only: `git -c core.hooksPath=<wrapper dir> commit`. The work tree is never
+# touched, so nothing can be left behind in it.
+HOOK_DIR=.githooks
+hook_has_exec_bit() {
+  # The mode bit itself: -x is false on a noexec mount even when it is set.
+  [[ -n "$(find "$HOOK" -maxdepth 0 -perm -u=x 2>/dev/null)" ]]
+}
+HOOK_WRAP_DIR=''
+make_hook_wrappers() {
+  local hook name first interp
+  HOOK_WRAP_DIR="$(mktemp -d "$(git rev-parse --git-dir)/smart-commit-hooks.XXXXXX")"
+  for hook in "$HOOK_DIR"/*; do
+    [[ -f "$hook" ]] || continue
+    name="$(basename -- "$hook")"
+    first=''
+    IFS= read -r first < "$hook" || true
+    first="${first%$'\r'}"
+    interp='sh'
+    if [[ "$first" == '#!'* ]]; then
+      interp="${first:2}"
+    fi
+    # Run by the bash running this script; %q quotes the hook's path for it.
+    {
+      printf '#!%s\n' "$BASH"
+      printf 'exec %s %q "$@"\n' "$interp" "$(pwd)/$hook"
+    } > "$HOOK_WRAP_DIR/$name"
+    chmod +x "$HOOK_WRAP_DIR/$name"
+  done
+}
+remove_hook_wrappers() {
+  if [[ -n "$HOOK_WRAP_DIR" ]]; then
+    rm -rf -- "$HOOK_WRAP_DIR"
+    HOOK_WRAP_DIR=''
+  fi
+}
+trap remove_hook_wrappers EXIT
+commit_with_hook() {
+  local rc=0
+  if hook_has_exec_bit; then
+    git commit "$@" || rc=$?
   else
-    rm -f "$HOOK_MARK"
+    make_hook_wrappers
+    git -c core.hooksPath="$HOOK_WRAP_DIR" commit "$@" || rc=$?
+    remove_hook_wrappers
   fi
+  return "$rc"
 }
-hook_exec_off() {
-  if [[ "$HOOK_MADE_EXEC" -eq 1 ]]; then
-    chmod -x "$HOOK" 2>/dev/null || true
-    HOOK_MADE_EXEC=0
-  fi
-  rm -f "$HOOK_MARK"
-}
-if [[ -e "$HOOK_MARK" ]]; then
-  chmod -x "$HOOK" 2>/dev/null || true
-  rm -f "$HOOK_MARK"
-  echo "Put back $HOOK's mode: an earlier run stopped while it was made executable."
-fi
-trap hook_exec_off EXIT
 
-# The hook's mode differs from HEAD's but its content doesn't: say so, since an
-# older version of this script left it executable on every run.
+# The hook's mode differs from HEAD's but its content doesn't, so the commit
+# changes its mode: say so, since older versions of this script ran chmod +x on
+# it every run and left that behind.
 note_hook_mode_change() {
   git rev-parse -q --verify HEAD >/dev/null || return 0
   git ls-files --error-unmatch -- "$HOOK" >/dev/null 2>&1 || return 0
   git -c core.fileMode=false diff HEAD --quiet -- "$HOOK" 2>/dev/null || return 0
   ! git diff HEAD --quiet -- "$HOOK" 2>/dev/null || return 0
-  echo "Note: $HOOK's mode differs from HEAD (content unchanged), so this commit changes it."
-  echo "  If an earlier smart-commit.sh left it executable and you want it unchanged, run: chmod -x $HOOK"
-}
-commit_with_hook() {
-  local rc=0
-  hook_exec_on
-  git commit "$@" || rc=$?
-  hook_exec_off
-  return "$rc"
+  if hook_has_exec_bit; then
+    echo "Note: $HOOK is executable on disk but not in HEAD (content unchanged), so this commit makes it 100755."
+    echo "  Older versions of this script left it executable: to keep it 100644, run chmod -x $HOOK and commit again."
+  else
+    echo "Note: $HOOK is not executable on disk but is in HEAD (content unchanged), so this commit makes it 100644."
+  fi
 }
 
 if [[ "$MERGE" -eq 1 ]]; then
