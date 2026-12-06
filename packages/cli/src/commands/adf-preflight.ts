@@ -28,7 +28,7 @@ export interface BindingRule {
   line: number;
 }
 
-/** A resolved on-demand module the ADF parser rejected; its rules are unknown. */
+/** A resolved on-demand module that is missing, unreadable or rejected by the ADF parser; its rules are unknown. */
 export interface UnreadableModule {
   module: string;
   file: string;
@@ -132,9 +132,10 @@ export interface ModuleRules {
  * Load-bearing rules of the resolved ON_DEMAND modules. DEFAULT_LOAD modules
  * apply to every file, so they are not what binds a particular one.
  *
- * A module the parser rejects goes to `unreadable` with the parser's reason
- * instead of failing the command: `adf context` without `--bundle` did not
- * parse modules before #447, so a parse error must not change its exit code.
+ * A module the parser rejects, or one that is missing or can't be read, goes
+ * to `unreadable` with the reason instead of failing the command: `adf
+ * context` without `--bundle` did not parse modules before #447, so neither
+ * may change its exit code.
  *
  * `root` is the repo root that `file` is shown relative to.
  */
@@ -149,9 +150,14 @@ export function readBindingRules(
   for (const mod of resolvedModules) {
     if (!onDemand.has(mod) || manifest.defaultLoad.includes(mod)) continue;
     const modPath = path.resolve(aiDir, mod);
-    if (!fs.existsSync(modPath)) continue;
     const file = displayFrom(root, modPath);
-    const raw = fs.readFileSync(modPath, 'utf-8');
+    // A module the manifest routes to but that can't be read is reported, not
+    // skipped: skipping printed it as "(no load-bearing rules)" (#461).
+    const raw = readModuleText(modPath);
+    if (typeof raw !== 'string') {
+      out.unreadable.push({ module: mod, file, reason: raw.reason });
+      continue;
+    }
     let sections: AdfSection[];
     try {
       sections = parseAdf(raw).sections;
@@ -171,6 +177,34 @@ export function readBindingRules(
     }
   }
   return out;
+}
+
+/**
+ * Why a module read failed, without the absolute path Node puts in its error
+ * messages (the answer stays the same on every machine).
+ */
+export function readFailureReason(err: unknown): string {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  if (code === 'ENOENT' || code === 'ENOTDIR') return 'not found';
+  if (code === 'EACCES' || code === 'EPERM') return `permission denied (${code})`;
+  if (code === 'EISDIR') return 'not a file';
+  return code ? `read failed (${code})` : 'read failed';
+}
+
+/** The module's text, or why it can't be read: `not found`, `not a file`, `permission denied`, or the error code. */
+function readModuleText(modPath: string): string | { reason: string } {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(modPath);
+  } catch (err) {
+    return { reason: readFailureReason(err) };
+  }
+  if (!stat.isFile()) return { reason: 'not a file' };
+  try {
+    return fs.readFileSync(modPath, 'utf-8');
+  } catch (err) {
+    return { reason: readFailureReason(err) };
+  }
 }
 
 /** Rules only (kept for existing callers); see `readBindingRules` for unreadable modules. */
