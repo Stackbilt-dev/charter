@@ -2,7 +2,7 @@
  * Change Classification (Heuristic)
  *
  * Classifies changes as SURFACE/LOCAL/CROSS_CUTTING using pattern matching.
- * No LLM required — pure heuristics, runs in <5ms.
+ * No LLM required — pure heuristics, linear in the length of the text.
  *
  * Extracted from Charter Cloud (Operating Charter §6.1).
  */
@@ -71,28 +71,78 @@ const CONNECTIVE = String.raw`(?:and|or|of|to|in|into|for|from|when|with|on|inst
 const HEAD_END = String.raw`(?![\w-]|\.\w|[ \t]+(?!${CONNECTIVE}|${BREAKING_VERB})[a-z])`;
 
 /**
- * `json` as a head noun: "in evidence JSON", "evidence JSON: drop verdict",
- * "JSON." Not `package.json`, `parseJson`, `--json` or `JSON.parse`, and not a
- * modifier ("JSON parser", "json variable"); "JSON field" and "JSON output"
- * have their own pattern.
+ * The word `json`, not part of a file name or identifier (`package.json`,
+ * `parseJson`, `--json`) and not a config or cache file named in words
+ * ("tsconfig json", "turbo json", "cache JSON").
  */
-const JSON_HEAD = String.raw`(?<![.\w-])json${HEAD_END}`;
+const JSON_WORD = String.raw`(?<![.\w-])(?<!\b(?:tsconfig|jsconfig|turbo|package|cache|config|lock|settings|eslint|tslint|composer|manifest|vercel|wrangler|renovate|lerna|nx|deno|app)[ \t]+)json`;
+
+/**
+ * `json` as a head noun: "in evidence JSON", "evidence JSON: drop verdict",
+ * "JSON." Not `JSON.parse`, and not a modifier ("JSON parser", "json
+ * variable"); "JSON field" and "JSON output" have their own pattern.
+ */
+const JSON_HEAD = String.raw`${JSON_WORD}${HEAD_END}`;
+
+/** A JSON document named by what it is: "JSON report", "JSON payload", "JSON body". */
+const JSON_DOCUMENT = String.raw`${JSON_WORD}[ \t]+(?:reports?|payloads?|responses?|documents?|objects?|bod(?:y|ies))${HEAD_END}`;
 
 /**
  * A `--flag` counts as a CLI contract only when the text names it as a flag or
- * option ("--json flag", "option --config", "CLI flag") or renames one flag to
- * another ("--ci to --check"). A bare `--flag` is usually an argument in a
- * build or CI command line ("drop --frozen-lockfile"), not this project's CLI.
+ * option ("--json flag", "option --config", "CLI flag", "json flag") or renames
+ * one flag to another ("--ci to --check"). A bare `--flag` is usually an
+ * argument in a build or CI command line ("drop --frozen-lockfile"), not this
+ * project's CLI.
  */
 const CLI_FLAG = [
   String.raw`(?<![\w-])--[a-z][\w-]*\x60?[ \t]+(?:flags?|options?|switch(?:es)?)${HEAD_END}`,
   String.raw`\b(?:flags?|options?)[ \t]+\x60?--[a-z]`,
   String.raw`\b(?:cli|command[- ]line)[ \t]+(?:flags?|options?|arguments?|args?)${HEAD_END}`,
   String.raw`(?<![\w-])--[a-z][\w-]*\x60?[ \t]+(?:to|with|into|by)[ \t]+\x60?--[a-z]`,
+  String.raw`${JSON_WORD}[ \t]+(?:flags?|options?)${HEAD_END}`,
 ].join('|');
+
+/**
+ * One flag renamed or removed without the word "flag": "--ci → --check",
+ * "--ci is now --check", and a rename or remove verb whose object is a bare
+ * `--flag` that ends the clause ("rename --ci", "remove the --legacy.").
+ */
+const FLAG_RENAMED = new RegExp([
+  String.raw`(?<![\w-])--[a-z][\w-]*\x60?[ \t]*(?:→|->|=>)[ \t]*\x60?--[a-z]`,
+  String.raw`(?<![\w-])--[a-z][\w-]*\x60?[ \t]+(?:is|are)[ \t]+now[ \t]+\x60?--[a-z]`,
+  String.raw`\b(?:renam|remov|delet|deprecat)(?:e|es|ed|ing)[ \t]+(?:the[ \t]+)?\x60?--[a-z][\w-]*\x60?(?=[ \t]*(?:$|[\n\r\u2028\u2029.,;:!?)]))`,
+].join('|'), 'gi');
 
 /** An exit, status or return code named as a noun ("exit codes", "exitCode", "HTTP status code"). */
 const EXIT_CODE_NOUN = String.raw`\b(?:exit[- ]?(?:codes?|status(?:es)?)|(?:status|return)[- ]?codes?)${HEAD_END}`;
+
+/**
+ * Programs and services whose exit or status codes this project reads but
+ * does not define. An exit-code match next to one of them is not a contract
+ * change: "git exits 128", "exit code of git 2.45", "status codes from GitHub
+ * API", "exit 128 (git ls-tree HEAD failed)".
+ */
+const OTHER_PROGRAM = String.raw`(?:git|npm|npx|pnpm|yarn|node|deno|bun|gh|github|gitlab|docker|podman|curl|wget|tsc|eslint|prettier|vitest|jest|bash|zsh|pwsh|powershell|python|pip|cargo|ssh|kubectl|terraform|wrangler|subprocess|child[ \t]+process(?:es)?|spawned[ \t]+process(?:es)?)`;
+
+/** The program right before the match: "git exits", "when git push exits", "npm's exit code". */
+const PROGRAM_BEFORE = new RegExp(String.raw`(?<![\w.-])\x60?${OTHER_PROGRAM}\x60?(?:'s)?(?:[ \t]+[^\s]+){0,2}?[ \t]+$`, 'i');
+
+/** The program or API the code belongs to, right after it: "code of git", "codes from the GitHub API", "128 (git". */
+const PROGRAM_AFTER = new RegExp(
+  String.raw`\b(?:codes?|status(?:es)?)[ \t]+(?:of|from)[ \t]+(?:the[ \t]+|an?[ \t]+)?\x60?(?:${OTHER_PROGRAM}\b|(?:[\w.-]+[ \t]+){0,2}apis?\b)|\d[ \t]*\([ \t]*\x60?${OTHER_PROGRAM}\b`,
+  'i',
+);
+
+/** Whether an exit-code match at `start`..`end` reads another program's code rather than changing this one's. */
+function readsOtherProgram(text: string, start: number, end: number): boolean {
+  const from = Math.max(0, start - 64);
+  let before = text.slice(from, start);
+  before = before.slice(before.search(/[^\n\r\u2028\u2029]*$/));
+  // A cut through a word would turn "legit" into "git".
+  if (from > 0 && before.length === start - from && /[\w.-]/.test(text[from - 1])) before = before.replace(/^[\w.-]+/, '');
+  const after = /^[^\n\r\u2028\u2029]{0,48}/.exec(text.slice(end, end + 48))?.[0] ?? '';
+  return PROGRAM_BEFORE.test(before) || PROGRAM_AFTER.test(text.slice(start, end) + after);
+}
 
 type ContractConcept = 'breaking' | 'json-output' | 'exit-code' | 'cli' | 'mcp' | 'exported' | 'response';
 
@@ -102,12 +152,13 @@ type ContractConcept = 'breaking' | 'json-output' | 'exit-code' | 'cli' | 'mcp' 
  * verdict to status in adf evidence JSON", "evidence JSON drops verdict").
  */
 const VERB_CONTRACT_NOUNS: ReadonlyArray<{ label: string; concept: ContractConcept; noun: string }> = [
-  { label: 'JSON', concept: 'json-output', noun: JSON_HEAD },
+  { label: 'JSON', concept: 'json-output', noun: `${JSON_HEAD}|${JSON_DOCUMENT}` },
   { label: 'output field', concept: 'json-output', noun: String.raw`\boutput[ \t]+(?:fields?|keys?|propert(?:y|ies))${HEAD_END}` },
   { label: 'exit code', concept: 'exit-code', noun: EXIT_CODE_NOUN },
   { label: 'CLI flag', concept: 'cli', noun: CLI_FLAG },
   { label: 'CLI command', concept: 'cli', noun: String.raw`\b(?:sub-?commands?|cli[ \t]+commands?)${HEAD_END}` },
-  { label: 'MCP tool', concept: 'mcp', noun: String.raw`\bmcp[ \t]+tools?${HEAD_END}` },
+  // "MCP tool", "MCP charter_context tool"
+  { label: 'MCP tool', concept: 'mcp', noun: String.raw`\bmcp(?:[ \t]+\x60?[\w-]+\x60?)?[ \t]+tools?${HEAD_END}` },
   {
     label: 'exported symbol',
     concept: 'exported',
@@ -120,85 +171,110 @@ const VERB_CONTRACT_NOUNS: ReadonlyArray<{ label: string; concept: ContractConce
   },
 ];
 
-/** `verb … noun` or `noun … verb`, at most six words apart on one line. */
+/**
+ * `verb … noun` or `noun … verb`, at most six words apart on one line. The
+ * noun is captured (group 1 or 2), so a hit records where the contract surface
+ * is, not the words between it and the verb.
+ */
 function nearVerb(noun: string): RegExp {
-  return new RegExp(String.raw`${BREAKING_VERB}${NEAR}(?:${noun})|(?:${noun})${NEAR}${BREAKING_VERB}`, 'i');
+  return new RegExp(String.raw`${BREAKING_VERB}${NEAR}(${noun})|(${noun})${NEAR}${BREAKING_VERB}`, 'gi');
 }
 
 /**
- * The Conventional Commits footer token: uppercase, at the start of a line.
- * "no breaking changes" and "non-breaking change" in prose do not match.
+ * The Conventional Commits breaking-change marker on any line, so a squashed
+ * body line "* feat(cli)!: drop --json flag" counts: `feat!:`, `feat(cli)!:`,
+ * `feat(a)(b)!:`, `feat(cli) !:`, `[skip ci] feat!:`, `- feat!:`.
  */
-const BREAKING_FOOTER = /^BREAKING[ -]CHANGE:/m;
+const BREAKING_MARKER = /^[ \t]*(?:[*-][ \t]+)?(?:\[[^\]\n\r]*\][ \t]*)*[a-z]+(?:\([^)\n\r]*\))*[ \t]*!:/gim;
+
+/**
+ * The Conventional Commits footer token: uppercase, at the start of a line
+ * (indentation allowed). "no breaking changes" and "non-breaking change" in
+ * prose do not match.
+ */
+const BREAKING_FOOTER = /^[ \t]*BREAKING[ -]CHANGES?:/gm;
 
 /** A contract pattern, with an optional cheap pre-check that must match before it runs. */
 interface ContractPattern {
   label: string;
   concept: ContractConcept;
+  /** Global, so the search can go on past a match that reads another program's exit code. */
   pattern: RegExp;
   requires?: RegExp;
+  /** The pattern comes from `nearVerb` and captures the noun. */
+  verbBound?: boolean;
 }
 
-const CONTRACT_PATTERNS: ReadonlyArray<ContractPattern> = [
-  {
-    label: 'conventional-commit breaking marker (type!:)',
-    concept: 'breaking',
-    pattern: /^\s*[a-z]+(?:\([^)\n]*\))?!:/i,
-  },
+/** "feat(mcp): …", "fix(serve,mcp): …": a commit scoped to the MCP server, where "tool" means an MCP tool. */
+const MCP_SCOPE = /^[ \t]*[a-z]+\((?:[\w-]+,[ \t]*)*mcp(?:,[ \t]*[\w-]+)*\)/i;
+
+/** Explicit breaking-change markers; they also lift the non-behaviour commit-type skip. */
+const BREAKING_CONTRACTS: ReadonlyArray<ContractPattern> = [
+  { label: 'conventional-commit breaking marker (type!:)', concept: 'breaking', pattern: BREAKING_MARKER },
   { label: 'BREAKING CHANGE footer', concept: 'breaking', pattern: BREAKING_FOOTER },
+];
+
+const CONTRACT_PATTERNS: ReadonlyArray<ContractPattern> = [
+  ...BREAKING_CONTRACTS,
   {
     label: 'JSON field/key/property/schema/output',
     concept: 'json-output',
-    pattern: new RegExp(String.raw`(?<![.\w-])json[ \t-](?:fields?|keys?|propert(?:y|ies)|schemas?|outputs?|shapes?|envelopes?|structures?|formats?|contracts?)${HEAD_END}`, 'i'),
+    pattern: new RegExp(String.raw`${JSON_WORD}[ \t-](?:fields?|keys?|propert(?:y|ies)|schemas?|outputs?|shapes?|envelopes?|structures?|formats?|contracts?)${HEAD_END}`, 'gi'),
   },
   {
     label: 'field/key/property in JSON or output',
     concept: 'json-output',
-    pattern: new RegExp(String.raw`\b(?:fields?|keys?|propert(?:y|ies))[ \t]+(?:in|of|from|to)[ \t]+(?:[\w-]+[ \t]+){0,3}(?:json|outputs?|envelopes?)${HEAD_END}`, 'i'),
+    pattern: new RegExp(String.raw`\b(?:fields?|keys?|propert(?:y|ies))[ \t]+(?:in|of|from|to)[ \t]+(?:[\w-]+[ \t]+){0,3}(?:json|outputs?|envelopes?)${HEAD_END}`, 'gi'),
   },
   {
     label: '--format json / --json',
     concept: 'json-output',
-    pattern: /(?<![\w-])--(?:format[= ]json|json)\b/i,
+    pattern: /(?<![\w-])--(?:format[= ]json|json)\b/gi,
   },
   {
     label: 'output format',
     concept: 'json-output',
-    pattern: /\b(?:output[- ]formats?|machine[- ]readable)\b/i,
+    pattern: /\b(?:output[- ]formats?|machine[- ]readable)\b/gi,
   },
+  { label: 'CLI flag renamed or removed', concept: 'cli', pattern: FLAG_RENAMED },
   {
     // "exit 2 instead of 1", "exits non-zero", "exits with code 1": what this program does.
     label: 'exit with a code',
     concept: 'exit-code',
-    pattern: /\bexit(?:s|ed|ing)?[ \t]+(?:with[ \t]+(?:(?:exit[ \t]+)?(?:code|status)[ \t]+)?)?(?:\d+|non[- ]?zero|zero)\b/i,
+    pattern: /\bexit(?:s|ed|ing)?[ \t]+(?:with[ \t]+(?:(?:exit[ \t]+)?(?:code|status)[ \t]+)?)?(?:\d+|non[- ]?zero|zero)\b/gi,
   },
   {
     label: 'return an exit code',
     concept: 'exit-code',
-    pattern: /\breturn(?:s|ed|ing)?[ \t]+(?:an?[ \t]+)?(?:exit|status)[ \t]+code[ \t]+(?:of[ \t]+)?(?:\d+|non[- ]?zero|zero)\b/i,
+    pattern: /\breturn(?:s|ed|ing)?[ \t]+(?:an?[ \t]+)?(?:exit|status)[ \t]+code[ \t]+(?:of[ \t]+)?(?:\d+|non[- ]?zero|zero)\b/gi,
   },
   {
-    label: 'set the exit code',
+    // "exit code 2", "exit status 2 on usage errors", "the exit code is now 2",
+    // "exit code for usage errors is 2, not 1", "exitCode = 2", "exit code to 2".
+    label: 'exit code with a number',
     concept: 'exit-code',
-    pattern: /\bexit[- ]?code[ \t]*(?:to[ \t]+|=[ \t]*)\d+\b/i,
-  },
-  {
-    label: 'exit code N instead of M',
-    concept: 'exit-code',
-    pattern: /\b(?:exit[- ]?(?:code|status)|status[- ]?code)[ \t]+\d+[ \t]+instead[ \t]+of\b/i,
+    pattern: /\bexit[- ]?(?:codes?|status(?:es)?)(?:[ \t]+[a-z]+){0,4}(?:[ \t]*[=:])?[ \t]*\d+\b/gi,
   },
   {
     label: 'MCP tool output',
     concept: 'mcp',
-    pattern: /\bmcp(?:[ \t]+[\w-]+){0,3}?[ \t]+(?:outputs?|responses?|results?|schemas?|payloads?)\b/i,
+    pattern: /\bmcp(?:[ \t]+[\w-]+){0,3}?[ \t]+(?:outputs?|responses?|results?|schemas?|payloads?)\b/gi,
   },
   ...VERB_CONTRACT_NOUNS.map(({ label, concept, noun }) => ({
-    label: `rename/remove/change + ${label}`,
+    label: `breaking verb + ${label}`,
     concept,
     pattern: nearVerb(noun),
     // Text full of verbs but without the noun (or the reverse) skips the proximity scan.
     requires: new RegExp(noun, 'i'),
+    verbBound: true,
   })),
+  {
+    label: 'breaking verb + tool in an mcp-scoped commit',
+    concept: 'mcp',
+    pattern: nearVerb(String.raw`\btools?${HEAD_END}`),
+    requires: MCP_SCOPE,
+    verbBound: true,
+  },
 ];
 
 const BREAKING_VERB_RE = new RegExp(BREAKING_VERB, 'i');
@@ -206,10 +282,37 @@ const BREAKING_VERB_RE = new RegExp(BREAKING_VERB, 'i');
 /**
  * Conventional-commit types that cannot change behaviour (docs, tests, style,
  * CI, dependency bumps). Contract patterns do not raise them, unless the
- * commit carries the `!` marker (then the type is followed by `!`, not `:`)
- * or a BREAKING CHANGE footer.
+ * commit carries the `!` marker (on the subject, the type is then followed by
+ * `!`, not `:`; on a body line it is a BREAKING_MARKER) or a BREAKING CHANGE
+ * footer. Group 1 is the type for the note; group 2 is a deps scope.
  */
-const NON_BEHAVIOUR_TYPE = /^\s*(?:(docs|test|tests|style|ci)(?:\([^)\n]*\))?|(chore|build)\(deps(?:-dev)?\)):/i;
+const NON_BEHAVIOUR_TYPE = /^\s*(?:(docs|test|tests|style|ci)(?:\([^)\n]*\))?|((?:chore|build)\(deps(?:-dev)?\))):/i;
+
+/**
+ * The first match of a contract pattern that counts, as the span of the
+ * contract surface it names. An exit-code match next to another program's
+ * name is skipped, and the search goes on.
+ */
+function findContract(
+  { pattern, concept, verbBound }: ContractPattern,
+  text: string,
+): { start: number; end: number } | null {
+  pattern.lastIndex = 0;
+  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (match[0].length === 0) pattern.lastIndex++;
+    if (concept === 'exit-code' && readsOtherProgram(text, start, end)) continue;
+    pattern.lastIndex = 0;
+    if (!verbBound) return { start, end };
+    // Group 1 ends the `verb … noun` alternative; group 2 starts the `noun … verb` one.
+    return match[1] !== undefined
+      ? { start: end - match[1].length, end }
+      : { start, end: start + (match[2] ?? match[0]).length };
+  }
+  pattern.lastIndex = 0;
+  return null;
+}
 
 /** Where a cross-cutting or contract signal matched, and which concept it stands for. */
 interface SignalHit {
@@ -222,7 +325,10 @@ interface SignalHit {
  * The number of independent signals. Two signals are dependent when they
  * stand for the same concept ("JSON field" and "field in JSON output") or
  * matched overlapping text ("remove the --json flag" matches `--json` and the
- * flag rule; "JSON schema" matches the schema and the JSON patterns).
+ * flag rule; "JSON schema" matches the schema and the JSON patterns). A
+ * verb-plus-noun hit covers only the noun, so cross-cutting words between the
+ * verb and the noun ("remove auth and database fields from evidence JSON")
+ * stay independent.
  */
 function countIndependent(hits: SignalHit[]): number {
   const parent = hits.map((_, i) => i);
@@ -251,10 +357,11 @@ function countIndependent(hits: SignalHit[]): number {
  * Returns a suggested classification with confidence and signal list.
  *
  * Precedence: any cross-cutting or contract pattern gives CROSS_CUTTING, so a
- * contract change is never SURFACE or LOCAL; otherwise any surface pattern
- * gives SURFACE; otherwise LOCAL. Confidence is HIGH for two or more
- * independent signals. The text may include the commit body, in which case a
- * `BREAKING CHANGE:` footer is seen too.
+ * change that matches a contract pattern is not SURFACE or LOCAL; otherwise
+ * any surface pattern gives SURFACE; otherwise LOCAL. Confidence is HIGH for
+ * two or more independent signals, and never lower than the cross-cutting
+ * patterns alone give. The text may include the commit body, in which case a
+ * `BREAKING CHANGE:` footer or a squashed `type!:` line is seen too.
  */
 export function heuristicClassify(subject: string): {
   suggestedClass: ChangeClass;
@@ -278,34 +385,41 @@ export function heuristicClassify(subject: string): {
     }
   });
 
+  const crossCuttingCount = hits.length;
+
   const nonBehaviour = NON_BEHAVIOUR_TYPE.exec(subject);
-  const skipContract = nonBehaviour !== null && !BREAKING_FOOTER.test(subject);
+  const breaking = nonBehaviour !== null && BREAKING_CONTRACTS.some(contract => findContract(contract, subject) !== null);
+  const skipContract = nonBehaviour !== null && !breaking;
   const hasVerb = BREAKING_VERB_RE.test(subject);
   let skipped = false;
-  for (const { label, concept, pattern, requires } of CONTRACT_PATTERNS) {
+  for (const contract of CONTRACT_PATTERNS) {
+    const { label, concept, requires } = contract;
     if (requires && (!hasVerb || !requires.test(subject))) continue;
-    const match = pattern.exec(subject);
-    if (!match) continue;
+    const span = findContract(contract, subject);
+    if (!span) continue;
     if (skipContract) {
       skipped = true;
       continue;
     }
     signals.push(`Contract pattern: ${label}`);
-    hits.push({ concept, start: match.index, end: match.index + match[0].length });
+    hits.push({ concept, ...span });
   }
   const notes = skipped && nonBehaviour
-    ? [`Contract patterns skipped: a ${(nonBehaviour[1] ?? `${nonBehaviour[2]}(deps)`).toLowerCase()} commit does not change behaviour`]
+    ? [`Contract patterns skipped: a ${(nonBehaviour[1] ?? nonBehaviour[2]).toLowerCase()} commit does not change behaviour`]
     : [];
 
   const surfaceSignals = signals.filter(s => s.startsWith('Surface'));
   // A contract change outranks every surface pattern, so it counts as cross-cutting.
-  const independent = countIndependent(hits);
+  // Never fewer than the cross-cutting patterns alone, so contract patterns
+  // cannot lower the confidence those patterns give.
+  const independent = Math.max(countIndependent(hits), crossCuttingCount);
 
   if (independent > 0) {
+    // The skip note is left out: the class does not depend on what was skipped.
     return {
       suggestedClass: 'CROSS_CUTTING',
       confidence: independent >= 2 ? 'HIGH' : 'MEDIUM',
-      signals: [...signals, ...notes],
+      signals,
     };
   }
 
