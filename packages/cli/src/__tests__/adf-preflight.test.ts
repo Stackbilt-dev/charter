@@ -203,6 +203,37 @@ describe('adf context --files preflight (fixture)', () => {
     ]);
   });
 
+  it('quotes a test name with shell syntax in Run first, JSON tests, nextActions and MCP alike (#448)', () => {
+    const tmp = setupRepo();
+    const evil = 'src/billing/__tests__/a b;echo PWNED $(whoami).test.ts';
+    const quoted = `pnpm exec vitest run '${evil}'`;
+    const posixNote = 'quoted for a POSIX shell (sh, bash, Git Bash)';
+    fs.mkdirSync(path.join(tmp, 'src', 'billing', '__tests__'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'src', 'billing', 'ledger.ts'), 'export function post(n: number) { return n; }\n');
+    fs.writeFileSync(path.join(tmp, evil), "import { post } from '../ledger';\npost(1);\n");
+    // deep.ts is reached only through mid.ts, so its answer names the nearest transitive test.
+    fs.writeFileSync(path.join(tmp, 'src', 'billing', 'deep.ts'), 'export const deep = 1;\n');
+    fs.writeFileSync(path.join(tmp, 'src', 'billing', 'mid.ts'), "export { deep } from './deep';\nexport const mid = 2;\n");
+    fs.writeFileSync(path.join(tmp, 'src', 'billing', '__tests__', 'mid $x.test.ts'), "import { mid } from '../mid';\nmid;\n");
+
+    const logs = capture(() => adfContextCommand(textOptions, ['--files', 'src/billing/ledger.ts']));
+    expect(logs.slice(4, 6)).toEqual([`Run first: ${quoted}`, `           (calls post (2); ${posixNote})`]);
+    const deep = capture(() => adfContextCommand(textOptions, ['--files', 'src/billing/deep.ts']));
+    expect(deep).toContain(`           nearest transitive: pnpm exec vitest run 'src/billing/__tests__/mid $x.test.ts' (depth 2; ${posixNote})`);
+
+    const out = runJson(['--files', 'src/billing/ledger.ts']);
+    expect(out.tests).toEqual([expect.objectContaining({
+      file: evil,
+      command: quoted,
+      commandNote: 'The command is quoted for a POSIX shell (sh, bash, Git Bash).',
+    })]);
+    expect((out.nextActions as string[]).at(-1)).toBe(`Run ${quoted} first: calls post (2); ${posixNote}`);
+    const mcp = resolveProjectContext('.ai', '', ['src/billing/ledger.ts']);
+    expect(mcp.preflight?.tests).toEqual(out.tests);
+    expect(mcp.preflight?.nextActions).toEqual(out.nextActions);
+    expect(mcp.preflightText).toContain(`Run first: ${quoted}`);
+  });
+
   it('a contract pin alone binds a file that no module or ceiling covers', () => {
     const tmp = setupRepo();
     fs.writeFileSync(path.join(tmp, 'src', 'plain.ts'), 'export const x = 1;\n');

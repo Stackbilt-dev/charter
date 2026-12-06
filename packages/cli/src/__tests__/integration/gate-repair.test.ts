@@ -11,7 +11,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildGateRepair, repairItems } from '../../commands/adf-gate-repair';
 import type { GateRepairInput, GateRepairItem } from '../../commands/adf-gate-repair';
-import { cliStart, gateRerun, quoteArg } from '../../commands/adf-gate-rerun';
+import { cliStart, gateRerun, isNotAFile, isRegularFile, measureArgs, quoteArg, realPath } from '../../commands/adf-gate-rerun';
+import { unmeasuredAdvice } from '../../commands/adf-gate-unmeasured';
+import { POSIX_QUOTED, quoteArg as sharedQuoteArg } from '../../commands/shell-quote';
 import * as parts from '../../commands/adf-preflight-parts';
 
 const CLI_BIN = path.resolve(__dirname, '../../../dist/bin.js');
@@ -483,6 +485,47 @@ describe('adf evidence repair block (built CLI)', () => {
     expect(none?.firstTest).toBeNull();
     expect(none?.firstTestUnknown).toContain('evidence ran out');
   });
+
+  it('quotes a test name with shell syntax in Run first, so pasting it runs that test and nothing else', TIMEOUT, () => {
+    const evil = 'src/a b;echo PWNED $(whoami).test.ts';
+    const files = { 'src/app.ts': 'export const a = 1;\n' + body(5), [evil]: "import { a } from './app';\na;\n" };
+    const dir = repo({ ...files, 'pnpm-lock.yaml': '', 'package.json': '{"devDependencies":{"vitest":"^4"}}' });
+    const command = `pnpm exec vitest run '${evil}'`;
+    const note = 'quoted for a POSIX shell (sh, bash, Git Bash)';
+    expect(evidence(dir, '--auto-measure', '--ci').stdout).toContain(`\n  Run first:   ${command} (references a (2); ${note})\n`);
+    expect(json(dir, '--auto-measure', '--ci').gateRepair?.items[0].firstTest).toEqual({
+      file: evil, command, reason: 'references a (2)', commandNote: `The command is ${note}.`,
+    });
+    // A stand-in pnpm prints its arguments: the file is one of them, and nothing else runs.
+    const ran = runSh(`pnpm() { printf '<%s>\\n' "$@"; }; ${command}`, dir);
+    expect(ran.stdout).toBe(`<exec>\n<vitest>\n<run>\n<${evil}>\n`);
+    // Without a command, the name is still printed quoted, ready to paste into one.
+    expect(evidence(repo(files), '--auto-measure', '--ci').stdout)
+      .toContain(`\n  Run first:   '${evil}' (references a (2); use this repo's own test command; ${note})\n`);
+  });
+
+  it('keeps a test name with a space one argument, in quotes every shell reads alike', TIMEOUT, () => {
+    const name = 'src/my app.test.ts';
+    const dir = repo({
+      'src/app.ts': 'export const a = 1;\n' + body(5), [name]: "import { a } from './app';\na;\n",
+      'pnpm-lock.yaml': '', 'package.json': '{"devDependencies":{"vitest":"^4"}}',
+    });
+    const command = `pnpm exec vitest run "${name}"`;
+    const out = evidence(dir, '--auto-measure', '--ci').stdout;
+    expect(out).toContain(`\n  Run first:   ${command} (references a (2))\n`);
+    expect(out).not.toContain('POSIX');
+    expect(json(dir, '--auto-measure', '--ci').gateRepair?.items[0].firstTest).toEqual({ file: name, command, reason: 'references a (2)' });
+    expect(runSh(`pnpm() { printf '<%s>\\n' "$@"; }; ${command}`, dir).stdout).toBe(`<exec>\n<vitest>\n<run>\n<${name}>\n`);
+  });
+
+  it('repeats an inline --context number JSON cannot hold as given, so Rerun still fails', TIMEOUT, () => {
+    const dir = repo({ 'src/app.ts': body(1) });
+    const out = evidence(dir, '--ci', '--context', '{"app_loc": 1e400}');
+    expect(out.status).toBe(1);
+    // Re-serialized, 1e400 (Infinity) would become null, and null passes every ceiling.
+    expect(rerunOf(out.stdout)).toMatch(/ --context '\{"app_loc": 1e400\}'$/);
+    expect(runSh(rerunOf(out.stdout), dir).status).toBe(1);
+  });
 });
 
 describe('repair items and fallbacks', () => {
@@ -541,6 +584,10 @@ describe('rerun command', () => {
     expect(quoteArg('auth module')).toEqual({ text: '"auth module"', posixOnly: false });
     expect(quoteArg("it's")).toEqual({ text: `"it's"`, posixOnly: false });
     expect(quoteArg(`$x 'y'`)).toEqual({ text: `'$x '\\''y'\\'''`, posixOnly: true });
+    // One quoter for Rerun, Measure and the first-test command.
+    expect(quoteArg).toBe(sharedQuoteArg);
+    expect(quoteArg('a;b $(c)')).toEqual({ text: `'a;b $(c)'`, posixOnly: true });
+    expect(POSIX_QUOTED).toBe('quoted for a POSIX shell (sh, bash, Git Bash)');
   });
 
   it('repeats the flags that affect pass or fail, plus --config and --stale-threshold, in a fixed order, and leaves out --format', () => {
@@ -554,6 +601,9 @@ describe('rerun command', () => {
     const piped = gateRerun(['--ci', '--context', '{"a":1}', '--context-file', 'gone.json'], dir, dir);
     expect(piped.args).toBe('adf evidence --ci --context-file gone.json');
     expect(piped.notes).toContain('--context-file gone.json is not a regular file, so its input must be supplied again.');
+    // --context is put on one line, re-serialized only when that keeps every value.
+    expect(args('--ci', '--context', '{\n  "a": 1\n}')).toBe(`adf evidence --ci --context '{"a":1}'`);
+    expect(args('--ci', '--context', '{\r\n  "a": 1e400,\n  "b": 2\n}')).toBe(`adf evidence --ci --context '{ "a": 1e400, "b": 2 }'`);
   });
 
   it('starts the installed package by its own path, needing no charter on PATH and no package manager', () => {
@@ -585,5 +635,55 @@ describe('rerun command', () => {
     const rerun = gateRerun(['--auto-measure', '--ci'], dir, dir);
     expect(rerun.command).toBeNull();
     expect(rerun.notes[0]).toContain('Charter cannot tell how it was started here');
+  });
+});
+
+describe('path and Measure helpers', () => {
+  it('isRegularFile, isNotAFile and realPath tell a file, a directory and a missing path apart', () => {
+    const dir = repo({ 'src/app.ts': body(1) });
+    const file = path.join(dir, 'src/app.ts');
+    const missing = path.join(dir, 'src/gone.ts');
+    expect([isRegularFile(file), isRegularFile(path.join(dir, 'src')), isRegularFile(missing)]).toEqual([true, false, false]);
+    expect([isNotAFile(file), isNotAFile(path.join(dir, 'src')), isNotAFile(missing)]).toEqual([false, true, false]);
+    fs.symlinkSync(path.join(dir, 'src'), path.join(dir, 'link'), 'junction');
+    expect(realPath(path.join(dir, 'link', 'app.ts'))).toBe(fs.realpathSync.native(file));
+    expect(realPath(path.join(dir, 'link', 'gone.ts'))).toBe(path.resolve(dir, 'link', 'gone.ts'));
+  });
+
+  it('measureArgs adds --auto-measure once, and keeps relative paths naming the same files from another directory', () => {
+    const from = path.join(os.tmpdir(), 'charter-measure-args');
+    const to = path.join(from, 'pkg');
+    expect(measureArgs(['--ci'], from, from)).toEqual(['--auto-measure', '--ci']);
+    expect(measureArgs(['--auto-measure', '--ci'], from, from)).toEqual(['--auto-measure', '--ci']);
+    expect(measureArgs(['--ci', '--config', 'conf', '--context-file', path.join(from, 'ctx.json')], from, to)).toEqual([
+      '--auto-measure', '--ai-dir', path.join('..', '.ai'), '--ci', '--config', path.join('..', 'conf'), '--context-file', path.join(from, 'ctx.json'),
+    ]);
+    expect(measureArgs(['--ai-dir', 'pkg/.ai'], from, to)).toEqual(['--auto-measure', '--ai-dir', '.ai']);
+    expect(measureArgs(['--ai-dir', 'pkg'], from, to)).toEqual(['--auto-measure', '--ai-dir', '.']);
+  });
+
+  it('unmeasuredAdvice: measure here, measure where the file is, restore, or ask the owner', () => {
+    const dir = repo({ 'src/app.ts': body(1), 'sub/keep.txt': '', 'src/dir.ts/keep.txt': '' });
+    const sub = path.join(dir, 'sub');
+    // Not measured, and the file is here: the Measure command runs here.
+    expect(unmeasuredAdvice(['src/app.ts'], false, '.ai/core.adf', '.ai', dir)).toMatchObject({
+      path: 'src/app.ts', measureFrom: dir, repair: expect.stringContaining('--auto-measure was not used'),
+    });
+    // Looked for from a subdirectory: the file is beside the .ai dir, so Measure runs there.
+    const elsewhere = unmeasuredAdvice(['src/app.ts'], true, '.ai/core.adf', '../.ai', sub);
+    expect(elsewhere.measureFrom).toBe(dir);
+    expect(elsewhere.repair).toContain('probably looked from the wrong directory');
+    // Missing everywhere: restore it; with --auto-measure already on, Rerun measures it.
+    const gone = unmeasuredAdvice(['src/gone.ts'], true, '.ai/core.adf', '.ai', dir);
+    expect(gone).toMatchObject({ path: 'src/gone.ts', measureFrom: null });
+    expect(gone.repair).toContain(`the METRICS file src/gone.ts was not found at ${posix(path.join(dir, 'src/gone.ts'))}, so the gate used the number written in .ai/core.adf`);
+    expect(gone.repair).toContain('Restore the file');
+    expect(unmeasuredAdvice(['src/gone.ts'], false, '.ai/core.adf', '.ai', dir).measureFrom).toBe(dir);
+    // A directory is not called missing, and Measure would stop with exit 2 on it.
+    const notAFile = unmeasuredAdvice(['src/dir.ts'], true, '.ai/core.adf', '.ai', dir);
+    expect(notAFile).toMatchObject({ path: 'src/dir.ts', measureFrom: null });
+    expect(notAFile.repair).toContain('exists at');
+    expect(notAFile.repair).toContain('but is not a regular file');
+    expect(notAFile.repair).toContain('Ask the owner which file METRICS should name');
   });
 });

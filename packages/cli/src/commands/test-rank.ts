@@ -27,6 +27,7 @@ import * as path from 'node:path';
 import { buildGraph, resolveSpecifier, DEFAULT_MAX_DEPTH } from '@stackbilt/blast';
 import type { DependencyGraph } from '@stackbilt/blast';
 import { canonicalRepoFile } from './adf-path-tokens';
+import { POSIX_QUOTED, quoteArg } from './shell-quote';
 
 export type FirstTestTier = 'seed' | 'symbol' | 'import' | 'transitive';
 
@@ -42,8 +43,10 @@ export interface FirstTestCandidate {
   refs?: Record<string, number>;
   /** import distance from the seed (1 = imports it directly) */
   depth: number | null;
-  /** ready-to-run command */
+  /** ready-to-run command; the file is quoted when it has characters a shell would read */
   command: string;
+  /** set only when `command` is quoted for a POSIX shell (cmd.exe and PowerShell read it differently) */
+  commandNote?: string;
 }
 
 export interface FirstTestRanking {
@@ -189,9 +192,17 @@ function toRel(root: string, file: string): string {
   return path.relative(root, file).split(path.sep).join('/');
 }
 
+/**
+ * The command that runs `relFile`, with the file quoted as the gate's Rerun
+ * is (#448): a test named `a b;rm -rf x.test.ts` must stay one argument when
+ * the command is pasted. A path of safe characters is printed as is.
+ */
 export function firstTestCommand(relFile: string): string {
-  return `pnpm exec vitest run ${relFile}`;
+  return `pnpm exec vitest run ${quoteArg(relFile).text}`;
 }
+
+/** Set on a candidate whose command is quoted in a way cmd.exe and PowerShell read differently. */
+const FIRST_TEST_POSIX_NOTE = `The command is ${POSIX_QUOTED}.`;
 
 /**
  * Rank the test files to run first for a change to `files`.
@@ -334,6 +345,7 @@ export function rankFirstTests(root: string, files: string[], opts: RankFirstTes
     else reason = `reaches ${seedLabel} only transitively (depth ${s.depth})`;
     const c: FirstTestCandidate = { file, rank: i + 1, tier: s.tier, reason, depth: s.depth, command: firstTestCommand(file) };
     if (s.tier === 'symbol') c.refs = s.refs;
+    if (quoteArg(file).posixOnly) c.commandNote = FIRST_TEST_POSIX_NOTE;
     return c;
   });
 

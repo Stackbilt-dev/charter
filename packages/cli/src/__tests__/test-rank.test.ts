@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildGraph } from '@stackbilt/blast';
 import type { FirstTestCandidate, FirstTestTier } from '../commands/test-rank';
-import { extractExportedSymbols, isTestFile, rankFirstTests } from '../commands/test-rank';
+import { extractExportedSymbols, firstTestCommand, isTestFile, rankFirstTests } from '../commands/test-rank';
 
 const TIER_ORDER: Record<FirstTestTier, number> = { seed: 0, symbol: 1, import: 2, transitive: 3 };
 
@@ -146,6 +146,41 @@ describe('rankFirstTests (fixture)', () => {
   it('accepts a prebuilt graph', () => {
     const graph = buildGraph(root);
     expect(rankFirstTests(root, ['lib/src/core.ts'], { graph }).candidates[0].file).toBe('lib/src/__tests__/barrel.test.ts');
+  });
+});
+
+describe('firstTestCommand quoting (#448 review of PR #470)', () => {
+  it('prints a path of safe characters as is', () => {
+    expect(firstTestCommand('packages/adf/src/__tests__/bundler.test.ts')).toBe('pnpm exec vitest run packages/adf/src/__tests__/bundler.test.ts');
+  });
+
+  it('keeps a path with a space one argument, in quotes every shell reads alike', () => {
+    expect(firstTestCommand('src/a b.test.ts')).toBe('pnpm exec vitest run "src/a b.test.ts"');
+  });
+
+  it('quotes shell syntax in a test name so pasting the command runs nothing else', () => {
+    expect(firstTestCommand('src/a b;echo PWNED $(whoami).test.ts')).toBe("pnpm exec vitest run 'src/a b;echo PWNED $(whoami).test.ts'");
+    expect(firstTestCommand("src/it's `x`.test.ts")).toBe("pnpm exec vitest run 'src/it'\\''s `x`.test.ts'");
+  });
+
+  it('says on the candidate when its command is quoted for a POSIX shell, and only then', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-test-rank-quote-'));
+    try {
+      const evil = 'src/a b;echo PWNED $(whoami).test.ts';
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'src/app.ts'), 'export function greet() { return 1; }\n');
+      fs.writeFileSync(path.join(root, evil), "import { greet } from './app';\ngreet();\n");
+      fs.writeFileSync(path.join(root, 'src/a b.test.ts'), "import { greet } from './app';\ngreet();\n");
+      const byFile = new Map(rankFirstTests(root, ['src/app.ts']).candidates.map(c => [c.file, c]));
+      expect(byFile.get(evil)).toMatchObject({
+        command: `pnpm exec vitest run '${evil}'`,
+        commandNote: 'The command is quoted for a POSIX shell (sh, bash, Git Bash).',
+      });
+      expect(byFile.get('src/a b.test.ts')?.command).toBe('pnpm exec vitest run "src/a b.test.ts"');
+      expect(byFile.get('src/a b.test.ts')).not.toHaveProperty('commandNote');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

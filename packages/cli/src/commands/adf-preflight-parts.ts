@@ -16,6 +16,7 @@ import { CONTRACT_GUIDANCE, detectContractPins, summarizeContractPins } from './
 import type { ContractPin, PinnedState } from './contract-pins';
 import { readGitFingerprint } from './git-fingerprint';
 import { buildGraph } from '@stackbilt/blast';
+import { POSIX_QUOTED } from './shell-quote';
 import { isGraphSource, rankFirstTests } from './test-rank';
 import type { FirstTestCandidate } from './test-rank';
 
@@ -156,16 +157,21 @@ function contractLines(contract: PreflightContract, labels: string[]): string[] 
   return contract.files.map((p, i) => `${labels[i]}: ${describePin(p)}`);
 }
 
+/** `; quoted for a POSIX shell ...` when the candidate's command needs one. */
+function quotedNote(c: FirstTestCandidate): string {
+  return c.commandNote ? `; ${POSIX_QUOTED}` : '';
+}
+
 /** One file's Run first lines; `prefix` names the file when there are several. */
 function fileRunFirst(ft: FileTests, pin: ContractPin | undefined, prefix: string): string[] {
   if (ft.unknown !== null || ft.tests.length === 0) {
     const out = [`${prefix}unknown (${ft.unknown ?? 'no test evidence'})`];
     const nearest = ft.tests[0];
-    if (nearest) out.push(`nearest transitive: ${nearest.command} (depth ${nearest.depth})`);
+    if (nearest) out.push(`nearest transitive: ${nearest.command} (depth ${nearest.depth}${quotedNote(nearest)})`);
     return out;
   }
   const [top, ...rest] = ft.tests;
-  const notes = [top.reason];
+  const notes = [top.reason + quotedNote(top)];
   if (pin?.by.includes(top.file)) notes.push("pins this file's contract");
   if (rest.length > 0) notes.push(`${rest.length} more ranked in --format json`);
   return [`${prefix}${top.command}`, `(${notes.join('; ')})`];
@@ -242,7 +248,7 @@ export function preflightNextActions(
   for (const ft of testsByFile) {
     const top = ft.tests[0];
     if (ft.unknown !== null || !top) continue;
-    out.push(`Run ${top.command} first${many ? ` for ${ft.label}` : ''}: ${top.reason}`);
+    out.push(`Run ${top.command} first${many ? ` for ${ft.label}` : ''}: ${top.reason}${quotedNote(top)}`);
   }
   return out;
 }

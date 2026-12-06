@@ -27,6 +27,7 @@ import type { GateRerun } from './adf-gate-rerun';
 import { unmeasuredAdvice } from './adf-gate-unmeasured';
 import { resolvePathTokenRoot } from './adf-path-tokens';
 import { rankFileTests } from './adf-preflight-parts';
+import { POSIX_QUOTED, quoteArg } from './shell-quote';
 
 export interface GateRepairInput {
   /** The gate's constraints; only the failing ones are used. */
@@ -63,6 +64,8 @@ export interface GateRepairTest {
   /** Null when the repo does not show that this command runs its tests. */
   command: string | null;
   reason: string;
+  /** Set only when `command` is quoted for a POSIX shell, as on the preflight's test. */
+  commandNote?: string;
 }
 
 export interface GateRepairItem {
@@ -253,7 +256,11 @@ function addFirstTests(items: GateRepairItem[], cwd: string, root: string): void
     rankFileTests(root, inputs, inputs).forEach((ranked, i) => {
       const top = ranked.tests[0];
       if (ranked.unknown !== null || !top) measured[i].firstTestUnknown = ranked.unknown ?? 'no test evidence';
-      else measured[i].firstTest = { file: top.file, command: runnable ? top.command : null, reason: top.reason };
+      else {
+        const test: GateRepairTest = { file: top.file, command: runnable ? top.command : null, reason: top.reason };
+        if (runnable && top.commandNote) test.commandNote = top.commandNote;
+        measured[i].firstTest = test;
+      }
     });
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
@@ -288,9 +295,10 @@ function firstTestLine(item: GateRepairItem, cwd: string, root: string): string 
   const test = item.firstTest;
   if (!test) return `unknown (${item.firstTestUnknown ?? 'no test evidence'})`;
   const from = cwd === root ? '' : '; from the repo root';
-  return test.command
-    ? `${test.command} (${test.reason}${from})`
-    : `${test.file} (${test.reason}${from}; use this repo's own test command)`;
+  if (test.command) return `${test.command} (${test.reason}${from}${test.commandNote ? `; ${POSIX_QUOTED}` : ''})`;
+  // Quoted as the command would quote it, so the name can be pasted into one.
+  const file = quoteArg(test.file);
+  return `${file.text} (${test.reason}${from}; use this repo's own test command${file.posixOnly ? `; ${POSIX_QUOTED}` : ''})`;
 }
 
 /** The command, or its arguments when how to start this CLI is not known. */

@@ -11,8 +11,13 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { getFlag } from '../flags';
 import { HOOK_CLI_COMMANDS, PNP_MARKER_FILES } from './hook';
+import { POSIX_QUOTED, quoteArg } from './shell-quote';
+
+// Moved to shell-quote.ts, which the first-test command also uses; still exported here.
+export { quoteArg };
 
 export interface GateRerun {
   /** The command to run; null when how to start this CLI cannot be known. */
@@ -47,11 +52,16 @@ function isInside(root: string, p: string): boolean {
   return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
-/** Quote one argument. `posixOnly` marks quoting that cmd.exe and PowerShell read differently. */
-export function quoteArg(arg: string): { text: string; posixOnly: boolean } {
-  if (/^[A-Za-z0-9_+=:./-]+$/.test(arg)) return { text: arg, posixOnly: false };
-  if (arg !== '' && !/["$`\\!%\r\n]/.test(arg)) return { text: `"${arg}"`, posixOnly: false };
-  return { text: `'${arg.replace(/'/g, "'\\''")}'`, posixOnly: true };
+/**
+ * --context on one line, with the same meaning. Re-serializing turns a number
+ * JSON cannot hold (`1e400` is Infinity) into null, which would make the rerun
+ * pass, so such a value is repeated as given. A JSON string cannot hold a
+ * raw line break, so whitespace around one lies between tokens.
+ */
+function contextValue(raw: string): string {
+  const parsed: unknown = JSON.parse(raw);
+  const compact = JSON.stringify(parsed);
+  return isDeepStrictEqual(JSON.parse(compact), parsed) ? compact : raw.replace(/\s*[\r\n]\s*/g, ' ');
 }
 
 /** The flags the gate ran with, in one fixed order, read as `adfEvidence` reads them. */
@@ -67,7 +77,7 @@ function gateArgs(args: string[]): { words: string[]; contextFile: string | unde
     if (process.platform === 'win32' && PATH_FLAGS.has(flag)) value = value.replace(/\\/g, '/');
     // Same meaning on one line: the task is split on whitespace, and JSON is re-serialized.
     if (flag === '--task') value = value.replace(/\s+/g, ' ');
-    if (flag === '--context') value = JSON.stringify(JSON.parse(value));
+    if (flag === '--context') value = contextValue(value);
     words.push(flag, value);
   }
   return { words, contextFile };
@@ -150,7 +160,7 @@ export function gateRerun(args: string[], cwd: string, root: string): GateRerun 
   const cli = cliStart(cwd, root)?.map(quoteArg) ?? null;
   const notes: string[] = [];
   if (!cli) notes.push('Charter cannot tell how it was started here. Put your usual way of running it in front of the arguments shown.');
-  if ([...quoted, ...(cli ?? [])].some(q => q.posixOnly)) notes.push('The command is quoted for a POSIX shell (sh, bash, Git Bash).');
+  if ([...quoted, ...(cli ?? [])].some(q => q.posixOnly)) notes.push(`The command is ${POSIX_QUOTED}.`);
   if (contextFile && !isRegularFile(path.resolve(cwd, contextFile))) {
     notes.push(`--context-file ${contextFile} is not a regular file, so its input must be supplied again.`);
   }
