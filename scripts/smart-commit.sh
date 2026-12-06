@@ -168,8 +168,9 @@ index_mode() {
   git ls-files -s -- "$1" | awk '$3 == 0 { print $1; exit }'
 }
 HOOK_WRAP_DIR=''
-# Wrappers left by a run that was killed (an hour old: not a concurrent run's).
-find "$GIT_DIR_PATH" -maxdepth 1 -type d -name 'smart-commit-hooks.*' -mmin +60 -exec rm -rf -- {} + 2>/dev/null || true
+# Wrappers and dry-run indexes left in the git dir by a run that was killed
+# (an hour old: not a concurrent run's).
+find "$GIT_DIR_PATH" -maxdepth 1 \( -type d -name 'smart-commit-hooks.*' -o -type f -name 'smart-commit-index.*' \) -mmin +60 -exec rm -rf -- {} + 2>/dev/null || true
 # Make the wrappers in a new dir under $1; fails if they cannot run there.
 make_hook_wrappers() {
   local hook name first prog arg
@@ -239,7 +240,9 @@ commit_with_hook() {
 # This script never changes the hook's tracked mode. Older versions ran
 # chmod +x on it every run, so on Linux and macOS clones it is often executable
 # on disk while tracked as 100644 (and a clone can lose a 100755 hook's exec
-# bit). Staging would commit that: put the staged mode back to $1.
+# bit). Staging would commit that: put the staged mode back to $1. Call it only
+# right after the hook was staged: update-index --chmod also re-stages its
+# content from the work tree.
 restore_hook_mode() {
   local want="$1" have
   [[ "$want" == '100644' || "$want" == '100755' ]] || return 0
@@ -259,9 +262,12 @@ hook_change_is_mode_only() {
   ! git diff --quiet -- "$HOOK" 2>/dev/null
 }
 note_hook_mode_kept() {
-  echo "Note: leaving out $HOOK's mode on disk, which differs from its tracked mode ($1):"
-  echo '  this script never changes the hook'"'"'s tracked mode (older versions left it executable).'
-  echo "  To change it on purpose: git update-index --chmod=+x|-x $HOOK, then git commit."
+  echo "Note: leaving out $HOOK's mode on disk, which differs from its tracked mode ($1);"
+  if [[ "$1" == '100644' ]]; then
+    echo "  this script never changes the hook's tracked mode (older versions of it left the hook executable: chmod -x $HOOK clears that)."
+  else
+    echo "  this script never changes the hook's tracked mode (the hook lost its exec bit on disk: chmod +x $HOOK restores it)."
+  fi
 }
 
 if [[ "$MERGE" -eq 1 ]]; then
@@ -281,11 +287,12 @@ if [[ "$MERGE" -eq 1 ]]; then
     # Stage as the real run would, into a copy of the index.
     DRY_INDEX="$(mktemp "$GIT_DIR_PATH/smart-commit-index.XXXXXX")"
     cp "$(git rev-parse --git-path index)" "$DRY_INDEX"
+    # (set -e is off inside a subshell followed by ||: check each step.)
     (
       export GIT_INDEX_FILE="$DRY_INDEX"
-      git add -u
-      restore_hook_mode "$HOOK_MERGE_MODE"
-      git diff --cached --name-only HEAD
+      git add -u || exit 1
+      restore_hook_mode "$HOOK_MERGE_MODE" || exit 1
+      git diff --cached --name-only HEAD || exit 1
     ) || { rm -f -- "$DRY_INDEX"; exit 1; }
     rm -f -- "$DRY_INDEX"
     if [[ -n "$CUSTOM_MESSAGE" ]]; then
@@ -354,6 +361,8 @@ is_substantive_change() {
     if ! git -c core.fileMode=false diff -w --quiet -- "$file"; then
       return 0
     fi
+    # The hook's mode is never committed (see restore_hook_mode).
+    [[ "$file" != "$HOOK" ]] || return 1
     # A mode change (e.g. chmod +x) is substantive on every git.
     local summary
     summary="$(gitq diff --summary -- "$file")"

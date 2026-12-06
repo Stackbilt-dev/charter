@@ -417,6 +417,7 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
       const r = runScript('-m', 'fix(cli): a only');
       expect(r.status, r.stderr).toBe(0);
       expect(r.stdout).toContain("Note: leaving out .githooks/pre-commit's mode on disk, which differs from its tracked mode (100644)");
+      expect(r.stdout).toContain('chmod -x .githooks/pre-commit clears that');
       expect(committed()).toEqual(['packages/cli/src/a.ts']);
       expect(modeOf('.githooks/pre-commit')).toBe('100644');
       expect(hookRuns()).toBe(1);
@@ -575,6 +576,22 @@ describe.skipIf(!BASH)('scripts/smart-commit.sh', { timeout: SPAWN_TIMEOUT }, ()
       expect(git('show', '--summary', '--format=', 'HEAD')).not.toContain('mode change');
       expect(modeOf('.githooks/pre-commit')).toBe('100644');
       expect(git('status', '--porcelain').trim()).toBe('');
+    });
+
+    it('ignores a whitespace-only edit to a hook with a leftover exec bit', () => {
+      const hook = path.join(repo, '.githooks', 'pre-commit');
+      fs.writeFileSync(hook, fs.readFileSync(hook, 'utf-8').replace('#!/usr/bin/env bash\n', '#!/usr/bin/env bash   \n'));
+      fs.chmodSync(hook, 0o755);
+      const before = git('rev-parse', 'HEAD').trim();
+      const r = runScript();
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain('No commits created');
+      expect(git('rev-parse', 'HEAD').trim()).toBe(before);
+      writeFile('packages/cli/src/a.ts', 'export const a = 16;\n');
+      const m = runScript('-m', 'fix(cli): sixteen');
+      expect(m.status, m.stderr).toBe(0);
+      expect(committed()).toEqual(['packages/cli/src/a.ts']);
+      expect(modeOf('.githooks/pre-commit')).toBe('100644');
     });
 
     it('ignores a whitespace-only edit to the hook, as for any file', () => {
