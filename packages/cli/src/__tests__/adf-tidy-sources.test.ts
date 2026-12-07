@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { COMPILE_BANNER_MARKER } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { adfCommand, POINTER_AGENTS_MD, POINTER_CLAUDE_MD, POINTER_GEMINI_MD } from '../commands/adf';
+import OLD_POINTERS from './fixtures/pointers.v2.1.0.json';
 
 // Identity is mocked per test so case-insensitive de-dup is tested without
 // relying on the host filesystem's case sensitivity.
@@ -33,7 +34,8 @@ const JSON_OPTS: CLIOptions = { ...TEXT, format: 'json' };
 // The scenario the golden fixture was captured from (main @ 01d2834).
 const BASE_MANIFEST = ['ADF: 0.1', '', '\u{1F3AF} ROLE: Test project', '', '\u{1F4E6} DEFAULT_LOAD:', '  - core.adf', '  - state.adf', '', '\u{1F4C2} ON_DEMAND:', '  - frontend.adf (Triggers on: React, CSS)', ''].join('\n');
 const CORE_ADF = 'ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  - TypeScript monorepo\n\n⚠️ CONSTRAINTS [load-bearing]:\n  - No secrets in commits\n';
-const BLOATED_CLAUDE = `${POINTER_CLAUDE_MD}\n## Testing\n\n- Always run pnpm test before pushing to main.\n- Never skip the integration suite in CI.\n\n## Frontend\n\n- Use React hooks and CSS modules for styling.\n`;
+// The pointer text main wrote at that commit, so each run also covers an old pointer (#448).
+const BLOATED_CLAUDE = `${OLD_POINTERS['CLAUDE.md']}\n## Testing\n\n- Always run pnpm test before pushing to main.\n- Never skip the integration suite in CI.\n\n## Frontend\n\n- Use React hooks and CSS modules for styling.\n`;
 const BLOATED_GEMINI = `${POINTER_GEMINI_MD}\n## Testing\n\n- Always run pnpm test before pushing to main.\n`;
 
 interface GoldenRun { code: number; out: string; err: string; files: Record<string, string> }
@@ -94,6 +96,15 @@ async function runJson(args: string[]): Promise<{ code: number; json: TidyJson; 
   return { code: r.code, json: JSON.parse(r.out) as TidyJson, raw: r.out };
 }
 
+/**
+ * Main's files for the same run. Where tidy rewrote the pointer, it now writes the
+ * current template (#448): the preflight block in place of the Session Start section.
+ */
+function goldenFiles(golden: GoldenRun): Record<string, string> {
+  const rewritten = golden.files['CLAUDE.md'] === OLD_POINTERS['CLAUDE.md'];
+  return rewritten ? { ...golden.files, 'CLAUDE.md': POINTER_CLAUDE_MD } : golden.files;
+}
+
 /** Main's JSON for the same run: the new output with the additive `paths` key removed. */
 function withoutPaths(raw: string): string {
   const parsed = JSON.parse(raw) as Record<string, unknown>;
@@ -115,7 +126,7 @@ describe('INV-P4-5: a single --source, and no --source, match main byte for byte
     expect(r.code).toBe(golden.code);
     expect(r.out).toBe(golden.out);
     expect(r.err).toBe(golden.err);
-    expect(snapshot()).toEqual(golden.files);
+    expect(snapshot()).toEqual(goldenFiles(golden));
   });
 
   it.each([
@@ -128,7 +139,7 @@ describe('INV-P4-5: a single --source, and no --source, match main byte for byte
     const golden = GOLDEN[label];
     expect(r.code).toBe(golden.code);
     expect(withoutPaths(r.out)).toBe(golden.out);
-    expect(snapshot()).toEqual(golden.files);
+    expect(snapshot()).toEqual(goldenFiles(golden));
   });
 });
 

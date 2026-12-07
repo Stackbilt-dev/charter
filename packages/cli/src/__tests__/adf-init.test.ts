@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { adfCommand, POINTER_AGENTS_MD, POINTER_CLAUDE_MD, POINTER_CLAUDE_MD_HYBRID } from '../commands/adf';
+import { PREFLIGHT_BLOCK_START, preflightBlock } from '../commands/preflight-block';
 import { TARGET_FILENAMES } from '@stackbilt/adf';
 
 const originalCwd = process.cwd();
@@ -93,38 +94,40 @@ describe('charter adf init — scaffolding guard', () => {
   });
 });
 
-describe('charter adf init --emit-pointers — CLAUDE.md Session Start section', () => {
-  it('POINTER_CLAUDE_MD contains a Session Start section', () => {
-    expect(POINTER_CLAUDE_MD).toContain('## Session Start');
+describe('charter adf init --emit-pointers — CLAUDE.md preflight block (#448)', () => {
+  it('POINTER_CLAUDE_MD has the preflight block in place of Session Start, and still names charter_context', () => {
+    expect(POINTER_CLAUDE_MD).toContain(preflightBlock());
+    expect(POINTER_CLAUDE_MD).not.toContain('## Session Start');
     expect(POINTER_CLAUDE_MD).toContain('charter_context');
   });
 
-  it('POINTER_CLAUDE_MD_HYBRID contains a Session Start section', () => {
-    expect(POINTER_CLAUDE_MD_HYBRID).toContain('## Session Start');
+  it('POINTER_CLAUDE_MD_HYBRID has the preflight block in place of Session Start, and still names charter_context', () => {
+    expect(POINTER_CLAUDE_MD_HYBRID).toContain(preflightBlock());
+    expect(POINTER_CLAUDE_MD_HYBRID).not.toContain('## Session Start');
     expect(POINTER_CLAUDE_MD_HYBRID).toContain('charter_context');
   });
 
-  it('POINTER_CLAUDE_MD Session Start section appears before Environment section', () => {
-    const sessionStartIdx = POINTER_CLAUDE_MD.indexOf('## Session Start');
+  it('POINTER_CLAUDE_MD preflight block appears before Environment section', () => {
+    const blockIdx = POINTER_CLAUDE_MD.indexOf(PREFLIGHT_BLOCK_START);
     const environmentIdx = POINTER_CLAUDE_MD.indexOf('## Environment');
-    expect(sessionStartIdx).toBeGreaterThan(-1);
+    expect(blockIdx).toBeGreaterThan(-1);
     expect(environmentIdx).toBeGreaterThan(-1);
-    expect(sessionStartIdx).toBeLessThan(environmentIdx);
+    expect(blockIdx).toBeLessThan(environmentIdx);
   });
 
-  it('POINTER_CLAUDE_MD_HYBRID Session Start section appears before Module Index section', () => {
-    const sessionStartIdx = POINTER_CLAUDE_MD_HYBRID.indexOf('## Session Start');
+  it('POINTER_CLAUDE_MD_HYBRID preflight block appears before Module Index section', () => {
+    const blockIdx = POINTER_CLAUDE_MD_HYBRID.indexOf(PREFLIGHT_BLOCK_START);
     const moduleIndexIdx = POINTER_CLAUDE_MD_HYBRID.indexOf('## Module Index');
-    expect(sessionStartIdx).toBeGreaterThan(-1);
+    expect(blockIdx).toBeGreaterThan(-1);
     expect(moduleIndexIdx).toBeGreaterThan(-1);
-    expect(sessionStartIdx).toBeLessThan(moduleIndexIdx);
+    expect(blockIdx).toBeLessThan(moduleIndexIdx);
   });
 
-  it('writes CLAUDE.md with Session Start section when --emit-pointers is used', async () => {
+  it('writes CLAUDE.md with the preflight block when --emit-pointers is used', async () => {
     const tmp = makeTmp();
     await adfCommand(DEFAULT_OPTIONS, ['init', '--emit-pointers']);
     const claudeMd = fs.readFileSync(path.join(tmp, 'CLAUDE.md'), 'utf-8');
-    expect(claudeMd).toContain('## Session Start');
+    expect(claudeMd).toContain(preflightBlock());
     expect(claudeMd).toContain('charter_context');
   });
 });

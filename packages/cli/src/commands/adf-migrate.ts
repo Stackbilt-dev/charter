@@ -16,20 +16,17 @@ import {
   parseManifest,
   parseMarkdownSections,
   classifyElement,
-  isDuplicateItem,
+  sectionItemKeys,
   buildMigrationPlan,
 } from '@stackbilt/adf';
 import type { AdfDocument, PatchOperation, MigrationItem, MigrationPlan, TriggerMap } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
+import { codeBlockItem, stayItemText, unseen } from './code-block-text';
+import { POINTER_CLAUDE_MD_HYBRID, pointerTemplateFor } from './pointer-templates';
+import { withoutPreflightLines } from './preflight-block';
 import {
-  POINTER_CLAUDE_MD,
-  POINTER_CLAUDE_MD_HYBRID,
-  POINTER_CURSORRULES,
-  POINTER_AGENTS_MD,
-  POINTER_GEMINI_MD,
-  POINTER_COPILOT_MD,
   CHARTER_OWNED_MARKERS,
   MODULE_INDEX_START,
   MODULE_INDEX_END,
@@ -101,23 +98,6 @@ export function discoverAgentConfigFiles(): string[] {
 }
 
 
-/**
- * The pointer template for a file name, or undefined when it has none. Resolved at
- * call time, not module load: the CLI loads index -> doctor -> adf -> adf-migrate,
- * so adf.ts's constants are still undefined while this module initialises (#355).
- */
-function pointerTemplateFor(baseName: string): string | undefined {
-  const templates: Record<string, string> = {
-    'CLAUDE.md': POINTER_CLAUDE_MD,
-    '.cursorrules': POINTER_CURSORRULES,
-    'agents.md': POINTER_AGENTS_MD,
-    'AGENTS.md': POINTER_AGENTS_MD,
-    'GEMINI.md': POINTER_GEMINI_MD,
-    'copilot-instructions.md': POINTER_COPILOT_MD,
-  };
-  return templates[baseName];
-}
-
 // ============================================================================
 // Command Entry
 // ============================================================================
@@ -156,6 +136,7 @@ export async function adfMigrateCommand(options: CLIOptions, args: string[]): Pr
 
   const results: SourceMigrationResult[] = [];
   const plannedModules = new Set<string>();
+  const seen = new Set<string>(); // dedupe: one copy a run, across every source (#448)
 
   for (const source of sources) {
     if (leftAlone.has(source)) {
@@ -164,7 +145,7 @@ export async function adfMigrateCommand(options: CLIOptions, args: string[]): Pr
       results.push({ source, skipped: true, skipReason: detail, lineCount, sectionCount: 0, actions: [{ type: 'SKIP', target: source, detail }], registrations: [] });
       continue;
     }
-    const result = migrateSource(source, aiDir, mergeStrategy, dryRun, noBackup, keepSummary, options, coexist);
+    const result = migrateSource(source, aiDir, mergeStrategy, dryRun, noBackup, keepSummary, options, coexist, seen);
     if (dryRun) dedupePlannedRegistrations(result, plannedModules);
     results.push(result);
   }
@@ -273,6 +254,7 @@ export function migrateSource(
   keepSummary: boolean,
   options: CLIOptions,
   coexist: boolean = true,
+  seen: Set<string> = new Set(),
 ): SourceMigrationResult {
   const fullPath = path.resolve(sourcePath);
   if (!fs.existsSync(fullPath)) {
@@ -303,7 +285,8 @@ export function migrateSource(
   }
 
   const lines = content.split('\n');
-  const sections = parseMarkdownSections(content);
+  // A copied preflight block is Charter's text, never a rule; edits inside it are the user's (#448).
+  const sections = parseMarkdownSections(withoutPreflightLines(content));
 
   // Load existing ADF for dedup
   let existingAdf: AdfDocument | undefined;
@@ -411,7 +394,7 @@ export function migrateSource(
       // Merge into ADF modules
       for (const [module, sectionGroups] of Object.entries(moduleGroups)) {
         const modulePath = path.join(aiDir, module);
-        applyMigrationToModule(modulePath, sectionGroups, mergeStrategy);
+        applyMigrationToModule(modulePath, sectionGroups, mergeStrategy, seen);
       }
 
       registration = register();
@@ -468,7 +451,8 @@ function groupByModule(
 function applyMigrationToModule(
   modulePath: string,
   sectionGroups: Record<string, MigrationItem[]>,
-  mergeStrategy: 'append' | 'dedupe' | 'replace'
+  mergeStrategy: 'append' | 'dedupe' | 'replace',
+  seen: Set<string>,
 ): void {
   // Load or create module document
   let doc: AdfDocument;
@@ -479,26 +463,29 @@ function applyMigrationToModule(
   }
 
   const ops: PatchOperation[] = [];
+  // dedupe: what the module holds counts as seen, in a text section too (#448)
+  if (mergeStrategy === 'dedupe') for (const key of doc.sections.flatMap(sectionItemKeys)) seen.add(key);
 
   for (const [sectionKey, items] of Object.entries(sectionGroups)) {
     const existingSection = doc.sections.find(s => s.key === sectionKey);
     const weight = items.some(i => i.classification.weight === 'load-bearing')
       ? 'load-bearing' as const
       : 'advisory' as const;
+    // dedupe: one copy a run of the same text, from any section or module (#448)
+    const formattedItems = items.map(i => formatItemForAdf(i));
+    const newItems = mergeStrategy === 'dedupe' ? unseen(formattedItems, seen) : formattedItems;
 
     if (!existingSection) {
       // Add new section with all items as list
-      const listItems = items.map(i => formatItemForAdf(i));
       ops.push({
         op: 'ADD_SECTION',
         key: sectionKey,
-        content: { type: 'list', items: listItems },
+        content: { type: 'list', items: newItems },
         weight,
       });
     } else if (existingSection.content.type === 'text') {
       // Text sections can't receive ADD_BULLET — convert to list via REPLACE_SECTION
       const existingText = existingSection.content.value.trim();
-      const newItems = items.map(i => formatItemForAdf(i));
       ops.push({
         op: 'REPLACE_SECTION',
         key: sectionKey,
@@ -506,17 +493,7 @@ function applyMigrationToModule(
       });
     } else {
       // Add individual bullets to existing list/map section
-      for (const item of items) {
-        const formatted = formatItemForAdf(item);
-
-        // Dedup check for existing content
-        if (mergeStrategy === 'dedupe' && existingSection.content.type === 'list') {
-          const isDup = existingSection.content.items.some(existing =>
-            isDuplicateItem(existing, formatted)
-          );
-          if (isDup) continue;
-        }
-
+      for (const formatted of newItems) {
         if (mergeStrategy === 'replace') {
           // Replace strategy: skip adds to existing sections (they get replaced below)
           continue;
@@ -555,6 +532,8 @@ function formatItemForAdf(item: MigrationItem): string {
     case 'rule':
       return el.content;
     case 'code-block':
+      // Only plain ``` fences are summarised; the others used to migrate in full as prose.
+      if (el.fence) return codeBlockItem(el);
       // Represent code blocks as a concise description
       if (el.language === 'bash' || el.language === 'sh') {
         return `[Build commands] ${el.content.split('\n').filter(l => l.trim()).slice(0, 3).join('; ')}${el.content.split('\n').filter(l => l.trim()).length > 3 ? ' (...)' : ''}`;
@@ -604,7 +583,7 @@ function writePointerWithRetained(
     );
     if (envItems.length > 0) {
       const envSection = '\n## Environment\n' +
-        envItems.map(i => i.element.content.trimStart().startsWith('#') ? i.element.content : `- ${i.element.content}`).join('\n') + '\n';
+        envItems.map(i => stayItemText(i.element)).join('\n') + '\n';
       pointer = pointer.replace(/## Environment[\s\S]*$/, envSection.trim() + '\n');
     }
 
@@ -640,7 +619,7 @@ function writePointerWithRetained(
     // If pointer already has ## Environment, replace that section
     // Otherwise append
     const envSection = '\n## Environment\n' +
-      envItems.map(i => i.element.content.trimStart().startsWith('#') ? i.element.content : `- ${i.element.content}`).join('\n') + '\n';
+      envItems.map(i => stayItemText(i.element)).join('\n') + '\n';
 
     if (pointer.includes('## Environment')) {
       // Replace from ## Environment to end (or next ##)

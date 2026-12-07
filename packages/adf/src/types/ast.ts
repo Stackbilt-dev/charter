@@ -12,6 +12,13 @@ export interface AdfSection {
   decoration: string | null;
   content: AdfContent;
   weight?: 'load-bearing' | 'advisory';
+  /**
+   * Text after the header's colon when the body is a list, map or metric
+   * (`IMPORTANT: run the suite` over `  - item`). Kept so a rewrite does not
+   * drop it; not part of the content, so consumers that read the items as
+   * module names or routing entries never see it (#448).
+   */
+  inline?: string;
 }
 
 export type AdfContent =

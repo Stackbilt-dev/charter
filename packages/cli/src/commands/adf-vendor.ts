@@ -20,7 +20,9 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { COPILOT_INSTRUCTIONS_FILE, copilotPointer } from './copilot-pointer';
-import { compileAdf, parseAdf, parseManifest, COMPILE_BANNER_MARKER, TARGET_FILENAMES } from '@stackbilt/adf';
+import { LEGACY_SESSION_START } from './pointer-templates';
+import { preflightBlock, PREFLIGHT_BLOCK_LINES } from './preflight-block';
+import { codeFenceMask, compileAdf, parseAdf, parseManifest, COMPILE_BANNER_MARKER, TARGET_FILENAMES } from '@stackbilt/adf';
 import type { AdfDocument, CompileTarget, ManifestVendorEntry } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
@@ -832,8 +834,10 @@ function restoreTemplate(file: VendorFile, aiDir: string): string {
 function withoutModuleIndexSection(block: string): string {
   const out: string[] = [];
   let skipping = false;
-  for (const line of block.split('\n')) {
-    if (line.trim().startsWith('## ')) skipping = line.trim() === '## Module Index';
+  const lines = block.split('\n');
+  const inCode = codeFenceMask(lines);
+  for (const [i, line] of lines.entries()) {
+    if (!inCode[i] && line.trim().startsWith('## ')) skipping = line.trim() === '## Module Index';
     if (!skipping) out.push(line);
   }
   while (out.length > 0 && out[out.length - 1].trim() === '') out.pop();
@@ -887,11 +891,11 @@ const LEGACY_POINTER_LINES = [
   '> All project rules are managed in `.ai/` by Charter.',
 ];
 
-/** Every line some Charter pointer template has ever held (trimmed, non-blank). */
-function charterTemplateLines(): Set<string> {
+/** Every line some Charter pointer template has ever held (trimmed, non-blank). Tidy uses it too (#448). */
+export function charterTemplateLines(): Set<string> {
   const templates = [
     POINTER_CLAUDE_MD, POINTER_CLAUDE_MD_HYBRID, POINTER_AGENTS_MD, POINTER_CURSORRULES, POINTER_GEMINI_MD, POINTER_COPILOT_MD, copilotPointer(),
-    ...LEGACY_POINTER_LINES, ...VENDOR_FILES.map(name => `# ${name}`),
+    ...LEGACY_POINTER_LINES, LEGACY_SESSION_START, ...PREFLIGHT_BLOCK_LINES, ...VENDOR_FILES.map(name => `# ${name}`),
   ];
   return new Set(templates.flatMap(t => t.split('\n')).map(l => l.trim()).filter(Boolean));
 }
@@ -973,13 +977,17 @@ export function restoreVendorFile(aiDir: string, file: VendorFile, options: Rest
     // Its retained block (or retained sections outside one) is the user's: it is
     // carried into the pointer, so it never counts as a difference (#303).
     const target = (Object.keys(TARGET_FILENAMES) as CompileTarget[]).find(t => TARGET_FILENAMES[t] === file);
-    let fresh: string | null = null;
-    try {
-      fresh = target ? compileAdf({ target, aiDir, readFile: (f: string) => fs.readFileSync(f, 'utf-8') }).output : null;
-    } catch {
-      fresh = null;
-    }
+    const render = (preamble: string): string | null => {
+      try {
+        return target ? compileAdf({ target, aiDir, readFile: (f: string) => fs.readFileSync(f, 'utf-8'), preamble }).output : null;
+      } catch {
+        return null;
+      }
+    };
     const opts = { aiLines: readAiModuleLines(aiDir) };
+    // Output compiled by a CLI without the preflight block (#448) is Charter's too.
+    const older = render('');
+    const fresh = older !== null && compiledMatchesFresh(older, current, file, opts) ? older : render(preflightBlock());
     const composed = fresh === null ? null : composeCompiled(fresh, current, file, opts);
     if (fresh === null || composed === null || !compiledMatchesFresh(fresh, current, file, opts)) {
       return refuse('compiled-differs', `charter adf vendor set ${file} compiled`,

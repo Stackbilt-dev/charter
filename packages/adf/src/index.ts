@@ -8,7 +8,7 @@ export { evaluateEvidence } from './evidence';
 export type { EvidenceReport, StaleBaselineWarning } from './evidence';
 export { parseMarkdownSections } from './markdown-parser';
 export type { MarkdownSection, MarkdownElement, RuleStrength, StrengthConfig } from './markdown-parser';
-export { classifyElement, isDuplicateItem, buildMigrationPlan } from './content-classifier';
+export { classifyElement, isDuplicateItem, isExactDuplicate, exactDuplicateKey, sectionItemKeys, buildMigrationPlan } from './content-classifier';
 export type {
   ClassificationResult,
   RoutingTrace,
@@ -21,6 +21,8 @@ export type {
   ClassifierConfig,
 } from './content-classifier';
 export { stripCharterSentinels, isCharterSentinel } from './sentinels';
+export { findCodeFences, codeFenceMask } from './code-fence';
+export type { CodeFence } from './code-fence';
 export {
   compileAdf,
   buildBanner,

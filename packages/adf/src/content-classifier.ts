@@ -5,8 +5,9 @@
  * with STAY/MIGRATE routing decisions. Uses deterministic heuristics, no LLM calls.
  */
 
+import { findCodeFences } from './code-fence';
 import type { MarkdownSection, MarkdownElement } from './markdown-parser';
-import type { AdfDocument } from './types';
+import type { AdfDocument, AdfSection } from './types';
 
 // ============================================================================
 // Types
@@ -450,8 +451,10 @@ export function classifyElement(
 // ============================================================================
 
 /**
- * Check if two text items are duplicates using Jaccard similarity.
- * Threshold: 0.8 (80% word overlap = duplicate).
+ * Check if two text items are near-duplicates using Jaccard similarity.
+ * Threshold: 0.8 (80% word overlap = duplicate). It compares words only, so
+ * two items that differ by one flag or number can match: tidy and migrate do
+ * not drop an item on this test, only on isExactDuplicate (#448).
  */
 export function isDuplicateItem(existing: string, candidate: string): boolean {
   const setA = new Set(tokenize(existing));
@@ -469,6 +472,138 @@ export function isDuplicateItem(existing: string, candidate: string): boolean {
   return union > 0 && intersection / union >= 0.8;
 }
 
+// The fence run may not give characters back (`(?!`)`): a shorter run can never
+// match where the whole run failed, and backtracking through it is quadratic.
+const FENCE_OPEN_RE = /^\s*(`{3,}(?!`)|~{3,}(?!~))(.*)$/;
+
+/**
+ * Runs of whitespace made one space, except inside `code spans`: a run of
+ * backticks up to the next run of the same length, as CommonMark reads them.
+ * A run with no such closer is plain text. Linear in the length of the line.
+ */
+function collapseOutsideCodeSpans(line: string): string {
+  const runs: Array<[number, number]> = []; // [start, length]
+  for (let i = 0; i < line.length; ) {
+    if (line[i] !== '`') {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < line.length && line[j] === '`') j++;
+    runs.push([i, j - i]);
+    i = j;
+  }
+  // The runs of each length, in order, and how far each list has been read.
+  const byLength = new Map<number, number[]>();
+  runs.forEach(([, length], k) => {
+    const list = byLength.get(length);
+    if (list) list.push(k);
+    else byLength.set(length, [k]);
+  });
+  const read = new Map<number, number>();
+  let out = '';
+  let last = 0;
+  for (let k = 0; k < runs.length; ) {
+    const [start, length] = runs[k];
+    const list = byLength.get(length) ?? [];
+    let p = read.get(length) ?? 0;
+    while (p < list.length && list[p] <= k) p++;
+    read.set(length, p);
+    if (p === list.length) {
+      k++;
+      continue;
+    }
+    const [closeStart, closeLength] = runs[list[p]];
+    out += line.slice(last, start).replace(/\s+/g, ' ') + line.slice(start, closeStart + closeLength);
+    last = closeStart + closeLength;
+    k = list[p] + 1;
+  }
+  return (out + line.slice(last).replace(/\s+/g, ' ')).trim();
+}
+
+/** A fenced item: info string and body, without the fences and the list item's indent. */
+function codeKey(open: RegExpExecArray, rest: string[]): string {
+  // The writer puts the closing fence at the list item's indent: at most the two spaces of `- `.
+  const close = /^( *)(`{3,}|~{3,})\s*$/.exec(rest[rest.length - 1] ?? '');
+  const closes = close !== null && close[2][0] === open[1][0] && close[2].length >= open[1].length;
+  const indent = closes ? close[1].slice(0, 2) : '';
+  // Line ends are trimmed, as parseAdf trims them on every line.
+  const body = (closes ? rest.slice(0, -1) : rest).map(l => (l.startsWith(indent) ? l.slice(indent.length) : l).trimEnd());
+  return `\u0000code ${open[2].trim()}\n${body.join('\n')}`;
+}
+
+/**
+ * What a duplicate check compares (#448). Line endings never count.
+ * - An item that opens with a code fence is code: line for line, without its
+ *   fence characters and the indent of the list item that holds it.
+ * - An item on more than one line (a paragraph, indented code) keeps every
+ *   space at the start of its later lines; only line ends are trimmed.
+ * - One line of prose has every run of whitespace made one space, except
+ *   inside a `code span`.
+ */
+export function exactDuplicateKey(text: string): string {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  while (lines.length > 1 && lines[lines.length - 1].trim() === '') lines.pop();
+  const open = FENCE_OPEN_RE.exec(lines[0]);
+  if (open) return codeKey(open, lines.slice(1));
+  if (lines.length > 1) return [lines[0].trim(), ...lines.slice(1).map(l => l.trimEnd())].join('\n');
+  return collapseOutsideCodeSpans(lines[0]);
+}
+
+/**
+ * Check if two text items are the same text, as exactDuplicateKey compares
+ * them: whitespace is ignored only in one line of prose outside code spans.
+ * Case, punctuation and every word count, so an item that differs by one
+ * flag is not a duplicate (#448).
+ */
+export function isExactDuplicate(existing: string, candidate: string): boolean {
+  return exactDuplicateKey(existing) === exactDuplicateKey(candidate);
+}
+
+/**
+ * The items of an .adf text section, as tidy and migrate write them when an
+ * item spans lines: each `- ` line at the start of a line begins one, unless
+ * it is inside a code fence; it keeps its `- `. Text before the first `- ` line
+ * is an item too.
+ */
+function textSectionItems(value: string): string[] {
+  const lines = value.split('\n');
+  const inBody = new Array<boolean>(lines.length).fill(false);
+  for (const fence of findCodeFences(lines)) inBody.fill(true, fence.start + 1, fence.end);
+  const items: string[][] = [];
+  lines.forEach((line, i) => {
+    if (items.length === 0 || (!inBody[i] && /^- /.test(line))) items.push([]);
+    items[items.length - 1].push(line);
+  });
+  return items.map(item => item.join('\n'));
+}
+
+/**
+ * The exactDuplicateKey of each item an .adf section holds: its list items, or
+ * a text section's whole text and each item in it (#448). A `- ` item of code
+ * whose later lines sit left of its text, as 2.x tidy wrote code at column 0,
+ * gets no key: the parser cannot tell how far those lines were indented, so it
+ * is never a duplicate.
+ */
+export function sectionItemKeys(section: AdfSection): string[] {
+  if (section.content.type === 'list') return section.content.items.map(exactDuplicateKey);
+  if (section.content.type !== 'text') return [];
+  const keys = [exactDuplicateKey(section.content.value)];
+  for (const item of textSectionItems(section.content.value)) {
+    const text = item.replace(/^- /, '');
+    if (text !== item && FENCE_OPEN_RE.test(text.split('\n')[0]) && /\n(?! {2}|\n|$)/.test(text)) continue;
+    keys.push(exactDuplicateKey(text));
+  }
+  return keys;
+}
+
+/** The element as an .adf item holds it: a code block in its fences. */
+function dedupText(element: MarkdownElement): string {
+  if (element.type !== 'code-block') return element.content;
+  const fence = element.fence ?? '```';
+  return `${fence}${element.language ?? ''}\n${element.content}\n${fence}`;
+}
+
 function tokenize(text: string): string[] {
   return text
     .toLowerCase()
@@ -484,7 +619,9 @@ function tokenize(text: string): string[] {
 /**
  * Build a complete migration plan from parsed markdown sections.
  *
- * If existingAdf is provided, uses Jaccard dedup to skip items already present.
+ * If existingAdf is provided, an item that is already there, word for word
+ * (isExactDuplicate), is marked STAY with reason 'Already exists in ADF
+ * (deduplicated)'. A near-duplicate is migrated, so no text is dropped (#448).
  */
 export function buildMigrationPlan(
   sections: MarkdownSection[],
@@ -494,19 +631,8 @@ export function buildMigrationPlan(
 ): MigrationPlan {
   const items: MigrationItem[] = [];
 
-  // Collect existing ADF content for dedup
-  const existingItems = new Set<string>();
-  if (existingAdf) {
-    for (const section of existingAdf.sections) {
-      if (section.content.type === 'list') {
-        for (const item of section.content.items) {
-          existingItems.add(item);
-        }
-      } else if (section.content.type === 'text') {
-        existingItems.add(section.content.value);
-      }
-    }
-  }
+  // Collect existing ADF content for dedup, keyed as isExactDuplicate compares
+  const existingItems = new Set((existingAdf?.sections ?? []).flatMap(sectionItemKeys));
 
   for (const section of sections) {
     for (const element of section.elements) {
@@ -514,9 +640,7 @@ export function buildMigrationPlan(
 
       // Dedup against existing ADF
       if (classification.decision === 'MIGRATE' && existingItems.size > 0) {
-        const isDup = [...existingItems].some(existing =>
-          isDuplicateItem(existing, element.content)
-        );
+        const isDup = existingItems.has(exactDuplicateKey(dedupText(element)));
         if (isDup) {
           // Still track as STAY (already migrated)
           items.push({

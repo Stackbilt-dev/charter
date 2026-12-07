@@ -41,6 +41,9 @@ export function parseAdf(input: string): AdfDocument {
   return { version, sections };
 }
 
+/**
+ * Every line trimmed at the end, code included, as before 3.0.0 (#448).
+ */
 function normalizeInput(input: string): string[] {
   return input
     .replace(/\r\n/g, '\n')
@@ -126,6 +129,8 @@ function classifySection(raw: RawSection): AdfSection {
   if (raw.weight) {
     section.weight = raw.weight;
   }
+  // Text after the colon over a list, map or metric is kept beside it (#448)
+  if (raw.inlineValue && content.type !== 'text') section.inline = raw.inlineValue;
   return section;
 }
 
