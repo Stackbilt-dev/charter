@@ -104,8 +104,9 @@ function formatBody(content: AdfContent): string[] {
  * spaces under it. Unindented, a line is not part of the section: one like
  * `IMPORTANT: run the suite` becomes a section of its own, and its text can be
  * lost on the next rewrite (#448). The parser takes the two spaces off again,
- * so the item reads back exactly as written, code indent included. Read back,
- * such a section is a text section, which the next write leaves as it is.
+ * so the text reads back, though not always its layout: a later line that
+ * starts with `- ` can come back as an item of its own, and trailing
+ * whitespace is trimmed.
  */
 function indentContinuation(item: string): string {
   return item.replace(/\n(?=[^\n])/g, '\n  ');
