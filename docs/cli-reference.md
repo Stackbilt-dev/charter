@@ -280,21 +280,30 @@ filesystem), so it behaves identically on case-sensitive and case-insensitive
 checkouts, and it is skipped under `--adf-only` and outside a git repository.
 
 `charter context-refresh` rewrites `.ai/context.adf` and
-`.ai/context.snapshot.json` on every run, and Claude Code's prompt hook runs it
-on every prompt. A repo that has committed them gets a dirty tree on every
-prompt, and the committed copies go stale. The `generated context tracking`
-check reads the git index for both files and, when either is tracked, names it
-with the same two-step remedy: add the file names to `.ai/.gitignore` (or any
-`.gitignore` already covering them), *then* `git rm --cached` them. The files
-stay on disk, so `charter_context` keeps working. A tracked `context.adf` whose
-staged content isn't the generated snapshot is a module you wrote, and is never
-flagged. Like the telemetry check this is `INFO`, never fails CI, and is skipped
+`.ai/context.snapshot.json` on every run (and `.charter/repo-intel/snapshot.json`
+when the repo-intel source is on), and Claude Code's prompt hook runs it on
+every prompt. A repo that has committed them gets a dirty tree on every prompt,
+and the committed copies go stale. The `generated context tracking` check reads
+the git index for these paths and, when any is tracked, names each one once
+(also mid-merge) with the same two-step remedy: add the names to
+`.ai/.gitignore` (`repo-intel/` to `.charter/.gitignore`), or any `.gitignore`
+already covering them, *then* `git rm --cached` them. The files stay on disk, so
+`charter_context` keeps working. `context-refresh` overwrites `context.adf`
+whatever it holds, so a tracked `context.adf` that isn't the generated snapshot
+(judged from the index, or from `HEAD` during a merge conflict) is flagged too,
+with a note giving the `git show` command that saves its text under another
+name. Like the telemetry check this is `INFO`, never fails CI, and is skipped
 outside a git repository; unlike it, it also runs under `--adf-only`.
 
 `charter adf init` and `charter bootstrap` write `.ai/.gitignore` with both file
-names (appending only missing lines to an existing one), and say so in their
-output. `context.adf` is left out when a hand-written module of that name is
-on disk.
+names, appending only the missing lines to an existing one, and say whether
+they created or updated it. Inside a git repository they ask
+`git check-ignore`, so a name that any ignore rule already covers (globs
+included) is not appended, and a name you un-ignored with a `!` pattern is left
+alone; outside one, only exact entries in `.ai/.gitignore` count. Both commands
+warn when a hand-written `context.adf` is on disk, since `context-refresh` will
+replace it. `context-refresh` writes `.charter/repo-intel/.gitignore` (`*`)
+next to the repo-intel snapshot, so that directory ignores itself.
 
 #### Source LOC budgets (god-object drift)
 

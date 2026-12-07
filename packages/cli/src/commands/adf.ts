@@ -37,7 +37,7 @@ import {
 import { PatchOperationArraySchema } from '../schemas/patch-ops';
 import { tryEnsureBackupGitignore } from './adf-scaffold-merge';
 import type { ScaffoldMode } from './adf-scaffold-merge';
-import { gateReset, gitignoreReportLine, reportScaffoldRun, splitWritten, writeAdfScaffolds } from './adf-scaffold-write';
+import { aiDirLabel, gateReset, gitignoreReportLine, reportScaffoldRun, splitWritten, writeAdfScaffolds } from './adf-scaffold-write';
 import type { ResetConfirmation, ScaffoldSpec } from './adf-scaffold-write';
 
 // Re-export named-scaffold registry for programmatic consumers and tests.
@@ -451,7 +451,7 @@ async function adfInit(options: CLIOptions, args: string[]): Promise<number> {
 
   if (report) return reportScaffoldRun(options, { ...result }, mode, w, aiDir, { backupGitignore, resetAdf }, later);
   // A fresh --force/--reset-adf run keeps plain adf init's output; engine warnings still print (stderr under JSON).
-  for (const x of mode === 'skip' ? [] : w.warnings) if (options.format === 'json') console.warn(`Warning: ${x}`); else console.log(`  Warning: ${x}`);
+  for (const x of w.warnings) if (options.format === 'json') console.warn(`Warning: ${x}`); else console.log(`  Warning: ${x}`);
   if (options.format === 'json') {
     console.log(JSON.stringify({
       ...result,
@@ -474,7 +474,12 @@ async function adfInit(options: CLIOptions, args: string[]): Promise<number> {
     for (const file of moduleFiles) {
       console.log(`    .ai/${file.padEnd(19)}\u2014 Domain-specific rules (on-demand)`);
     }
-    if (w.gitignore) console.log(`    .ai/.gitignore      \u2014 Keeps context-refresh output out of git`);
+    if (w.gitignore === 'created') console.log(`    .ai/.gitignore      \u2014 Keeps context-refresh output out of git`);
+    const ignoreLine = w.gitignore === 'updated' ? gitignoreReportLine(w, aiDirLabel(aiDir)) : null;
+    if (ignoreLine) {
+      console.log('');
+      console.log(ignoreLine);
+    }
     if (skippedFiles.length > 0) {
       console.log('');
       console.log('  Skipped (already exist \u2014 --force merges the template in, --reset-adf replaces them):');

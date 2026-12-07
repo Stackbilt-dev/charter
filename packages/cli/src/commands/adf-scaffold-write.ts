@@ -20,7 +20,7 @@ import * as crypto from 'node:crypto';
 import type { CLIOptions } from '../index';
 import { CLIError } from '../index';
 import { registerManifestModules } from './adf-manifest-register';
-import { ensureGeneratedContextGitignore, GENERATED_CONTEXT_FILES } from './generated-context';
+import { ensureGeneratedContextGitignore, GENERATED_CONTEXT_FILES, hasHandAuthoredContextModule } from './generated-context';
 import { readVendorRecord, recordVendorModes } from './adf-vendor';
 import { dropRecordEntries, POPULATE_RECORD_FILE } from './adf-populate-record';
 import {
@@ -274,6 +274,10 @@ export function writeAdfScaffolds(opts: ScaffoldWriteOptions): ScaffoldWriteResu
     const msg = err instanceof Error ? err.message : String(err);
     warnings.push(`Could not write ${prefix}.gitignore (${msg}); add ${GENERATED_CONTEXT_FILES.join(' and ')} to it by hand so context-refresh output stays out of git.`);
   }
+  // The name is context-refresh's, which overwrites it whatever it holds.
+  if (hasHandAuthoredContextModule(aiDir)) {
+    warnings.push(`${prefix}context.adf is not the generated snapshot, so it looks like a module you wrote. "charter context-refresh" replaces this file whatever it holds, and ${prefix}.gitignore keeps it out of git: move its text to another module and register that in ${prefix}manifest.adf.`);
+  }
 
   if (priorRecord.size > 0) {
     const entries = [...priorRecord].sort((a, b) => a[1].index - b[1].index).map(([file, { mode: m }]) => ({ file, mode: m }));
@@ -373,7 +377,6 @@ export async function gateReset(
   return { confirmation, refused: true };
 }
 
-/** A run's scaffold names split into written and not written (`.adf.lock` last), as adf init reports them. */
 /** Text line for a written `<aiDir>/.gitignore` (#474), or null. */
 export function gitignoreReportLine(w: ScaffoldWriteResult, prefix: string): string | null {
   if (!w.gitignore) return null;
@@ -381,6 +384,7 @@ export function gitignoreReportLine(w: ScaffoldWriteResult, prefix: string): str
   return `  ${verb} ${prefix}.gitignore (keeps context-refresh output out of git)`;
 }
 
+/** A run's scaffold names split into written and not written (`.adf.lock` last), as adf init reports them. */
 export function splitWritten(w: ScaffoldWriteResult, scaffolds: ScaffoldSpec[]): { written: string[]; notWritten: string[] } {
   const wrote = (o: ScaffoldOutcome): boolean => o.kind === 'created' || o.kind === 'merged' || o.kind === 'replaced';
   const written = scaffolds.filter((_s, i) => wrote(w.scaffolds[i])).map(s => s.name);

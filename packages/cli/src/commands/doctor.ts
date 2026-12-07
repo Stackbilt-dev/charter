@@ -6,7 +6,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { GENERATED_CONTEXT_FILES, isGeneratedContextModule, stripGeneratedPointerSession } from './generated-context';
+import { GENERATED_CONTEXT_FILES, isGeneratedContextModule, REPO_INTEL_DIR, stripGeneratedPointerSession } from './generated-context';
 import { withoutPreflightLines } from './preflight-block';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
@@ -141,29 +141,39 @@ function checkTelemetryTracking(configPath: string): DoctorResult['checks'][numb
 }
 
 /**
- * Check whether `context-refresh`'s output is tracked by git (#474). Both
- * files are rewritten on every refresh (Claude Code's hook runs one per
- * prompt), so a tracked copy dirties the tree on every prompt and goes stale.
- * A tracked `context.adf` whose staged content is not the generated snapshot
- * is a hand-authored module and is left alone. Index only, like telemetry.
+ * Check whether `context-refresh`'s output is tracked by git (#474): the two
+ * files in the ADF directory, and the repo-intel snapshot. All are rewritten
+ * on every refresh (Claude Code's hook runs one per prompt), so a tracked copy
+ * dirties the tree on every prompt and goes stale. A tracked `context.adf`
+ * whose content is not the generated snapshot is flagged too, with a note:
+ * context-refresh overwrites that file whatever it holds. Index only, like
+ * telemetry; a path in a merge conflict is listed once.
  */
 function checkGeneratedContextTracking(aiDir: string): DoctorResult['checks'][number] | undefined {
-  const label = aiDir.replace(/\\/g, '/');
-  const paths = GENERATED_CONTEXT_FILES.map(f => `${label}/${f}`);
+  const label = aiDir.replace(/\\/g, '/').replace(/\/+$/, '');
+  const aiPaths = GENERATED_CONTEXT_FILES.map(f => `${label}/${f}`);
   let tracked: string[];
   try {
-    tracked = runGit(['ls-files', '--', ...paths])
+    tracked = [...new Set(runGit(['ls-files', '--', ...aiPaths, REPO_INTEL_DIR])
       .split(/\r?\n/)
       .map(line => line.trim())
-      .filter(Boolean)
-      .filter(f => !f.endsWith('/context.adf') || isGeneratedContextModuleSafe(runGit(['show', `:./${f}`])));
+      .filter(Boolean))];
   } catch {
     return undefined;
   }
 
+  const watched = `${aiPaths.join(', ')} and ${REPO_INTEL_DIR}/`;
   if (tracked.length === 0) {
-    return { name: 'generated context tracking', status: 'PASS', details: `${paths.join(' and ')} are not tracked by git.` };
+    return { name: 'generated context tracking', status: 'PASS', details: `${watched} are not tracked by git.` };
   }
+
+  const intel = tracked.filter(f => f.startsWith(`${REPO_INTEL_DIR}/`));
+  const ai = tracked.filter(f => !intel.includes(f));
+  const handWritten = ai.find(f => path.posix.basename(f) === 'context.adf' && isHandWrittenInGit(f));
+  const ignoreSteps = [
+    ...(ai.length > 0 ? [`add ${ai.map(f => path.posix.basename(f)).join(' and ')} to ${label}/.gitignore`] : []),
+    ...(intel.length > 0 ? [`add repo-intel/ to ${path.posix.dirname(REPO_INTEL_DIR)}/.gitignore`] : []),
+  ];
 
   // INFO, not WARN, for the reason given in checkTelemetryTracking: a repo
   // that committed these before this check existed must not fail CI on upgrade.
@@ -173,19 +183,34 @@ function checkGeneratedContextTracking(aiDir: string): DoctorResult['checks'][nu
     status: 'INFO',
     details: `${tracked.length} generated context file(s) tracked by git: ${tracked.join(', ')}`
       + `\n    "charter context-refresh" rewrites them on every run, so the tree turns dirty and the committed copies go stale.`
-      + `\n    1. Make sure they are ignored: add ${tracked.map(f => f.slice(label.length + 1)).join(' and ')} to ${label}/.gitignore`
+      + (handWritten
+        ? `\n    The tracked ${handWritten} is not the generated snapshot, so it looks like a module someone wrote, and`
+          + `\n    context-refresh replaces it whatever it holds. Save that text under another name first:`
+          + `\n    git show ":./${handWritten}" > ${label}/<name>.adf, then register <name>.adf in ${label}/manifest.adf.`
+        : '')
+      + `\n    1. Make sure they are ignored: ${ignoreSteps.join('; ')}`
       + `\n       (or any .gitignore already covering them), or step 2 is undone by the next "git add -A".`
       + `\n    2. Run: git rm --cached ${tracked.map(f => `"${f}"`).join(' ')}`
       + `\n    The files stay on disk, so "charter_context" keeps working.`,
   };
 }
 
-function isGeneratedContextModuleSafe(content: string): boolean {
-  try {
-    return isGeneratedContextModule('context.adf', content);
-  } catch {
-    return false;
+/**
+ * Whether git's copy of a tracked `context.adf` is a module someone wrote: the
+ * staged copy, or HEAD's when the path is in a merge conflict. False when
+ * neither can be read.
+ */
+function isHandWrittenInGit(file: string): boolean {
+  for (const spec of [`:./${file}`, `HEAD:./${file}`]) {
+    let content: string;
+    try {
+      content = runGit(['show', spec]);
+    } catch {
+      continue;
+    }
+    return !isGeneratedContextModule('context.adf', content);
   }
+  return false;
 }
 
 // ============================================================================

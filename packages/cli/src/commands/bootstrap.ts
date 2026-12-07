@@ -274,7 +274,8 @@ export async function bootstrapCommand(options: CLIOptions, args: string[]): Pro
     const scaffoldFiles = new Set(outcomes.map(o => o.file));
     for (const f of (adfResult.step.details.files as string[] || [])) {
       if (scaffoldFiles.has(f)) continue;
-      console.log(`  ${f === '.ai/.adf.lock' && adfResult.lockExisted ? 'Updated' : 'Created'} ${f}`);
+      const existed = (f === '.ai/.adf.lock' && adfResult.lockExisted) || (f === '.ai/.gitignore' && adfResult.gitignore === 'updated');
+      console.log(`  ${existed ? 'Updated' : 'Created'} ${f}`);
     }
     for (const f of (adfResult.step.details.pointers as string[] || [])) {
       console.log(`  Generated ${f}`);
@@ -1124,9 +1125,10 @@ function runAdfInitPhase(
   mode: ScaffoldMode,
   force: boolean,
   preset?: StackPreset,
-): { step: StepResult; lockExisted: boolean; replacedText: Map<string, string> } {
+): { step: StepResult; lockExisted: boolean; gitignore: 'created' | 'updated' | null; replacedText: Map<string, string> } {
   const warnings: string[] = [];
   let lockExisted = false;
+  let gitignore: 'created' | 'updated' | null = null;
   let replacedText = new Map<string, string>();
   const files: string[] = [];
   const pointers: string[] = [];
@@ -1147,6 +1149,7 @@ function runAdfInitPhase(
     files.push(...scaffoldResult.files);
     warnings.push(...scaffoldResult.warnings);
     lockExisted = scaffoldResult.lockExisted;
+    gitignore = scaffoldResult.gitignore;
     replacedText = scaffoldResult.replacedText;
     const backupGitignore = tryEnsureBackupGitignore(aiDir, w => warnings.push(w));
 
@@ -1269,6 +1272,7 @@ function runAdfInitPhase(
         warnings,
       },
       lockExisted,
+      gitignore,
       replacedText,
     };
   } catch (err: unknown) {
@@ -1282,6 +1286,7 @@ function runAdfInitPhase(
         warnings,
       },
       lockExisted,
+      gitignore,
       replacedText,
     };
   }
