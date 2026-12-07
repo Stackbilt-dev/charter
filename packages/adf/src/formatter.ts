@@ -102,8 +102,9 @@ function formatBody(content: AdfContent): string[] {
 /**
  * A list item or map value that spans lines, every later line indented two
  * spaces under it. Unindented, a line that looks like a header, such as
- * `IMPORTANT: run the suite`, becomes a section of its own, and its text can be
- * lost on the next rewrite (#448). The parser takes the two spaces off again,
+ * `IMPORTANT: run the suite`, becomes a section of its own, split off from
+ * its item (before 3.0.0 its text could then be lost on the next rewrite,
+ * #448). The parser takes the two spaces off again,
  * so the text reads back, though not always its layout: a later line that
  * starts with `- ` can come back as an item of its own, and trailing
  * whitespace is trimmed.
