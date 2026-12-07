@@ -15,7 +15,7 @@ import * as path from 'path';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
-import { analyze, SurfaceInputSchema, formatSurfaceMarkdown } from '@stackbilt/surface';
+import { analyze, SurfaceInputSchema, formatSurfaceMarkdown, describeScopeCounts } from '@stackbilt/surface';
 import { z } from 'zod';
 
 export async function surfaceCommand(options: CLIOptions, args: string[]): Promise<number> {
@@ -74,6 +74,10 @@ export async function surfaceCommand(options: CLIOptions, args: string[]): Promi
   console.log(`  API Surface`);
   console.log(`  root:    ${path.relative(process.cwd(), surface.root) || '.'}`);
   console.log(`  routes:  ${surface.summary.routeCount}`);
+  const outOfScope = surface.routes.filter((r) => (r.scope ?? 'implemented') !== 'implemented');
+  if (outOfScope.length > 0) {
+    console.log(`           ${surface.routes.length - outOfScope.length} implemented; likely not served: ${describeScopeCounts(outOfScope)}`);
+  }
   console.log(`  tables:  ${surface.summary.schemaTableCount}`);
   console.log('');
 
@@ -93,7 +97,8 @@ export async function surfaceCommand(options: CLIOptions, args: string[]): Promi
     console.log('  Registered routes:');
     for (const r of surface.routes.slice(0, limit)) {
       const fullPath = r.prefix ? `${r.prefix}${r.path}` : r.path;
-      console.log(`    ${r.method.padEnd(6)} ${fullPath.padEnd(40)} ${r.file}:${r.line}`);
+      const scope = r.scope && r.scope !== 'implemented' ? ` (${r.scope})` : '';
+      console.log(`    ${r.method.padEnd(6)} ${fullPath.padEnd(40)} ${r.file}:${r.line}${scope}`);
     }
     if (surface.routes.length > limit) {
       console.log(`    ... (${surface.routes.length - limit} more)`);
@@ -105,7 +110,8 @@ export async function surfaceCommand(options: CLIOptions, args: string[]): Promi
     console.log('  Schema tables:');
     for (const t of surface.schemas) {
       const pk = t.columns.filter((c) => c.primaryKey).map((c) => c.name).join(', ');
-      console.log(`    ${t.name.padEnd(24)} ${t.columns.length} columns${pk ? `, pk: ${pk}` : ''}`);
+      const scope = t.scope && t.scope !== 'implemented' ? ` (${t.scope})` : '';
+      console.log(`    ${t.name.padEnd(24)} ${t.columns.length} columns${pk ? `, pk: ${pk}` : ''}${scope}`);
     }
     console.log('');
   }

@@ -15,8 +15,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execSync } from 'node:child_process';
 import cliPkg from '../../package.json';
-import { analyze as analyzeBlast, BlastInputSchema } from '@stackbilt/blast';
-import { analyze as analyzeSurface, SurfaceInputSchema } from '@stackbilt/surface';
+import { buildGraph, topHotFiles } from '@stackbilt/blast';
+import { analyze as analyzeSurface, SurfaceInputSchema, describeScopeCounts, type SurfaceScope } from '@stackbilt/surface';
 import { parseAdf, parseManifest } from '@stackbilt/adf';
 import { detectTsconfigAliases } from './blast';
 import { detectStack, loadPackageContexts } from './setup';
@@ -70,138 +70,62 @@ function getGitSha(): string {
 }
 
 // ============================================================================
-// Seed strategy (keyed by preset)
+// Helpers
 // ============================================================================
 
-function getSeedCandidates(preset: string, root: string, pkgBin: Record<string, string>): string[] {
-  const candidates: string[] = [];
-
-  const tryExts = (base: string): string[] =>
-    ['.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs'].map((ext) => base + ext);
-
-  const srcIndex = tryExts(path.join(root, 'src', 'index'));
-  const srcMain = tryExts(path.join(root, 'src', 'main'));
-  const srcApp = tryExts(path.join(root, 'src', 'App'));
-  const srcServer = tryExts(path.join(root, 'src', 'server'));
-  const srcAppLower = tryExts(path.join(root, 'src', 'app'));
-  const wranglerEntry = resolveWranglerEntry(root);
-
-  // Files with "routes" in name
-  const routeFiles = findFilesWithNamePattern(root, /routes/i);
-
-  const workerSeeds = [
-    ...srcIndex,
-    ...routeFiles,
-    ...(wranglerEntry ? [wranglerEntry] : []),
-  ];
-  const frontendSeeds = [...srcApp, ...srcMain, ...srcIndex];
-  const backendSeeds = [...srcIndex, ...srcServer, ...srcAppLower];
-  const cliSeeds = [
-    ...Object.values(pkgBin).map((b) => path.resolve(root, b)),
-    ...findCommandFiles(root),
-  ];
-
-  switch (preset) {
-    case 'worker':
-      candidates.push(...workerSeeds);
-      break;
-    case 'frontend':
-      candidates.push(...frontendSeeds);
-      break;
-    case 'backend':
-      candidates.push(...backendSeeds);
-      break;
-    case 'fullstack':
-      candidates.push(...workerSeeds, ...frontendSeeds);
-      break;
-    case 'cli':
-      candidates.push(...cliSeeds);
-      break;
-    case 'docs': {
-      const readme = path.join(root, 'README.md');
-      if (fs.existsSync(readme)) candidates.push(readme);
-      const docsMds = findMarkdownFiles(root);
-      candidates.push(...docsMds);
-      break;
-    }
-    default:
-      candidates.push(...srcIndex, ...srcMain);
-      break;
-  }
-
-  // Filter to existing files, deduplicate, cap at 10
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const c of candidates) {
-    if (!seen.has(c) && fs.existsSync(c)) {
-      seen.add(c);
-      result.push(c);
-      if (result.length >= 10) break;
-    }
-  }
-  return result;
+/** Repo-relative path with forward slashes, whatever the platform. */
+function toPosix(p: string): string {
+  return p.replace(/\\/g, '/');
 }
 
-function resolveWranglerEntry(root: string): string | null {
-  const wranglerPath = path.join(root, 'wrangler.toml');
-  if (!fs.existsSync(wranglerPath)) return null;
-  try {
-    const content = fs.readFileSync(wranglerPath, 'utf8');
-    const m = content.match(/^main\s*=\s*["']?([^"'\n]+)["']?/m);
-    if (m) return path.resolve(root, m[1].trim());
-  } catch {
-    // ignore
-  }
-  return null;
+/**
+ * One short line for an analysis error, fit for the brief: the first line of
+ * the message, with `root` written as `.` and other absolute paths shortened
+ * to `<path>`, capped at 160 characters. A raw message can span lines or show
+ * where the user's files live. The shortening is best effort: a path cannot
+ * always be told from the text around it, so part of a path after a character
+ * such as a space, quote, bracket, comma or semicolon (`/home/Jo Smith Jr`,
+ * `/Users/o'brien`) can still show.
+ */
+export function describeAnalysisError(err: unknown, root: string): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const firstLine = message.split(/\r?\n/).find((l) => l.trim().length > 0)?.trim() ?? '';
+  const rootPosix = toPosix(root).replace(/\/+$/, '');
+  // The root only where a path segment ends, so `<root>-other/a` is not
+  // `.-other/a`, and not before a space and a word that holds a `/`
+  // (`<root> 2/a`, a sibling directory).
+  const rootPattern = new RegExp(
+    `${rootPosix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![^/\\s'"\`()<>,;:])(?! [^\\s'"\`()<>,;/]+/)`,
+    'g'
+  );
+  const relative = rootPosix.length > 1 ? toPosix(firstLine).replace(rootPattern, '.') : toPosix(firstLine);
+  const scrubbed = relative
+    // A quoted absolute path, spaces and all (`open 'C:/Users/Jo Smith/x'`).
+    .replace(/(['"`])(?:[A-Za-z]:)?\/[^'"`]+\1/g, '$1<path>$1')
+    // An unquoted one, with any later piece after a space that holds a `/`
+    // (`/Users/Jo Smith/x`); a last segment after a space can stay.
+    .replace(/(?<![\w.~-])(?:[A-Za-z]:)?\/[^\s'"`()<>,;]+(?: [^\s'"`()<>,;/]+\/[^\s'"`()<>,;]*)*/g, '<path>');
+  const code = (err as { code?: unknown } | null)?.code;
+  const line = scrubbed || (typeof code === 'string' ? code : 'unknown error');
+  return line.length > 160 ? `${line.slice(0, 157)}...` : line;
 }
 
-function findFilesWithNamePattern(root: string, pattern: RegExp): string[] {
-  const result: string[] = [];
-  const ignore = new Set(['node_modules', 'dist', 'build', '.git', '.next', 'coverage', '__tests__']);
-  function walk(dir: string) {
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      if (ignore.has(e.name)) continue;
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) walk(full);
-      else if (e.isFile() && pattern.test(e.name)) result.push(full);
-    }
-  }
-  walk(root);
-  return result.slice(0, 5);
+/** `1 route`, `2 routes`. */
+function count(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? '' : 's'}`;
 }
 
-function findCommandFiles(root: string): string[] {
-  const cmdsDir = path.join(root, 'src', 'commands');
-  if (!fs.existsSync(cmdsDir)) return [];
-  try {
-    return fs
-      .readdirSync(cmdsDir)
-      .filter((f) => /\.[mc]?[tj]sx?$/.test(f))
-      .slice(0, 5)
-      .map((f) => path.join(cmdsDir, f));
-  } catch {
-    return [];
-  }
+/** Name up to `limit` distinct files, then `+N more`. */
+function listFiles(files: string[], limit: number): string {
+  const unique = [...new Set(files)];
+  const shown = unique.slice(0, limit).join(', ');
+  return unique.length > limit ? `${shown} +${unique.length - limit} more` : shown;
 }
 
-function findMarkdownFiles(root: string): string[] {
-  const docsDir = path.join(root, 'docs');
-  if (!fs.existsSync(docsDir)) return [];
-  try {
-    return fs
-      .readdirSync(docsDir)
-      .filter((f) => /\.md$/i.test(f))
-      .slice(0, 5)
-      .map((f) => path.join(docsDir, f));
-  } catch {
-    return [];
-  }
+/** True when a package.json `bin` field declares at least one executable. */
+function declaresBin(bin: unknown): boolean {
+  if (typeof bin === 'string') return bin.trim().length > 0;
+  return !!bin && typeof bin === 'object' && Object.keys(bin).length > 0;
 }
 
 function getSectionTextValue(
@@ -262,12 +186,14 @@ interface BriefModel {
   description: string | null;
   bin: string | null;
 
-  // Surface
-  routes: Array<{ method: string; path: string; framework: string }>;
+  // Surface: only `implemented` scan results; the rest are counted in `excluded*`.
+  routes: Array<{ method: string; path: string; framework: string; source: string }>;
   totalRoutes: number;
   totalFrameworks: number;
-  schemas: Array<{ name: string; columns: string[] }>;
+  schemas: Array<{ name: string; columns: string[]; source: string }>;
   totalTables: number;
+  excludedRoutes: Array<{ scope: SurfaceScope; file: string }>;
+  excludedTables: Array<{ scope: SurfaceScope; file: string }>;
 
   // Hotspots
   hotFiles: Array<{ file: string; importers: number }>;
@@ -324,26 +250,40 @@ function renderBrief(
 
   lines.push('## Surface');
   lines.push(
-    `${model.totalRoutes} routes across ${model.totalFrameworks} frameworks · ${model.totalTables} D1 tables`
+    `${count(model.totalRoutes, 'implemented route')} across ${count(model.totalFrameworks, 'framework')} · ${count(model.totalTables, 'D1 table')}`
   );
+  // Generator strings, fixtures, examples and templates are named, not listed as
+  // endpoints. The scopes are heuristics, so the wording says "likely".
+  if (model.excludedRoutes.length > 0) {
+    const noun = model.excludedRoutes.length === 1 ? 'route' : 'routes';
+    lines.push(
+      `Excluded as likely not served (\`charter surface\` lists them): ${describeScopeCounts(model.excludedRoutes)} ${noun} in ${listFiles(model.excludedRoutes.map((r) => r.file), 3)}`
+    );
+  }
+  if (model.excludedTables.length > 0) {
+    const noun = model.excludedTables.length === 1 ? 'D1 table' : 'D1 tables';
+    lines.push(
+      `Excluded as likely not this project's schema (\`charter surface\` lists them): ${describeScopeCounts(model.excludedTables)} ${noun} in ${listFiles(model.excludedTables.map((t) => t.file), 3)}`
+    );
+  }
   lines.push('');
   if (displayedRoutes.length > 0) {
-    lines.push('| Method | Path | Framework |');
-    lines.push('| ------ | ---- | --------- |');
+    lines.push('| Method | Path | Framework | Source |');
+    lines.push('| ------ | ---- | --------- | ------ |');
     for (const r of displayedRoutes) {
-      lines.push(`| ${r.method} | ${r.path} | ${r.framework} |`);
+      lines.push(`| ${r.method} | ${r.path} | ${r.framework} | ${r.source} |`);
     }
     lines.push('');
   }
   if (displayedTables.length > 0) {
     lines.push(`D1 Tables (top ${Math.min(tableLimit, displayedTables.length)} max):`);
     for (const t of displayedTables) {
-      lines.push(`- \`${t.name}\`: ${t.columns.join(', ')}`);
+      lines.push(`- \`${t.name}\` (${t.source}): ${t.columns.join(', ')}`);
     }
     lines.push('');
   }
   if (displayedRoutes.length === 0 && displayedTables.length === 0) {
-    lines.push('_No routes or D1 tables detected._');
+    lines.push('_No implemented routes or D1 tables detected._');
     lines.push('');
   }
 
@@ -366,6 +306,8 @@ function renderBrief(
         const flag = h.importers >= 10 ? 'CROSS_CUTTING' : '';
         lines.push(`| ${h.file} | ${h.importers} | ${flag} |`);
       }
+    } else {
+      lines.push('_No source file is imported by another._');
     }
   }
   lines.push('');
@@ -472,7 +414,6 @@ export async function generateBrief(options?: BriefOptions): Promise<BriefResult
   let version = '0.0.0';
   let description: string | null = null;
   let binString: string | null = null;
-  let pkgBin: Record<string, string> = {};
   try {
     const pkgPath = path.join(root, 'package.json');
     if (fs.existsSync(pkgPath)) {
@@ -486,8 +427,7 @@ export async function generateBrief(options?: BriefOptions): Promise<BriefResult
       if (pkg.private === true && pkg.workspaces != null) version = cliPkg.version;
       if (typeof pkg.description === 'string') description = pkg.description;
       if (pkg.bin && typeof pkg.bin === 'object' && pkg.bin !== null) {
-        pkgBin = pkg.bin as Record<string, string>;
-        binString = Object.entries(pkgBin)
+        binString = Object.entries(pkg.bin as Record<string, string>)
           .map(([k, v]) => `${k} → ${v}`)
           .join(', ');
       } else if (typeof pkg.bin === 'string') {
@@ -499,59 +439,61 @@ export async function generateBrief(options?: BriefOptions): Promise<BriefResult
   }
 
   // ---- Surface analysis ----
-  let routes: Array<{ method: string; path: string; framework: string }> = [];
-  let totalRoutes = 0;
+  // Only routes and tables the project itself serves are listed; generator
+  // strings, fixtures, examples and templates are counted as excluded (#449).
+  let routes: BriefModel['routes'] = [];
   let totalFrameworks = 0;
-  let schemas: Array<{ name: string; columns: string[] }> = [];
-  let totalTables = 0;
+  let schemas: BriefModel['schemas'] = [];
+  let excludedRoutes: BriefModel['excludedRoutes'] = [];
+  let excludedTables: BriefModel['excludedTables'] = [];
   try {
     const surfaceInput = SurfaceInputSchema.parse({ root });
     const surface = analyzeSurface(surfaceInput);
-    routes = surface.routes.map((r) => ({
+    const isImplemented = (scope: SurfaceScope | undefined) => (scope ?? 'implemented') === 'implemented';
+    const implementedRoutes = surface.routes.filter((r) => isImplemented(r.scope));
+    routes = implementedRoutes.map((r) => ({
       method: r.method,
       path: r.prefix ? `${r.prefix}${r.path}` : r.path,
       framework: r.framework,
+      source: `${toPosix(r.file)}:${r.line}`,
     }));
-    totalRoutes = surface.summary.routeCount;
-    totalFrameworks = Object.keys(surface.summary.routesByFramework).length;
-    schemas = surface.schemas.map((t) => ({
-      name: t.name,
-      columns: t.columns.map((c) => {
-        const flags: string[] = [];
-        if (c.primaryKey) flags.push('pk');
-        const base = c.name;
-        return flags.length > 0 ? `${base} (${flags.join(', ')})` : base;
-      }),
-    }));
-    totalTables = surface.summary.schemaTableCount;
+    totalFrameworks = new Set(implementedRoutes.map((r) => r.framework)).size;
+    excludedRoutes = surface.routes
+      .filter((r) => !isImplemented(r.scope))
+      .map((r) => ({ scope: r.scope as SurfaceScope, file: toPosix(r.file) }));
+    schemas = surface.schemas
+      .filter((t) => isImplemented(t.scope))
+      .map((t) => ({
+        name: t.name,
+        columns: t.columns.map((c) => (c.primaryKey ? `${c.name} (pk)` : c.name)),
+        source: `${toPosix(t.file)}:${t.line}`,
+      }));
+    excludedTables = surface.schemas
+      .filter((t) => !isImplemented(t.scope))
+      .map((t) => ({ scope: t.scope as SurfaceScope, file: toPosix(t.file) }));
   } catch {
     // surface analysis failure is non-fatal
   }
 
-  // ---- Blast / hotspot analysis ----
+  // ---- Hotspot analysis ----
+  // Hot files are ranked over the whole import graph, so no seed files are
+  // needed: a monorepo with no root src/ still gets its hotspots (#449).
   let hotFiles: Array<{ file: string; importers: number }> = [];
   let fileCount = 0;
   let hotspotError: string | null = null;
   try {
-    const seeds = getSeedCandidates(preset, root, pkgBin);
-    if (seeds.length === 0) {
-      hotspotError = 'analysis unavailable';
+    const graph = buildGraph(root, { aliases: detectTsconfigAliases(root) });
+    fileCount = graph.fileCount;
+    if (fileCount === 0) {
+      hotspotError = 'analysis unavailable (no JS/TS source files found)';
     } else {
-      const aliases = detectTsconfigAliases(root);
-      const blastInput = BlastInputSchema.parse({
-        seeds,
-        root,
-        aliases,
-      });
-      const blastResult = analyzeBlast(blastInput);
-      fileCount = blastResult.fileCount;
-      hotFiles = blastResult.hotFiles.map((h) => ({
-        file: h.file,
+      hotFiles = topHotFiles(graph, 20).map((h) => ({
+        file: toPosix(path.relative(graph.root, h.file)),
         importers: h.importers,
       }));
     }
-  } catch {
-    hotspotError = 'analysis unavailable';
+  } catch (err) {
+    hotspotError = `analysis unavailable (${describeAnalysisError(err, root)})`;
   }
 
   // ---- ADF manifest ----
@@ -600,10 +542,18 @@ export async function generateBrief(options?: BriefOptions): Promise<BriefResult
     stack = preset;
   }
   if (stack === 'unknown' || stack.length === 0) {
+    // Nothing configured: say the stack is detected, and on what evidence. A
+    // package that declares `bin` with no frontend, backend or worker signal
+    // is a CLI, which no setup preset names (#449).
     try {
-      const detection = detectStack(loadPackageContexts());
-      if (preset === 'default') preset = detection.suggestedPreset;
-      stack = detection.suggestedPreset;
+      const contexts = loadPackageContexts();
+      const detection = detectStack(contexts);
+      const { hasFrontend, hasBackend, hasWorker } = detection.signals;
+      const binSource = contexts.find((c) => declaresBin(c.bin))?.source;
+      stack = binSource && !hasFrontend && !hasBackend && !hasWorker
+        ? `cli (detected: bin in ${binSource})`
+        : `${detection.suggestedPreset} (detected)`;
+      if (preset === 'default') preset = `none configured (setup would suggest ${detection.suggestedPreset})`;
     } catch {
       // detection unavailable — stack stays 'unknown'
     }
@@ -619,10 +569,12 @@ export async function generateBrief(options?: BriefOptions): Promise<BriefResult
     description,
     bin: binString,
     routes,
-    totalRoutes,
+    totalRoutes: routes.length,
     totalFrameworks,
     schemas,
-    totalTables,
+    totalTables: schemas.length,
+    excludedRoutes,
+    excludedTables,
     hotFiles,
     fileCount,
     hotspotError,

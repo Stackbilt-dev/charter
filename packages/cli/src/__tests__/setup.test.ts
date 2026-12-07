@@ -282,3 +282,45 @@ describe('isValidPreset', () => {
     expect(wf).toContain('Governed-By: charter-score-badge');
   });
 });
+
+// ─── vite as vitest's bundler is not a frontend (charter#449) ────────────────
+
+describe('detectStack — vite next to vitest', () => {
+  function repoWithViteAndVitest(prefix: string): string {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    tempDirs.push(tmp);
+    process.chdir(tmp);
+    fs.writeFileSync('package.json', JSON.stringify({ name: 'tool', devDependencies: { vite: '7.0.0', vitest: '5.0.0', typescript: '5.8.0' } }));
+    fs.mkdirSync(path.join('packages', 'cli'), { recursive: true });
+    fs.writeFileSync(path.join('packages', 'cli', 'package.json'), JSON.stringify({ name: 'tool-cli', bin: { tool: 'dist/bin.js' } }));
+    return tmp;
+  }
+
+  it('does not call a repo frontend when vite only serves vitest', () => {
+    repoWithViteAndVitest('charter-vitest-only-');
+    const contexts = loadPackageContexts();
+    const result = detectStack(contexts);
+    expect(result.signals.hasFrontend).toBe(false);
+    expect(result.signals.hasVite).toBe(true);
+    expect(result.suggestedPreset).not.toBe('frontend');
+    expect(result.frameworks).not.toContain('vite');
+    expect(contexts.find((c) => c.source === 'packages/cli/package.json')?.bin).toEqual({ tool: 'dist/bin.js' });
+  });
+
+  it('still calls it frontend when the repo has a vite app (index.html or vite.config.*)', () => {
+    repoWithViteAndVitest('charter-vite-app-');
+    fs.writeFileSync('index.html', '<!doctype html><div id="app"></div>');
+    expect(detectStack(loadPackageContexts()).suggestedPreset).toBe('frontend');
+    fs.rmSync('index.html');
+    fs.writeFileSync('vite.config.ts', 'export default {};');
+    expect(detectStack(loadPackageContexts()).suggestedPreset).toBe('frontend');
+  });
+
+  it('still calls a vite repo without vitest frontend', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-vite-no-vitest-'));
+    tempDirs.push(tmp);
+    process.chdir(tmp);
+    fs.writeFileSync('package.json', JSON.stringify({ name: 'site', devDependencies: { vite: '7.0.0' } }));
+    expect(detectStack(loadPackageContexts()).suggestedPreset).toBe('frontend');
+  });
+});

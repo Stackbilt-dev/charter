@@ -299,7 +299,7 @@ export function registerTools(server: McpServer, aiDir: string, options: CLIOpti
       'File extensions scanned for HTTP route registrations (each with a leading dot). Defaults to .ts/.tsx/.js/.jsx/.mjs.',
     ),
     ignoreDirs: z.array(z.string()).optional().describe(
-      'Extra directory names to skip in addition to the built-in ignore list (node_modules, dist, build, .git, .next, .turbo, .wrangler, coverage, __tests__, __mocks__, __fixtures__).',
+      'Extra directory names to skip in addition to the built-in ignore list (node_modules, dist, build, .git, .next, .turbo, .wrangler, .claude, coverage, __tests__, __mocks__, __fixtures__).',
     ),
     schemaPaths: z.array(z.string()).optional().describe(
       'Explicit paths to SQL schema files. When omitted, schema files are auto-detected under the scan root.',
