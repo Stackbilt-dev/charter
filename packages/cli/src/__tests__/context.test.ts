@@ -394,6 +394,14 @@ describe('describeAnalysisError', () => {
     const elsewhere = describeAnalysisError(new Error('Cannot read /home/someone/secret/x.ts or C:\\Users\\someone\\y.ts'), root);
     expect(elsewhere).toBe('Cannot read <path> or <path>');
     expect(describeAnalysisError(new Error('a/b and ./c/d stay'), root)).toBe('a/b and ./c/d stay');
+
+    // Spaces in a path, and a sibling of the root whose name starts with the root's.
+    expect(describeAnalysisError(new Error("ENOENT: no such file or directory, open 'C:\\Users\\Jo Smith\\x.ts'"), root)).toBe(
+      "ENOENT: no such file or directory, open '<path>'"
+    );
+    expect(describeAnalysisError(new Error('Cannot read /c/Users/Jo Smith/AppData/x.ts now'), root)).toBe('Cannot read <path> now');
+    expect(describeAnalysisError(new Error(`Cannot read ${root}-secret${path.sep}a.ts`), root)).toBe('Cannot read <path>');
+    expect(describeAnalysisError(new Error(`Cannot read ${root}${path.sep}a.ts: ${root}`), root)).toBe('Cannot read ./a.ts: .');
     expect(describeAnalysisError(Object.assign(new Error(''), { code: 'ELOOP' }), root)).toBe('ELOOP');
     expect(describeAnalysisError(new Error('x'.repeat(400)), root)).toHaveLength(160);
   });

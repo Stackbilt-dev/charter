@@ -243,6 +243,51 @@ describe('extractRoutes keeps real routes implemented next to JSX text and line-
   });
 });
 
+// The third round of review counterexamples: each used to mark a real route
+// `generated`, because the line was read as if it started in code.
+describe('extractRoutes keeps real routes implemented on a line that starts inside a template', () => {
+  const scopes = (lines: string[], file = 'src/x.js') =>
+    extractRoutes(lines.join('\n'), file).map((r) => `${r.path} ${r.scope}`);
+
+  it('a multi-line template that closes on the route line', () => {
+    expect(
+      scopes(['const css = `', '  a{}', '`; const b = `<b class="${on ? "on" : ""}">`; app.get(\'/x\', (c) => c.text("ok"));'])
+    ).toEqual(['/x implemented']);
+    expect(
+      scopes(['const page = (t) => `<html>', '<title>${t}</title>', '</html>`; const tag = `<i class="${t ? "x" : ""}">`; app.get(\'/x\', (c) => c.html(page("x")));'])
+    ).toEqual(['/x implemented']);
+  });
+
+  it('an interpolation that closes on the route line', () => {
+    expect(scopes(['const s = `<a href="${', '  url', '}">`; app.get(\'/x\', h); log("y");'])).toEqual(['/x implemented']);
+  });
+
+  it('minified code with mixed quotes', () => {
+    expect(
+      scopes(['function m(t){return`<p>', '</p>`}function a(e){return`<li class="${e?"on":""}">`}o.get(\'/x\',t=>t.text("ok"));'])
+    ).toEqual(['/x implemented']);
+  });
+
+  it('a route inside a one-line template interpolation', () => {
+    expect(scopes(["console.log(`${app.get('/x', h)}`);"])).toEqual(['/x implemented']);
+    // Template text around the interpolation is still a string.
+    expect(scopes(["const s = `${a} app.get('/y', h)`;"])).toEqual(['/y generated']);
+  });
+
+  it('a regex that starts with `>`, and a division after a postfix increment', () => {
+    expect(scopes(['s = t.replace(/>"/g, \'\'); app.get(\'/x\', h); y = "z";'])).toEqual(['/x implemented']);
+    expect(scopes(['const m = i++ / 2, s = `/`; app.get(\'/x\', h); const q = `z`;'])).toEqual(['/x implemented']);
+    expect(scopes(['const m = i-- / 2, s = `/`; app.get(\'/x\', h); const q = `z`;'])).toEqual(['/x implemented']);
+  });
+
+  it('still reads `/>` after a word as a JSX tag', () => {
+    expect(scopes(["const A = () => <Fade in />; const s = 'app.get(\"/g\", h)'; app.get('/x', h);"], 'src/x.tsx')).toEqual([
+      '/g generated',
+      '/x implemented',
+    ]);
+  });
+});
+
 describe('extractRoutes recognizes tagged generator templates', () => {
   it('dedent`...`, String.raw`...` and ts`...` opening an expression', () => {
     const src = [

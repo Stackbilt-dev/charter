@@ -54,7 +54,8 @@ try {
     }),
   );
 } catch {
-  // A repo with no routes or tables exits 2; the route check then needs the brief to say so.
+  // `surface --format json` exits 0 even with no routes, so this only catches a failed run
+  // (no build, for example); the route check then needs the brief to say there are none.
 }
 
 function checkRoutes(brief) {

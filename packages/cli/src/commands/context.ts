@@ -82,14 +82,22 @@ function toPosix(p: string): string {
  * One short line for an analysis error, fit for the brief: the first line of
  * the message, with `root` written as `.` and any other absolute path as
  * `<path>`, capped at 160 characters. A raw message can span lines or show
- * where the user's files live.
+ * where the user's files live. An unquoted path whose last segment follows a
+ * space (`/home/Jo Smith`) keeps that segment: it cannot be told from text.
  */
 export function describeAnalysisError(err: unknown, root: string): string {
   const message = err instanceof Error ? err.message : String(err);
   const firstLine = message.split(/\r?\n/).find((l) => l.trim().length > 0)?.trim() ?? '';
   const rootPosix = toPosix(root).replace(/\/+$/, '');
-  const relative = rootPosix.length > 1 ? toPosix(firstLine).split(rootPosix).join('.') : toPosix(firstLine);
-  const scrubbed = relative.replace(/(?<![\w.~-])(?:[A-Za-z]:)?\/[^\s'"`()<>,;]+/g, '<path>');
+  // The root only where a path segment ends, so `<root>-other/a` is not `.-other/a`.
+  const rootPattern = new RegExp(`${rootPosix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![^/\\s'"\`()<>,;:])`, 'g');
+  const relative = rootPosix.length > 1 ? toPosix(firstLine).replace(rootPattern, '.') : toPosix(firstLine);
+  const scrubbed = relative
+    // A quoted absolute path, spaces and all (`open 'C:/Users/Jo Smith/x'`).
+    .replace(/(['"`])(?:[A-Za-z]:)?\/[^'"`]*\1/g, '$1<path>$1')
+    // An unquoted one, with any later piece after a space that holds a `/`
+    // (`/Users/Jo Smith/x`); a last segment after a space can stay.
+    .replace(/(?<![\w.~-])(?:[A-Za-z]:)?\/[^\s'"`()<>,;]+(?: [^\s'"`()<>,;/]+\/[^\s'"`()<>,;]*)*/g, '<path>');
   const code = (err as { code?: unknown } | null)?.code;
   const line = scrubbed || (typeof code === 'string' ? code : 'unknown error');
   return line.length > 160 ? `${line.slice(0, 157)}...` : line;

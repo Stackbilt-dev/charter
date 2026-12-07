@@ -143,7 +143,7 @@ export const RouteSchema = z.object({
     .enum(SURFACE_SCOPES)
     .optional()
     .describe(
-      'Where the route comes from. Only `implemented` routes are endpoints the project serves; `generated` routes sit inside a string literal (code a generator emits), and `fixture`/`example`/`template` routes live under those directories. Always set by extractRoutes; treat a missing value as `implemented`.',
+      'Where the route comes from, a heuristic. Only `implemented` routes are likely endpoints the project serves; `generated` routes sit inside a string literal (code a generator emits), and `fixture`/`example`/`template` routes live under those directories. Always set by extractRoutes; treat a missing value as `implemented`.',
     ),
 });
 
@@ -290,7 +290,10 @@ function walkFiles(
  * it (`app.get('/path'`) sits:
  *   - inside a quoted or template string that opens and closes on its own
  *     line (a template only when the whole-file scan saw the same template
- *     open and close there), or
+ *     open and close there, and not in one of its `${...}` parts), read
+ *     from the start of the line up to the first character the whole-file
+ *     scan puts in a template the line did not open (so a line that starts
+ *     inside a template or `${...}` gets no same-line claim), or
  *   - inside a multi-line template literal that the whole-file scan closed
  *     cleanly and that holds no other registration, that opens where an
  *     expression can start (after `=`, `(`, `,`, `:`, `return`, ..., also as
@@ -338,7 +341,7 @@ export function extractRoutes(source: string, filePath: string, packageRoots?: R
     // The line's own string spans, read once and only for a line with a
     // match, then walked in step with the matches (both come in order), so a
     // minified bundle with thousands of registrations on one line stays linear.
-    let spans: Array<[number, number]> | undefined;
+    let spans: Array<[number, number, boolean]> | undefined;
     let s = 0;
     let match: RegExpExecArray | null;
     while ((match = routePattern.exec(line)) !== null) {
@@ -346,7 +349,12 @@ export function extractRoutes(source: string, filePath: string, packageRoots?: R
       const start = match.index;
       const last = start + match[0].length - 1; // the path's closing quote
       while (s < spans.length && spans[s][1] <= start) s++;
-      const onLine = s < spans.length && spans[s][0] < start && last < spans[s][1];
+      // In a template span, a match that starts in a `${...}` part is code.
+      const onLine =
+        s < spans.length &&
+        spans[s][0] < start &&
+        last < spans[s][1] &&
+        (!spans[s][2] || scan.templateAt[lineStart + start] !== 0);
       let template = scan.templateAt[lineStart + start] - 1;
       if (template >= 0 && scan.templateAt[lineStart + last] - 1 !== template) template = -1;
       if (template >= 0) perTemplate.set(template, (perTemplate.get(template) ?? 0) + 1);
@@ -416,18 +424,25 @@ function lastToken(text: string | string[], end: number): string {
     return word;
   }
   if (ch === '>' && j > 0 && text[j - 1] === '=') return '=>';
+  // `i++ / 2`: what follows `++` or `--` is never an operand, so `/` divides.
+  if ((ch === '+' || ch === '-') && j > 0 && text[j - 1] === ch) return 'a';
   if (/[0-9)\]'"`}>]/.test(ch)) return 'a';
   return ch;
 }
 
 /**
- * Whether a `/` at `i` starts a regex literal. Never for `</` or `/>` (JSX
- * tags), never after `}` or `>` (a block, an object or a JSX tag), and only
- * after an operator, an opening bracket, `=>` or a keyword such as `return`.
+ * Whether a `/` at `i` starts a regex literal. Never for `</`, or for `/>`
+ * after a word (JSX tags), never after `}` or `>` (a block, an object or a JSX
+ * tag), never after a postfix `++` or `--`, and only after an operator, an
+ * opening bracket, `=>` or a keyword such as `return`.
  */
 function startsRegex(text: string | string[], i: number, rawPrev: string, next: string): boolean {
-  if (rawPrev === '<' || next === '>') return false;
+  if (rawPrev === '<') return false;
   const tok = lastToken(text, i);
+  // `/>` after a word closes a JSX tag, even after one such as `in`
+  // (`<Fade in />`), and so does one that starts a line read on its own;
+  // after an operator it opens a regex (`replace(/>/g, '')`).
+  if (next === '>' && (tok === '' || /^[A-Za-z_$]/.test(tok))) return false;
   return REGEX_PRECEDERS.has(tok) || tok === '=>' || REGEX_KEYWORDS.has(tok);
 }
 
@@ -531,20 +546,27 @@ function regexEnds(text: string): (i: number) => number {
 
 /**
  * The quoted and template strings that open and close on a comment-stripped
- * line, as [opening, closing] index pairs in order (template `${...}` parts
- * count as string). The line is read on its own, so a mistake elsewhere in
- * the file cannot add a span; a template span also needs the whole-file scan
- * to have seen the same template open and close there. Reading stops where
- * the line cannot be read further with confidence: at `//`, at a string that
- * does not close on the line, or at a `/` that starts the line. One pass, so
- * linear in the length of the line.
+ * line, as [opening, closing, isTemplate] in order. A template span runs from
+ * its opening backtick to its closing one, `${...}` parts included; a match
+ * that starts inside a `${...}` part is code, which the caller checks. The
+ * line is read on its own, so a mistake elsewhere in the file cannot add a
+ * span, and it must agree with the whole-file scan: a template span needs that
+ * scan to have seen the same template open and close on this line, and
+ * reading stops at the first character that scan puts in a template body the
+ * line did not open (a line that starts inside a template or `${...}`, for
+ * example). Reading also stops where the line cannot be read further with
+ * confidence: at `//`, at a string that does not close on the line, or at a
+ * `/` that starts the line. One pass, so linear in the length of the line.
  */
-function lineStringSpans(line: string, lineStart: number, scan: SourceScan): Array<[number, number]> {
-  const spans: Array<[number, number]> = [];
+function lineStringSpans(line: string, lineStart: number, scan: SourceScan): Array<[number, number, boolean]> {
+  const spans: Array<[number, number, boolean]> = [];
   const regexEnd = regexEnds(line);
+  const lineEnd = lineStart + line.length;
   let i = 0;
   while (i < line.length) {
     const ch = line[i];
+    const at = scan.templateAt[lineStart + i];
+    if (at !== 0 && !(ch === '`' && scan.templates[at - 1].start === lineStart + i)) break;
     if (ch === '/') {
       const next = line[i + 1] ?? '';
       if (next === '/') break;
@@ -559,23 +581,35 @@ function lineStringSpans(line: string, lineStart: number, scan: SourceScan): Arr
       i++;
       continue;
     }
-    if (ch === '`' || ((ch === '"' || ch === "'") && opensQuote(line, i))) {
+    if (ch === '`') {
+      // The whole-file scan saw this template open here (checked above); it
+      // must close on this line too. When that scan lost track somewhere
+      // (`balanced` false), also require the line's next backtick to be the
+      // close, so its reading of `${...}` parts is not trusted alone.
+      const t = at === 0 ? undefined : scan.templates[at - 1];
+      if (t === undefined || t.end === -1 || t.end >= lineEnd) break;
+      const close = t.end - lineStart;
+      if (!scan.balanced) {
+        let j = i + 1;
+        while (j < line.length && line[j] !== '`') j += line[j] === '\\' ? 2 : 1;
+        if (j !== close) break;
+      }
+      spans.push([i, close, true]);
+      i = close + 1;
+      continue;
+    }
+    if ((ch === '"' || ch === "'") && opensQuote(line, i)) {
       let j = i + 1;
       while (j < line.length && line[j] !== ch) j += line[j] === '\\' ? 2 : 1;
       if (j >= line.length) break; // unterminated on this line: no claim from here on
-      if (ch !== '`' || sameTemplate(scan, lineStart + i, lineStart + j)) spans.push([i, j]);
+      if (scan.templateAt[lineStart + j] !== 0) break; // the file scan reads this quote as template text
+      spans.push([i, j, false]);
       i = j + 1;
       continue;
     }
     i++;
   }
   return spans;
-}
-
-/** Whether the whole-file scan saw one template open at `open` and close at `close`. */
-function sameTemplate(scan: SourceScan, open: number, close: number): boolean {
-  const t = scan.templates[scan.templateAt[open] - 1];
-  return t !== undefined && t.start === open && t.end === close;
 }
 
 interface TemplateSpan {
@@ -1115,7 +1149,7 @@ export const SurfaceOutputSchema = z.object({
       routesByScope: z
         .record(z.string(), z.number().int().nonnegative())
         .optional()
-        .describe('Count of routes grouped by scope (implemented/generated/fixture/example/template). Only `implemented` routes are endpoints the project serves. Always set by analyze.'),
+        .describe('Count of routes grouped by scope (implemented/generated/fixture/example/template). Only `implemented` routes are likely endpoints the project serves. Always set by analyze.'),
     })
     .describe('Aggregate counts across the scanned project.'),
 });
