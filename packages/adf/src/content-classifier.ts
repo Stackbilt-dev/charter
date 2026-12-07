@@ -472,15 +472,51 @@ export function isDuplicateItem(existing: string, candidate: string): boolean {
   return union > 0 && intersection / union >= 0.8;
 }
 
-const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})(.*)$/;
+// The fence run may not give characters back (`(?!`)`): a shorter run can never
+// match where the whole run failed, and backtracking through it is quadratic.
+const FENCE_OPEN_RE = /^\s*(`{3,}(?!`)|~{3,}(?!~))(.*)$/;
 
-/** Runs of whitespace made one space, except inside `code spans`. */
+/**
+ * Runs of whitespace made one space, except inside `code spans`: a run of
+ * backticks up to the next run of the same length, as CommonMark reads them.
+ * A run with no such closer is plain text. Linear in the length of the line.
+ */
 function collapseOutsideCodeSpans(line: string): string {
+  const runs: Array<[number, number]> = []; // [start, length]
+  for (let i = 0; i < line.length; ) {
+    if (line[i] !== '`') {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < line.length && line[j] === '`') j++;
+    runs.push([i, j - i]);
+    i = j;
+  }
+  // The runs of each length, in order, and how far each list has been read.
+  const byLength = new Map<number, number[]>();
+  runs.forEach(([, length], k) => {
+    const list = byLength.get(length);
+    if (list) list.push(k);
+    else byLength.set(length, [k]);
+  });
+  const read = new Map<number, number>();
   let out = '';
   let last = 0;
-  for (const span of line.matchAll(/(`+)[^`][\s\S]*?\1/g)) {
-    out += line.slice(last, span.index).replace(/\s+/g, ' ') + span[0];
-    last = (span.index ?? 0) + span[0].length;
+  for (let k = 0; k < runs.length; ) {
+    const [start, length] = runs[k];
+    const list = byLength.get(length) ?? [];
+    let p = read.get(length) ?? 0;
+    while (p < list.length && list[p] <= k) p++;
+    read.set(length, p);
+    if (p === list.length) {
+      k++;
+      continue;
+    }
+    const [closeStart, closeLength] = runs[list[p]];
+    out += line.slice(last, start).replace(/\s+/g, ' ') + line.slice(start, closeStart + closeLength);
+    last = closeStart + closeLength;
+    k = list[p] + 1;
   }
   return (out + line.slice(last).replace(/\s+/g, ' ')).trim();
 }

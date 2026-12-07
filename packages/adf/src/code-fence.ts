@@ -23,7 +23,10 @@ export interface CodeFence {
   info: string;
 }
 
-const OPEN_RE = /^(\s*)((?:(?:[-*+]|\d{1,9}[.)])\s+)*)(`{3,}|~{3,})(.*)$/;
+// The fence run may not give characters back (`(?!`)`): a shorter run can never
+// match where the whole run failed, and backtracking through it is quadratic
+// (a long run before a `\u2028` or a lone `\r`, which `.` does not match).
+const OPEN_RE = /^(\s*)((?:(?:[-*+]|\d{1,9}[.)])\s+)*)(`{3,}(?!`)|~{3,}(?!~))(.*)$/;
 const CLOSE_RE = /^(\s*)(`{3,}|~{3,})\s*$/;
 
 /** Width of leading text in columns, with tab stops of four. */

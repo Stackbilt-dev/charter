@@ -369,7 +369,7 @@ describe('formatAdf writes header inline text on one line', () => {
 
   it('turns each run of whitespace holding a line break into one space', () => {
     expect(withInline(' always \r\n\n  loaded \n')).toContain('CONSTRAINTS: always loaded\n');
-    expect(withInline('a  b \nc')).toContain('CONSTRAINTS: a  b c\n');
+    expect(withInline('a  b\u2028\nc')).toContain('CONSTRAINTS: a  b c\n');
     expect(withInline(' \n \t ')).toContain('CONSTRAINTS:\n');
   });
 
@@ -377,5 +377,33 @@ describe('formatAdf writes header inline text on one line', () => {
     const start = Date.now();
     expect(withInline(`${' '.repeat(200_000)}x`)).toContain('CONSTRAINTS: x\n');
     expect(Date.now() - start).toBeLessThan(1000);
+  });
+});
+
+describe('fence and code-span reading stays linear', () => {
+  const quick = (fn: () => void) => {
+    const start = Date.now();
+    fn();
+    expect(Date.now() - start).toBeLessThan(1000);
+  };
+  const run = '`'.repeat(200_000);
+
+  it('a long fence run that cannot open a fence', () => {
+    quick(() => expect(exactDuplicateKey(`${run}\u2028`)).not.toContain('\u0000code'));
+    quick(() => parseMarkdownSections(`# T\n${run}\rx\n`));
+    quick(() => parseMarkdownSections(`# T\n${'~'.repeat(200_000)}\rx\n`));
+  });
+
+  it('a long backtick run with no closer', () => {
+    quick(() => exactDuplicateKey(`a ${'`'.repeat(100_000)}${'x'.repeat(100_000)}`));
+    quick(() => exactDuplicateKey(`a ${'`'.repeat(100_000)}${' '.repeat(100_000)}`));
+  });
+
+  it('reads code spans as CommonMark does', () => {
+    expect(exactDuplicateKey('a   `x  y`   b')).toBe('a `x  y` b');
+    expect(exactDuplicateKey('a ``x ` y``  b')).toBe('a ``x ` y`` b');
+    // No run of the same length closes it, so it is text.
+    expect(exactDuplicateKey('a ``x  y`  b')).toBe('a ``x y` b');
+    expect(exactDuplicateKey("`printf '%s  %s'`")).not.toBe(exactDuplicateKey("`printf '%s %s'`"));
   });
 });
