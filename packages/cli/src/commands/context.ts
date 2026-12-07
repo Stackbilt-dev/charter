@@ -83,8 +83,9 @@ function toPosix(p: string): string {
  * the message, with `root` written as `.` and other absolute paths shortened
  * to `<path>`, capped at 160 characters. A raw message can span lines or show
  * where the user's files live. The shortening is best effort: a path cannot
- * always be told from the text around it, so part of a path after a space, a
- * quote or a bracket (`/home/Jo Smith Jr`, `/Users/o'brien`) can still show.
+ * always be told from the text around it, so part of a path after a character
+ * such as a space, quote, bracket, comma or semicolon (`/home/Jo Smith Jr`,
+ * `/Users/o'brien`) can still show.
  */
 export function describeAnalysisError(err: unknown, root: string): string {
   const message = err instanceof Error ? err.message : String(err);
