@@ -1050,7 +1050,7 @@ Excluded as likely not served (`charter surface` lists them): 17 generated route
 _No implemented routes or D1 tables detected._
 ```
 
-**Hotspots.** Hot files are ranked over the whole import graph under the repo root (tsconfig path aliases resolved), so every repo with JS/TS source gets them, a monorepo without a root `src/` included. `Hotspots: analysis unavailable (<reason>)` appears only when there is no JS/TS source to scan or the scan fails, and says why in one line (the repo root written as `.`, other absolute paths as `<path>`; an unquoted path keeps a last segment that follows a space).
+**Hotspots.** Hot files are ranked over the whole import graph under the repo root (tsconfig path aliases resolved), so every repo with JS/TS source gets them, a monorepo without a root `src/` included. `Hotspots: analysis unavailable (<reason>)` appears only when there is no JS/TS source to scan or the scan fails, and says why in one line (the repo root written as `.`, other absolute paths shortened to `<path>` on a best-effort basis; part of a path after a space, a quote or a bracket can still show).
 
 #### Token budget
 

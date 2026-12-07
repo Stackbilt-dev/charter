@@ -80,21 +80,27 @@ function toPosix(p: string): string {
 
 /**
  * One short line for an analysis error, fit for the brief: the first line of
- * the message, with `root` written as `.` and any other absolute path as
- * `<path>`, capped at 160 characters. A raw message can span lines or show
- * where the user's files live. An unquoted path whose last segment follows a
- * space (`/home/Jo Smith`) keeps that segment: it cannot be told from text.
+ * the message, with `root` written as `.` and other absolute paths shortened
+ * to `<path>`, capped at 160 characters. A raw message can span lines or show
+ * where the user's files live. The shortening is best effort: a path cannot
+ * always be told from the text around it, so part of a path after a space, a
+ * quote or a bracket (`/home/Jo Smith Jr`, `/Users/o'brien`) can still show.
  */
 export function describeAnalysisError(err: unknown, root: string): string {
   const message = err instanceof Error ? err.message : String(err);
   const firstLine = message.split(/\r?\n/).find((l) => l.trim().length > 0)?.trim() ?? '';
   const rootPosix = toPosix(root).replace(/\/+$/, '');
-  // The root only where a path segment ends, so `<root>-other/a` is not `.-other/a`.
-  const rootPattern = new RegExp(`${rootPosix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![^/\\s'"\`()<>,;:])`, 'g');
+  // The root only where a path segment ends, so `<root>-other/a` is not
+  // `.-other/a`, and not before a space and a word that holds a `/`
+  // (`<root> 2/a`, a sibling directory).
+  const rootPattern = new RegExp(
+    `${rootPosix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![^/\\s'"\`()<>,;:])(?! [^\\s'"\`()<>,;/]+/)`,
+    'g'
+  );
   const relative = rootPosix.length > 1 ? toPosix(firstLine).replace(rootPattern, '.') : toPosix(firstLine);
   const scrubbed = relative
     // A quoted absolute path, spaces and all (`open 'C:/Users/Jo Smith/x'`).
-    .replace(/(['"`])(?:[A-Za-z]:)?\/[^'"`]*\1/g, '$1<path>$1')
+    .replace(/(['"`])(?:[A-Za-z]:)?\/[^'"`]+\1/g, '$1<path>$1')
     // An unquoted one, with any later piece after a space that holds a `/`
     // (`/Users/Jo Smith/x`); a last segment after a space can stay.
     .replace(/(?<![\w.~-])(?:[A-Za-z]:)?\/[^\s'"`()<>,;]+(?: [^\s'"`()<>,;/]+\/[^\s'"`()<>,;]*)*/g, '<path>');

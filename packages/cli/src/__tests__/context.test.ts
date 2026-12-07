@@ -402,6 +402,10 @@ describe('describeAnalysisError', () => {
     expect(describeAnalysisError(new Error('Cannot read /c/Users/Jo Smith/AppData/x.ts now'), root)).toBe('Cannot read <path> now');
     expect(describeAnalysisError(new Error(`Cannot read ${root}-secret${path.sep}a.ts`), root)).toBe('Cannot read <path>');
     expect(describeAnalysisError(new Error(`Cannot read ${root}${path.sep}a.ts: ${root}`), root)).toBe('Cannot read ./a.ts: .');
+    // A sibling of the root whose name adds a space, and a quoted lone `/`.
+    expect(describeAnalysisError(new Error(`open '${root} 2${path.sep}x.ts'`), root)).toBe("open '<path>'");
+    expect(describeAnalysisError(new Error("Unexpected token '/'"), root)).toBe("Unexpected token '/'");
+    expect(describeAnalysisError(new Error(`scan of ${root} failed`), root)).toBe('scan of . failed');
     expect(describeAnalysisError(Object.assign(new Error(''), { code: 'ELOOP' }), root)).toBe('ELOOP');
     expect(describeAnalysisError(new Error('x'.repeat(400)), root)).toHaveLength(160);
   });
