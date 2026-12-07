@@ -359,3 +359,23 @@ describe('parseMarkdownSections with CRLF', () => {
     expect(lf[0].elements.map(e => e.type)).toEqual(['rule', 'rule', 'prose']);
   });
 });
+
+describe('formatAdf writes header inline text on one line', () => {
+  const withInline = (inline: string) =>
+    formatAdf({
+      version: '0.1',
+      sections: [{ key: 'CONSTRAINTS', decoration: null, inline, content: { type: 'list', items: ['a'] } }],
+    } as Parameters<typeof formatAdf>[0]);
+
+  it('turns each run of whitespace holding a line break into one space', () => {
+    expect(withInline(' always \r\n\n  loaded \n')).toContain('CONSTRAINTS: always loaded\n');
+    expect(withInline('a  b \nc')).toContain('CONSTRAINTS: a  b c\n');
+    expect(withInline(' \n \t ')).toContain('CONSTRAINTS:\n');
+  });
+
+  it('stays linear on a long run of spaces with no line break', () => {
+    const start = Date.now();
+    expect(withInline(`${' '.repeat(200_000)}x`)).toContain('CONSTRAINTS: x\n');
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+});

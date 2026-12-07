@@ -65,8 +65,15 @@ function formatHeader(
   const weightPart = weight ? ` [${weight}]` : '';
   const prefix = `${decorPart}${key}${weightPart}:`;
 
-  // Text after the colon of a list, map or metric section stays there (#448)
-  const after = inline?.replace(/\s*\n\s*/g, ' ').trim();
+  // Text after the colon of a list, map or metric section stays there (#448),
+  // on one line: each run of whitespace that holds a line break becomes one
+  // space. Split and trim rather than /\s*\n\s*/g, which is quadratic on a
+  // long run of spaces with no line break.
+  const after = inline
+    ?.split('\n')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .join(' ');
   if (after && content.type !== 'text') return `${prefix} ${after}`;
 
   // For single-line text, put value on same line as header
