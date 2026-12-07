@@ -779,4 +779,15 @@ describe('preflight block removal on many blocks', () => {
     splitPreflightBlock(starts);
     expect(Date.now() - start).toBeLessThan(1000);
   });
+
+  it('ends a fence left open inside a block with that block', async () => {
+    const { PREFLIGHT_BLOCK_START, PREFLIGHT_BLOCK_END, splitPreflightBlock } = await import('../commands/preflight-block');
+    // Read from the top, the first block's ``` closes at the line after `a`,
+    // so the quoted block would look like a real one and be removed.
+    const quoted = ['```', PREFLIGHT_BLOCK_START, 'x', PREFLIGHT_BLOCK_END, '```'];
+    const text = [PREFLIGHT_BLOCK_START, '```', PREFLIGHT_BLOCK_END, 'a', ...quoted].join('\n');
+    const split = splitPreflightBlock(text);
+    expect(split.rest).toBe(['a', ...quoted].join('\n'));
+    expect(split.edited).toHaveLength(1);
+  });
 });

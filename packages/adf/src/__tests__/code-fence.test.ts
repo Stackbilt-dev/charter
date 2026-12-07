@@ -98,7 +98,11 @@ describe('stripCharterSentinels on many blocks', () => {
   });
 
   it('still ends a fence left open inside a block with that block', () => {
-    const text = ['<!-- charter:x:start -->', '```', '<!-- charter:x:end -->', 'a', '<!-- charter:y:start -->', 'b', '<!-- charter:y:end -->', 'c'].join('\n');
-    expect(stripCharterSentinels(text)).toBe('a\nc');
+    // Read from the top, the block's ``` closes at the line after `a`, so the
+    // second start marker would look unfenced. The block's fence ends with the
+    // block, so that ``` opens a fence that quotes the second block instead.
+    const quoted = ['```', '<!-- charter:y:start -->', 'b', '<!-- charter:y:end -->', '```'];
+    const text = ['<!-- charter:x:start -->', '```', '<!-- charter:x:end -->', 'a', ...quoted].join('\n');
+    expect(stripCharterSentinels(text)).toBe(['a', ...quoted].join('\n'));
   });
 });
