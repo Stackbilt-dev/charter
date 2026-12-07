@@ -9,7 +9,15 @@
  * rendered output as user-authored content.
  */
 
-import { codeFenceMask } from './code-fence';
+import { findCodeFences } from './code-fence';
+import type { CodeFence } from './code-fence';
+
+/** mask[i]: line i is inside a closed fence (fence lines included), as codeFenceMask(lines, true) marks it. */
+function closedFenceMask(length: number, fences: readonly CodeFence[]): boolean[] {
+  const mask = new Array<boolean>(length).fill(false);
+  for (const fence of fences) if (!fence.open) mask.fill(true, fence.start, fence.end);
+  return mask;
+}
 
 /** Regex matching a charter sentinel start tag. */
 const SENTINEL_START = /^<!--\s*charter:[a-z0-9_-]+:start\s*-->$/;
@@ -29,7 +37,9 @@ export function stripCharterSentinels(content: string): string {
   const lines = content.split('\n');
   const result: string[] = [];
   let inSentinel = false;
-  let fenced = codeFenceMask(lines, true);
+  let fences = findCodeFences(lines);
+  let fenced = closedFenceMask(lines.length, fences);
+  let f = 0; // the first fence that may still reach past the current line
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -42,8 +52,15 @@ export function stripCharterSentinels(content: string): string {
 
     if (inSentinel && SENTINEL_END.test(trimmed)) {
       inSentinel = false;
-      // A fence left open inside the block ends with it.
-      fenced = codeFenceMask(lines, true, i + 1);
+      // A fence left open inside the block ends with it, so read the fences
+      // again from the next line. Only a fence that crosses this end marker
+      // can change: without one, the reading already starts afresh there.
+      while (f < fences.length && fences[f].end <= i + 1) f++;
+      if (f < fences.length && fences[f].start <= i) {
+        fences = findCodeFences(lines, i + 1);
+        fenced = closedFenceMask(lines.length, fences);
+        f = 0;
+      }
       continue;
     }
 

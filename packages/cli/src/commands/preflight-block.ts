@@ -13,7 +13,8 @@
  * the adf.ts import cycle loads (#355).
  */
 
-import { codeFenceMask } from '@stackbilt/adf';
+import { codeFenceMask, findCodeFences } from '@stackbilt/adf';
+import type { CodeFence } from '@stackbilt/adf';
 import packageJson from '../../package.json';
 
 /** First CLI version whose `adf context --files` prints the preflight answer (#447). */
@@ -121,16 +122,26 @@ export interface SplitPreflight {
 function removeBlocks(content: string, take: (block: string, edited: boolean) => boolean): string[] {
   const lines = content.split('\n');
   const rest: string[] = [];
-  let inCode = codeFenceMask(lines, true);
+  let fences = findCodeFences(lines);
+  let inCode = closedFenceMask(lines.length, fences);
+  let f = 0; // the first fence that may still reach past the current line
   for (let i = 0; i < lines.length; i++) {
     if (!inCode[i] && lines[i].trim() === PREFLIGHT_BLOCK_START) {
-      const next = lines.findIndex((l, j) => j > i && (l.trim() === PREFLIGHT_BLOCK_START || l.trim() === PREFLIGHT_BLOCK_END));
-      if (next !== -1 && lines[next].trim() === PREFLIGHT_BLOCK_END) {
+      let next = i + 1;
+      while (next < lines.length && lines[next].trim() !== PREFLIGHT_BLOCK_START && lines[next].trim() !== PREFLIGHT_BLOCK_END) next++;
+      if (next < lines.length && lines[next].trim() === PREFLIGHT_BLOCK_END) {
         const block = lines.slice(i, next + 1);
         const text = block.join('\n');
         if (!take(text, !KNOWN_BLOCKS.has(linesOf(text).join('\n')))) rest.push(...block);
-        // A fence left open inside the block ends with it.
-        inCode = codeFenceMask(lines, true, next + 1);
+        // A fence left open inside the block ends with it, so read the fences
+        // again from the next line. Only a fence that crosses the end marker
+        // can change: without one, the reading already starts afresh there.
+        while (f < fences.length && fences[f].end <= next + 1) f++;
+        if (f < fences.length && fences[f].start <= next) {
+          fences = findCodeFences(lines, next + 1);
+          inCode = closedFenceMask(lines.length, fences);
+          f = 0;
+        }
         i = next;
         continue;
       }
@@ -138,6 +149,13 @@ function removeBlocks(content: string, take: (block: string, edited: boolean) =>
     rest.push(lines[i]);
   }
   return rest;
+}
+
+/** mask[i]: line i is inside a closed fence (fence lines included), as codeFenceMask(lines, true) marks it. */
+function closedFenceMask(length: number, fences: readonly CodeFence[]): boolean[] {
+  const mask = new Array<boolean>(length).fill(false);
+  for (const fence of fences) if (!fence.open) mask.fill(true, fence.start, fence.end);
+  return mask;
 }
 
 /** Separate the block from the rest of a file. A start marker with no end marker is just a stray line. */

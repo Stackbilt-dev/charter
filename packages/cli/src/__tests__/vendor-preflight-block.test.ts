@@ -768,3 +768,15 @@ describe('block helpers', () => {
     expect(withoutPreflightLines(renamed, 'rules').trim()).toBe('');
   });
 });
+
+describe('preflight block removal on many blocks', () => {
+  it('stays linear when no fence crosses an end marker', async () => {
+    const { PREFLIGHT_BLOCK_START, PREFLIGHT_BLOCK_END, splitPreflightBlock } = await import('../commands/preflight-block');
+    const pairs = Array.from({ length: 20_000 }, () => `${PREFLIGHT_BLOCK_START}\n${PREFLIGHT_BLOCK_END}`).join('\n');
+    const starts = Array.from({ length: 40_000 }, () => PREFLIGHT_BLOCK_START).join('\n');
+    const start = Date.now();
+    expect(splitPreflightBlock(`${pairs}\nkept`).rest).toBe('kept');
+    splitPreflightBlock(starts);
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+});

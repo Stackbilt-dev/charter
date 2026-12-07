@@ -88,3 +88,17 @@ describe('stripCharterSentinels with code fences', () => {
     expect(stripCharterSentinels(`${block.replace('generated', '```')}\n${block}\n\`\`\`\nb\n\`\`\``)).toBe('```\nb\n```');
   });
 });
+
+describe('stripCharterSentinels on many blocks', () => {
+  it('stays linear when no fence crosses an end marker', () => {
+    const text = Array.from({ length: 20_000 }, () => '<!-- charter:x:start -->\n<!-- charter:x:end -->').join('\n');
+    const start = Date.now();
+    expect(stripCharterSentinels(`${text}\nkept`)).toBe('kept');
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+
+  it('still ends a fence left open inside a block with that block', () => {
+    const text = ['<!-- charter:x:start -->', '```', '<!-- charter:x:end -->', 'a', '<!-- charter:y:start -->', 'b', '<!-- charter:y:end -->', 'c'].join('\n');
+    expect(stripCharterSentinels(text)).toBe('a\nc');
+  });
+});
