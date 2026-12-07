@@ -2,7 +2,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { LEGACY_SESSION_START } from './pointer-templates';
-import { parseAdf } from '@stackbilt/adf';
+import { parseAdf, parseManifest } from '@stackbilt/adf';
+import { isCaseInsensitiveDir, moduleKey } from './adf-manifest-register';
 
 /**
  * Identify the runtime artifact, not a hand-authored module named context.adf.
@@ -58,14 +59,58 @@ export function hasHandAuthoredContextModule(aiDir: string): boolean {
   return !isGeneratedContextModule('context.adf', content);
 }
 
+/**
+ * Whether `<aiDir>/manifest.adf` registers context.adf as a module (#474).
+ * Bootstrap did so through 2.x. Once the file is kept out of git, a fresh clone's
+ * manifest names a module that is not there, and doctor reports it missing.
+ * False when the manifest is missing or cannot be parsed.
+ */
+export function manifestRegistersContextModule(aiDir: string): boolean {
+  let manifest;
+  try {
+    manifest = parseManifest(parseAdf(fs.readFileSync(path.join(aiDir, 'manifest.adf'), 'utf-8')));
+  } catch {
+    return false;
+  }
+  const fold = isCaseInsensitiveDir(aiDir);
+  return [...manifest.defaultLoad, ...manifest.onDemand.map(m => m.path)]
+    .some(m => moduleKey(m, fold) === 'context.adf');
+}
+
 type IgnoreState = 'ignored' | 'unignored' | 'none';
 
 /**
- * How git's ignore rules treat each name in `dir`: ignored, explicitly
- * un-ignored by a `!` pattern, or matched by no pattern. Asks
- * `git check-ignore --no-index`, so every ignore file and glob counts, and a
- * tracked file is judged by its patterns alone. Null outside a git work tree
- * or when git is unavailable.
+ * Whether a `git check-ignore -v` source is a `.gitignore` file in the work
+ * tree, which is committed and so applies to every clone. `.git/info/exclude`
+ * and `core.excludesFile` apply to one machine only. Work-tree sources are
+ * printed relative to the repository root; the others by their git-dir or
+ * configured path.
+ */
+function isWorkTreeGitignore(source: string): boolean {
+  const s = source.replace(/\\/g, '/');
+  return path.posix.basename(s) === '.gitignore'
+    && !path.isAbsolute(source)
+    && !/^[A-Za-z]:/.test(s)
+    && !/^(~|\.\.\/|\.git\/)/.test(s);
+}
+
+/** Whether a `!` pattern names `name` itself (`!name`, `!/name`, `!dir/name`), not a glob such as `!*.json`. */
+function negationNames(pattern: string, name: string): boolean {
+  const last = pattern.slice(1).replace(/\/+$/, '').split('/').pop() ?? '';
+  return last.toLowerCase() === name.toLowerCase();
+}
+
+/**
+ * How the repository's committed ignore rules treat each name in `dir`:
+ * ignored, explicitly un-ignored by a `!` pattern that names the file, or
+ * neither. Asks `git check-ignore --no-index`, so globs and `.gitignore` files
+ * in parent directories count, and a tracked file is judged by its patterns
+ * alone. Git reports the rule that decides, and a work-tree `.gitignore` outranks
+ * the per-machine exclude files; so when the deciding rule is per-machine, no
+ * committed rule matched and the name counts as neither. A broad `!` glob counts
+ * as neither too: it is not a choice about this file, and an entry appended
+ * after it takes precedence. Null outside a git work tree or when git is
+ * unavailable.
  */
 function gitIgnoreStates(dir: string, names: readonly string[]): Map<string, IgnoreState> | null {
   const run = spawnSync('git', ['check-ignore', '--no-index', '--verbose', '--non-matching', '-z', '--stdin'], {
@@ -79,8 +124,13 @@ function gitIgnoreStates(dir: string, names: readonly string[]): Map<string, Ign
   const fields = run.stdout.split('\0');
   const states = new Map<string, IgnoreState>();
   for (let i = 0; i + 3 < fields.length; i += 4) {
-    const pattern = fields[i + 2];
-    states.set(fields[i + 3], pattern === '' ? 'none' : pattern.startsWith('!') ? 'unignored' : 'ignored');
+    const [source, , pattern, name] = fields.slice(i, i + 4);
+    let state: IgnoreState = 'none';
+    if (pattern !== '' && isWorkTreeGitignore(source)) {
+      if (!pattern.startsWith('!')) state = 'ignored';
+      else if (negationNames(pattern, name)) state = 'unignored';
+    }
+    states.set(name, state);
   }
   return names.every(name => states.has(name)) ? states : null;
 }
@@ -102,11 +152,12 @@ function fileIgnoreStates(existing: string, names: readonly string[]): Map<strin
 
 /**
  * Keep the generated context files out of git through `<aiDir>/.gitignore`
- * (#474). Appends only the names no ignore rule covers yet, and never rewrites
- * a line already there. A name the user un-ignored with a `!` pattern is left
- * alone. Inside a git work tree every ignore file and glob is consulted
- * (`context.*` covers both names); outside one, only exact entries in
- * `<aiDir>/.gitignore` count.
+ * (#474). Appends only the names no committed ignore rule covers yet, and
+ * never rewrites a line already there. A name the user un-ignored with a `!`
+ * pattern naming it is left alone. Inside a git work tree every committed
+ * `.gitignore` and glob is consulted (`context.*` covers both names), but not
+ * `.git/info/exclude` or `core.excludesFile`, which other clones do not share;
+ * outside one, only exact entries in `<aiDir>/.gitignore` count.
  */
 export function ensureGeneratedContextGitignore(aiDir: string): 'created' | 'updated' | 'present' {
   const file = path.join(aiDir, '.gitignore');

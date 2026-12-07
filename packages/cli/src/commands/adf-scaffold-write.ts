@@ -20,7 +20,7 @@ import * as crypto from 'node:crypto';
 import type { CLIOptions } from '../index';
 import { CLIError } from '../index';
 import { registerManifestModules } from './adf-manifest-register';
-import { ensureGeneratedContextGitignore, GENERATED_CONTEXT_FILES, hasHandAuthoredContextModule } from './generated-context';
+import { ensureGeneratedContextGitignore, GENERATED_CONTEXT_FILES, hasHandAuthoredContextModule, manifestRegistersContextModule } from './generated-context';
 import { readVendorRecord, recordVendorModes } from './adf-vendor';
 import { dropRecordEntries, POPULATE_RECORD_FILE } from './adf-populate-record';
 import {
@@ -68,6 +68,8 @@ export interface ScaffoldWriteResult {
   lockWritten: boolean;
   /** Whether `<aiDir>/.gitignore` was created or had entries appended (#474). */
   gitignore: 'created' | 'updated' | null;
+  /** The warnings in `warnings` about context-refresh's output (#474), which every mode prints. */
+  contextWarnings: string[];
 }
 
 export type ResetConfirmation =
@@ -264,6 +266,7 @@ export function writeAdfScaffolds(opts: ScaffoldWriteOptions): ScaffoldWriteResu
 
   // Keep context-refresh's output out of git (#474). Never fails the scaffold run.
   let gitignore: 'created' | 'updated' | null = null;
+  const contextWarnings: string[] = [];
   try {
     const g = ensureGeneratedContextGitignore(aiDir);
     if (g !== 'present') {
@@ -272,12 +275,17 @@ export function writeAdfScaffolds(opts: ScaffoldWriteOptions): ScaffoldWriteResu
     }
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    warnings.push(`Could not write ${prefix}.gitignore (${msg}); add ${GENERATED_CONTEXT_FILES.join(' and ')} to it by hand so context-refresh output stays out of git.`);
+    contextWarnings.push(`Could not write ${prefix}.gitignore (${msg}); add ${GENERATED_CONTEXT_FILES.join(' and ')} to it by hand so context-refresh output stays out of git.`);
   }
-  // The name is context-refresh's, which overwrites it whatever it holds.
+  // The name is context-refresh's, which overwrites it whatever it holds, and
+  // an ignored file is absent from every fresh clone.
+  const registered = manifestRegistersContextModule(aiDir);
   if (hasHandAuthoredContextModule(aiDir)) {
-    warnings.push(`${prefix}context.adf is not the generated snapshot, so it looks like a module you wrote. "charter context-refresh" replaces this file whatever it holds, and ${prefix}.gitignore keeps it out of git: move its text to another module and register that in ${prefix}manifest.adf.`);
+    contextWarnings.push(`${prefix}context.adf is not the generated snapshot, so it looks like a module you wrote. "charter context-refresh" replaces this file whatever it holds, and ${prefix}.gitignore keeps it out of git: move its text to another module and register that in ${prefix}manifest.adf${registered ? ' in place of context.adf' : ''}.`);
+  } else if (registered) {
+    contextWarnings.push(`${prefix}manifest.adf registers context.adf, the snapshot "charter context-refresh" writes and ${prefix}.gitignore keeps out of git. A fresh clone has no such file, so "charter doctor" reports the module missing there: remove that entry.`);
   }
+  warnings.push(...contextWarnings);
 
   if (priorRecord.size > 0) {
     const entries = [...priorRecord].sort((a, b) => a[1].index - b[1].index).map(([file, { mode: m }]) => ({ file, mode: m }));
@@ -293,6 +301,7 @@ export function writeAdfScaffolds(opts: ScaffoldWriteOptions): ScaffoldWriteResu
     lockExisted,
     lockWritten,
     gitignore,
+    contextWarnings,
   };
 }
 
