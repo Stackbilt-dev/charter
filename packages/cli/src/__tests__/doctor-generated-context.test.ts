@@ -46,9 +46,10 @@ const GENERATED_CONTEXT_ADF = [
 ].join('\n');
 
 const HAND_AUTHORED_CONTEXT_ADF = 'ADF: 0.1\n\nCONSTRAINTS [load-bearing]:\n  - Context handlers are pure\n';
-const SAVE_NOTE = 'Run: git checkout-index --temp -- ".ai/context.adf".';
-const SAVE_CONFLICT_NOTE = 'Run: git checkout-index --stage=2 --temp -- ".ai/context.adf".';
-const SAVE_HEAD_NOTE = 'HEAD still has the text. Run: git restore --staged -- ".ai/context.adf",\n    then: git checkout-index --temp -- ".ai/context.adf".';
+// Each command on a line of its own with nothing after it, so it pastes as it is.
+const SAVE_NOTE = 'Run:\n      git checkout-index --temp -- ".ai/context.adf"\n';
+const SAVE_CONFLICT_NOTE = 'Run:\n      git checkout-index --stage=all --temp -- ".ai/context.adf"\n';
+const SAVE_HEAD_NOTE = 'HEAD still has the text. Run these two commands:\n      git restore --staged -- ".ai/context.adf"\n      git checkout-index --temp -- ".ai/context.adf"\n';
 /** A manifest that registers context.adf, as bootstrap did through 2.x. */
 const REGISTERING_MANIFEST = 'ADF: 0.1\n\nDEFAULT_LOAD:\n  - core.adf\n\nON_DEMAND:\n  - context.adf (Triggers on: context)\n';
 
@@ -107,10 +108,18 @@ async function contextCheck(args: string[] = []) {
   return (await doctorJson(args)).check;
 }
 
-/** Run a printed `git checkout-index --temp` command; return the new file's text (LF) from the repository root. */
+/**
+ * Run a printed `git checkout-index --temp` command; return each new file's
+ * text (LF), read from the repository root, or null for a stage shown as '.'.
+ */
+function checkoutTempAll(args: string[]): Array<string | null> {
+  const root = git(['rev-parse', '--show-toplevel']).trim();
+  return git(['checkout-index', ...args]).split('\t')[0].split(' ')
+    .map(name => (name === '.' ? null : fs.readFileSync(`${root}/${name}`, 'utf-8').replace(/\r\n/g, '\n')));
+}
+
 function checkoutTemp(args: string[]): string {
-  const [name] = git(['checkout-index', ...args]).split('\t');
-  return fs.readFileSync(git(['rev-parse', '--show-toplevel']).trim() + '/' + name, 'utf-8').replace(/\r\n/g, '\n');
+  return checkoutTempAll(args)[0]!;
 }
 
 function onDisk(): string {
@@ -179,7 +188,31 @@ describe('charter doctor: generated context tracking (#474)', () => {
     expect(check?.details).toContain('1 generated context file(s) tracked by git: .ai/context.adf');
     expect(check?.details).toContain('The tracked .ai/context.adf is not the generated snapshot');
     expect(check?.details).toContain(SAVE_NOTE);
-    expect(check?.details).toContain('Move the new file to .ai/<name>.adf and register <name>.adf in .ai/manifest.adf.');
+    expect(check?.details).toContain('a new file in the repository root and prints its name');
+    expect(check?.details).toContain('Move <its name> to .ai/<name>.adf, and register <name>.adf in .ai/manifest.adf.');
+  });
+
+  it('gives nothing to save for an intent-to-add entry, whose text is only on disk', async () => {
+    makeRepo(HAND_AUTHORED_CONTEXT_ADF);
+    git(['add', '-N', '.ai/context.adf']);
+    const check = await contextCheck();
+    expect(check?.details).toContain('1 generated context file(s) tracked by git: .ai/context.adf');
+    expect(check?.details).not.toContain('checkout-index');
+  });
+
+  it('from a package directory, says where the saved copy is relative to the working directory', async () => {
+    makeRepo();
+    fs.mkdirSync(path.join('pkg', '.ai'), { recursive: true });
+    process.chdir('pkg');
+    fs.writeFileSync(path.join('.ai', 'manifest.adf'), 'ADF: 0.1\n\nDEFAULT_LOAD:\n  - core.adf\n');
+    fs.writeFileSync(path.join('.ai', 'context.adf'), HAND_AUTHORED_CONTEXT_ADF);
+    git(['add', '.ai/context.adf']);
+    const check = await contextCheck();
+    expect(check?.details).toContain(SAVE_NOTE);
+    expect(check?.details).toContain('a new file in the repository root (../ from here)');
+    expect(check?.details).toContain('Move ../<its name> to .ai/<name>.adf');
+    const [name] = git(['checkout-index', '--temp', '--', '.ai/context.adf']).split('\t');
+    expect(fs.readFileSync(`../${name}`, 'utf-8').replace(/\r\n/g, '\n')).toBe(HAND_AUTHORED_CONTEXT_ADF);
   });
 
   it('its save command copies the staged text without touching edits on disk', async () => {
@@ -215,7 +248,7 @@ describe('charter doctor: generated context tracking (#474)', () => {
     expect(onDisk()).toBe(GENERATED_CONTEXT_ADF);
   });
 
-  it('lists each conflicted path once and still reads a conflicted context.adf from HEAD', async () => {
+  it('lists each conflicted path once and saves every side of a conflicted context.adf', async () => {
     makeRepo();
     git(['add', '.ai']);
     git(['commit', '-q', '-m', 'base']);
@@ -234,13 +267,40 @@ describe('charter doctor: generated context tracking (#474)', () => {
     expect(check?.status).toBe('INFO');
     expect(check?.details).toContain('2 generated context file(s) tracked by git: .ai/context.adf, .ai/context.snapshot.json');
     expect(check?.details).toContain('git rm --cached ".ai/context.adf" ".ai/context.snapshot.json"\n');
-    // Mid-merge the index has no single copy, so the command names stage 2 (HEAD's), which works
-    // and leaves the conflict markers on disk.
+    // Mid-merge the index has no single copy, so the command saves every side, and leaves the
+    // conflict markers on disk.
     expect(check?.details).toContain(SAVE_CONFLICT_NOTE);
     const markers = onDisk();
     expect(markers).toContain('<<<<<<<');
-    expect(checkoutTemp(['--stage=2', '--temp', '--', '.ai/context.adf'])).toBe(`${HAND_AUTHORED_CONTEXT_ADF}  - main\n`);
+    expect(checkoutTempAll(['--stage=all', '--temp', '--', '.ai/context.adf'])).toEqual([
+      GENERATED_CONTEXT_ADF,
+      `${HAND_AUTHORED_CONTEXT_ADF}  - main\n`,
+      `${HAND_AUTHORED_CONTEXT_ADF}  - other\n`,
+    ]);
     expect(onDisk()).toBe(markers);
+  });
+
+  it('mid-rebase, saves your own commit\'s text, even when the branch rebased onto holds the snapshot', async () => {
+    makeRepo(HAND_AUTHORED_CONTEXT_ADF);
+    git(['add', '.ai']);
+    git(['commit', '-q', '-m', 'base']);
+    git(['checkout', '-q', '-b', 'feature']);
+    fs.writeFileSync(path.join('.ai', 'context.adf'), `${HAND_AUTHORED_CONTEXT_ADF}  - mine\n`);
+    git(['commit', '-q', '-am', 'mine']);
+    git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join('.ai', 'context.adf'), GENERATED_CONTEXT_ADF);
+    git(['commit', '-q', '-am', 'snapshot committed upstream']);
+    git(['checkout', '-q', 'feature']);
+    gitAllowFail(['rebase', 'main']);
+    expect(git(['ls-files', '-u', '--', '.ai/context.adf']).trim().split('\n')).toHaveLength(3);
+
+    const check = await contextCheck();
+    expect(check?.details).toContain('The tracked .ai/context.adf is not the generated snapshot on one side of the conflict');
+    expect(check?.details).toContain(SAVE_CONFLICT_NOTE);
+    expect(check?.details).toContain('Mid-rebase, HEAD\'s is the branch being rebased onto');
+    const [, ours, theirs] = checkoutTempAll(['--stage=all', '--temp', '--', '.ai/context.adf']);
+    expect(ours).toBe(GENERATED_CONTEXT_ADF);
+    expect(theirs).toBe(`${HAND_AUTHORED_CONTEXT_ADF}  - mine\n`);
   });
 
   it('flags a manifest that registers context.adf even when nothing is tracked', async () => {

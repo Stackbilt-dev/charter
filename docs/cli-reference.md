@@ -290,10 +290,13 @@ the git index for these paths and, when any is tracked, names each one once
 already covering them, *then* `git rm --cached` them. The files stay on disk, so
 `charter_context` keeps working. `context-refresh` overwrites `context.adf`
 whatever it holds, so a tracked `context.adf` that isn't the generated snapshot
-(judged from the index, or from `HEAD` during a merge conflict or when the
-generated snapshot is already staged over it) is flagged too, with a note
-giving the `git checkout-index --temp` command that copies git's version to a
-new file without touching the one on disk. Bootstrap registered `context.adf` in `.ai/manifest.adf`
+(judged from the index; from `HEAD` when the generated snapshot is already
+staged over it; or from either side of a merge or rebase conflict) is flagged
+too, with a note giving the `git checkout-index --temp` command that copies
+git's version (every side, with `--stage=all`, mid-conflict) to a new file at
+the repository root without touching the one on disk. Each command is printed
+on a line of its own, so it pastes as it is. An intent-to-add entry
+(`git add -N`) gets no such note: its text is only on disk. Bootstrap registered `context.adf` in `.ai/manifest.adf`
 through 2.x; a fresh clone has no such file once it is ignored, so doctor's
 module checks fail there. The check says to remove that entry, also when
 nothing is tracked. Paths match case-insensitively when `core.ignorecase` is

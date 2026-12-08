@@ -214,7 +214,7 @@ function checkGeneratedContextTracking(aiDir: string): DoctorResult['checks'][nu
     details: `${tracked.length} generated context file(s) tracked by git: ${tracked.join(', ')}`
       + `\n    "charter context-refresh" rewrites them on every run, so the tree turns dirty and the committed copies go stale.`
       + (handWritten
-        ? handWrittenNote(handWritten.file, handWritten.source, label, registered)
+        ? handWrittenNote(handWritten.file, handWritten.source, label, registered, repoRootFromCwd())
         : registered ? `\n    ${unregister}` : '')
       + `\n    1. Make sure they are ignored: ${ignoreSteps.join('; ')}`
       + `\n       (or any .gitignore already covering them), or step 2 is undone by the next "git add -A".`
@@ -226,13 +226,19 @@ function checkGeneratedContextTracking(aiDir: string): DoctorResult['checks'][nu
 /**
  * Where git holds the text of a tracked `context.adf` that someone wrote:
  * - 'index': the staged copy;
- * - 'conflict': HEAD's copy, the path being in a merge conflict (no staged copy);
+ * - 'conflict': a side of a merge or rebase conflict (no staged copy);
+ *   HEAD's side (stage 2) or the other one (stage 3), which mid-rebase is
+ *   the commit being replayed;
  * - 'head': HEAD's copy, the staged one already being the generated snapshot
  *   (context-refresh overwrote the file and "git add -A" staged it).
  */
 type HandWrittenSource = 'index' | 'conflict' | 'head';
 
-/** Where git holds hand-written text for a tracked `context.adf`; null when it holds none, or nothing can be read. */
+/**
+ * Where git holds hand-written text for a tracked `context.adf`; null when it
+ * holds none, or nothing can be read. An empty staged copy is an intent-to-add
+ * entry ("git add -N"), whose text is only on disk: nothing to judge.
+ */
 function handWrittenSourceInGit(file: string): HandWrittenSource | null {
   const read = (spec: string): string | null => {
     try {
@@ -241,11 +247,14 @@ function handWrittenSourceInGit(file: string): HandWrittenSource | null {
       return null;
     }
   };
+  const handWritten = (content: string | null): boolean => content !== null && !isGeneratedContextModule('context.adf', content);
   const staged = read(`:./${file}`);
-  if (staged !== null && !isGeneratedContextModule('context.adf', staged)) return 'index';
-  const head = read(`HEAD:./${file}`);
-  if (head === null || isGeneratedContextModule('context.adf', head)) return null;
-  return staged === null ? 'conflict' : 'head';
+  if (staged === '') return null;
+  if (staged === null) {
+    return handWritten(read(`:2:./${file}`)) || handWritten(read(`:3:./${file}`)) ? 'conflict' : null;
+  }
+  if (handWritten(staged)) return 'index';
+  return handWritten(read(`HEAD:./${file}`)) ? 'head' : null;
 }
 
 /**
@@ -253,19 +262,47 @@ function handWrittenSourceInGit(file: string): HandWrittenSource | null {
  * `git checkout-index --temp` copies git's version to a new file and prints its
  * name, without touching the file on disk (which may hold edits not yet staged,
  * or conflict markers) and without a shell redirect (PowerShell 5.1's `>`
- * writes UTF-16). Mid-merge, stage 2 is HEAD's copy.
+ * writes UTF-16). Mid-conflict, `--stage=all` writes every side. Git names the
+ * new files relative to the repository root, which `cdup` (from
+ * `git rev-parse --show-cdup`) reaches from the working directory. Commands go
+ * on lines of their own, with nothing after them, so they paste as they are.
  */
-function handWrittenNote(file: string, source: HandWrittenSource, label: string, registered: boolean): string {
-  const copy = `git checkout-index ${source === 'conflict' ? '--stage=2 ' : ''}--temp -- "${file}"`;
-  const run = source === 'head'
-    ? `\n    The staged copy is already the generated snapshot; HEAD still has the text. Run: git restore --staged -- "${file}",`
-      + `\n    then: ${copy}.`
-    : `\n    Run: ${copy}.`;
-  return `\n    The tracked ${file} is not the generated snapshot${source === 'index' ? '' : ' in HEAD'}, so it looks like a module someone wrote, and`
-    + `\n    context-refresh replaces it whatever it holds. Keep that text under another name first.`
-    + run
-    + `\n    It writes git's copy${source === 'conflict' ? ' (HEAD\'s)' : ''} to a new file at the repository root and prints that file's name; the file on disk is left alone.`
-    + `\n    Move the new file to ${label}/<name>.adf and register <name>.adf in ${label}/manifest.adf${registered ? ' in place of context.adf' : ''}.`;
+function handWrittenNote(file: string, source: HandWrittenSource, label: string, registered: boolean, cdup: string): string {
+  const where = `the repository root${cdup ? ` (${cdup} from here)` : ''}`;
+  const reg = `register <name>.adf in ${label}/manifest.adf${registered ? ' in place of context.adf' : ''}`;
+  const lines = [
+    `The tracked ${file} is not the generated snapshot${source === 'index' ? '' : source === 'head' ? ' in HEAD' : ' on one side of the conflict'}, so it looks like a module someone wrote, and`,
+    'context-refresh replaces it whatever it holds. Keep that text under another name first.',
+  ];
+  if (source === 'conflict') {
+    lines.push(
+      'Run:',
+      `  git checkout-index --stage=all --temp -- "${file}"`,
+      `It writes each side git holds to a new file in ${where} and prints their names: the common base, HEAD's, then`,
+      'the other side\'s ("." for a side without the file). Mid-rebase, HEAD\'s is the branch being rebased onto, and the',
+      'other side is your own commit. The file on disk, with its conflict markers, is left alone.',
+      `Move the one with the text you want, ${cdup}<its name>, to ${label}/<name>.adf, and ${reg}.`,
+    );
+  } else {
+    lines.push(...(source === 'head'
+      ? ['The staged copy is already the generated snapshot; HEAD still has the text. Run these two commands:', `  git restore --staged -- "${file}"`]
+      : ['Run:']));
+    lines.push(
+      `  git checkout-index --temp -- "${file}"`,
+      `That writes git's copy to a new file in ${where} and prints its name; the file on disk is left alone.`,
+      `Move ${cdup}<its name> to ${label}/<name>.adf, and ${reg}.`,
+    );
+  }
+  return lines.map(line => `\n    ${line}`).join('');
+}
+
+/** The relative path from the working directory to the repository root (`../../`), '' at the root or when git can't say. */
+function repoRootFromCwd(): string {
+  try {
+    return runGit(['rev-parse', '--show-cdup']).trim();
+  } catch {
+    return '';
+  }
 }
 
 /** Whether git matches paths case-insensitively here (`core.ignorecase`). */
