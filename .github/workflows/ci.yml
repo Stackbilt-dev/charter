@@ -23,6 +23,11 @@ jobs:
       # change to the script can't first fail at release time.
       - name: Verify packed packages are publishable
         run: pnpm run publish:check
+      # Scaffold pins against npm (#496). On main only: its answer changes when another
+      # repo publishes, which a contributor's pull request should not be failed for.
+      - name: Verify scaffold pins take the latest versions on npm
+        run: pnpm run pins:check
+        if: github.event_name == 'push'
       - name: Verify context routing benchmark
         run: pnpm run benchmark:context
       - name: Measure brief token budget

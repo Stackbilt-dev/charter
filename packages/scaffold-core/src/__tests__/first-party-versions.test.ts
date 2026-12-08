@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { buildScaffold, materializeScaffold } from '../index';
-import { STACKBILT_CLI_RANGE, STACKBILT_CONTRACTS_RANGE } from '../first-party-versions';
+import { STACKBILT_AUDIT_CHAIN_RANGE, STACKBILT_CLI_RANGE, STACKBILT_CONTRACTS_RANGE, ZOD_RANGE } from '../first-party-versions';
 
 const ROOT = path.resolve(__dirname, '../../../..');
 const CHECK = path.join(ROOT, 'scripts/check-scaffold-pins.mjs');
@@ -41,43 +41,75 @@ describe('first-party version pins (#496)', () => {
     // buildScaffold's package.json comes from codegen, with @stackbilt/contracts backfilled.
     const built = scaffoldPackageJson(intention);
     expect(built.dependencies?.['@stackbilt/contracts']).toBe(STACKBILT_CONTRACTS_RANGE);
+    expect(built.dependencies?.zod).toBe(ZOD_RANGE);
 
     // materializeScaffold (public) writes its own package.json with both packages.
     const { files } = materializeScaffold(buildScaffold(intention).facts);
     const materialized = JSON.parse(files.find(f => f.path === 'package.json')!.content) as typeof built;
     expect(materialized.devDependencies?.['@stackbilt/cli']).toBe(STACKBILT_CLI_RANGE);
     expect(materialized.devDependencies?.['@stackbilt/contracts']).toBe(STACKBILT_CONTRACTS_RANGE);
+    expect(materialized.dependencies?.zod).toBe(ZOD_RANGE);
   });
 
-  it('the contract stub names real generators, not a command that does not exist', () => {
+  it('an audit-trail scaffold pins @stackbilt/audit-chain from the same place', () => {
+    const intention = 'HIPAA compliant patient records API with a tamper-evident audit trail';
+    const { files } = materializeScaffold(buildScaffold(intention).facts);
+    const pkg = JSON.parse(files.find(f => f.path === 'package.json')!.content) as { dependencies?: Record<string, string> };
+    expect(pkg.dependencies?.['@stackbilt/audit-chain']).toBe(STACKBILT_AUDIT_CHAIN_RANGE);
+  });
+
+  it('the contract stub names real exports, not a command that does not exist or a deprecated generator', () => {
     const result = buildScaffold('SaaS billing dashboard with Stripe integration, user management, usage analytics');
     const contract = result.files.find(f => f.path.startsWith('src/contracts/'));
     expect(contract, 'contract stub scaffolded').toBeDefined();
     expect(contract!.content).not.toContain('npx @stackbilt/contracts');
+    // generateRoutes is @deprecated in contracts 0.14.1 in favour of toHonoRouter.
+    expect(contract!.content).not.toContain('generateRoutes');
+    expect(contract!.content).toContain("toHonoRouter from '@stackbilt/contracts/hono'");
     expect(contract!.content).toContain('generateSQL');
   });
 });
 
 describe('scripts/check-scaffold-pins.mjs (#496)', () => {
-  const run = (latest: string) => spawnSync(process.execPath, [CHECK, '--latest', latest], { encoding: 'utf-8' });
+  const bare = (range: string): number[] => range.replace(/^\^/, '').split('.').map(Number);
+  const CONTRACTS = bare(STACKBILT_CONTRACTS_RANGE);
+  const AUDIT_CHAIN = bare(STACKBILT_AUDIT_CHAIN_RANGE);
+  /** Runs the check offline: every pinned package's latest version is given. */
+  const check = (contracts: number[] | string, auditChain: number[] | string = AUDIT_CHAIN) => {
+    const v = (x: number[] | string) => (typeof x === 'string' ? x : x.join('.'));
+    return spawnSync(process.execPath, [
+      CHECK,
+      '--latest', `@stackbilt/contracts@${v(contracts)}`,
+      '--latest', `@stackbilt/audit-chain@${v(auditChain)}`,
+    ], { encoding: 'utf-8' });
+  };
 
-  it('passes when the pin takes the latest contracts version', () => {
-    const pinned = STACKBILT_CONTRACTS_RANGE.replace(/^\^/, '');
-    const [major, minor, patch] = pinned.split('.').map(Number);
-    expect(run(pinned).status).toBe(0);
-    expect(run(`${major}.${minor}.${patch + 5}`).status).toBe(0);
+  it('passes when every pin takes its latest version', () => {
+    expect(check(CONTRACTS).status).toBe(0);
+    expect(check([CONTRACTS[0], CONTRACTS[1], CONTRACTS[2] + 5]).status).toBe(0);
   });
 
-  it('fails when contracts publishes a minor or major the 0.x caret does not take', () => {
-    const [major, minor] = STACKBILT_CONTRACTS_RANGE.replace(/^\^/, '').split('.').map(Number);
-    const next = run(`${major}.${minor + 1}.0`);
+  it('fails when a package publishes a minor or major its 0.x caret does not take', () => {
+    const next = check([CONTRACTS[0], CONTRACTS[1] + 1, 0]);
     expect(next.status).toBe(1);
     expect(next.stderr).toContain('Raise STACKBILT_CONTRACTS_RANGE');
-    expect(run(`${major + 1}.0.0`).status).toBe(1);
+    expect(check([CONTRACTS[0] + 1, 0, 0]).status).toBe(1);
+    const audit = check(CONTRACTS, [AUDIT_CHAIN[0], AUDIT_CHAIN[1] + 1, 0]);
+    expect(audit.status).toBe(1);
+    expect(audit.stderr).toContain('Raise STACKBILT_AUDIT_CHAIN_RANGE');
   });
 
   it('fails when the pinned version is newer than any published one, and exits 2 when it cannot tell', () => {
-    expect(run('0.0.1').status).toBe(1);
-    expect(run('not-a-version').status).toBe(2);
+    expect(check('0.0.1').status).toBe(1);
+    expect(check('not-a-version').status).toBe(2);
+  });
+
+  it.each([
+    [['--latest=0.15.0']],
+    [['--latest']],
+    [['--bogus']],
+    [['--latest', '@stackbilt/not-pinned@1.0.0']],
+  ])('rejects arguments it does not know with exit 2, never falling back to npm: %j', argv => {
+    expect(spawnSync(process.execPath, [CHECK, ...argv], { encoding: 'utf-8' }).status).toBe(2);
   });
 });

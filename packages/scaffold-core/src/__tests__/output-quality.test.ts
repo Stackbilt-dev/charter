@@ -11,7 +11,7 @@
  *      package.json, and the contract filename — no 'my-worker' / 'stackbilder-generated'
  *      / 'stackbilder-scaffold' placeholder remnants.
  *   4. Every module imported by a generated file is declared in the generated
- *      package.json. `@stackbilt/contracts` IS published (0.8.0) — the original
+ *      package.json. `@stackbilt/contracts` IS published on npm — the original
  *      "unpublished package" premise from tarotscript#427 was stale — so the fix is
  *      NOT to drop the import. The real defect: the contract stub imports `zod` and
  *      `@stackbilt/contracts`, but the base package.json (generated before the

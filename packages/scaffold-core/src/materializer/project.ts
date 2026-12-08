@@ -9,7 +9,7 @@
 
 import type { ScaffoldFacts, ScaffoldFile } from '../types';
 import { str, slugify, traitsInclude, type Facts } from './adf';
-import { STACKBILT_CLI_RANGE, STACKBILT_CONTRACTS_RANGE } from '../first-party-versions';
+import { STACKBILT_AUDIT_CHAIN_RANGE, STACKBILT_CLI_RANGE, STACKBILT_CONTRACTS_RANGE, ZOD_RANGE } from '../first-party-versions';
 
 // ─── Intent Detection ─────────────────────────────────────────────────────────
 // Augments scaffold output based on keywords in the user's description.
@@ -376,8 +376,9 @@ function renderContractTs(facts: Facts, projectName: string, prd: PrdSections): 
 import { defineContract } from '@stackbilt/contracts';
 
 // TODO: rename fields and operations to match your domain.
-// Generate code from it with generateSQL, generateRoutes, generateSDK or
-// generateTests, imported from '@stackbilt/contracts'.
+// Mount it as Hono routes with toHonoRouter from '@stackbilt/contracts/hono';
+// generate SQL, migrations, an SDK or tests with generateSQL, generateMigration,
+// generateSDK or generateTests from '@stackbilt/contracts'.
 
 export const ${pascal}Contract = defineContract({
   name: '${pascal}',
@@ -435,7 +436,7 @@ const FIRST_PARTY_DEPS: FirstPartyDep[] = [
     pkg: '@stackbilt/contracts',
     version: STACKBILT_CONTRACTS_RANGE,
     depType: 'devDep',
-    deps: { zod: '^4.6.6' },
+    deps: { zod: ZOD_RANGE },
     trigger: () => true,
     starterFiles: (facts, projectName, prd) => [{
       path: `src/contracts/${projectName}.contract.ts`,
@@ -455,7 +456,7 @@ const FIRST_PARTY_DEPS: FirstPartyDep[] = [
   {
     // Audit chain: tamper-evident audit trail
     pkg: '@stackbilt/audit-chain',
-    version: '^0.1.0',
+    version: STACKBILT_AUDIT_CHAIN_RANGE,
     depType: 'dep',
     trigger: (_facts, intention) =>
       /\b(audit|compliance|fintech|healthcare|hipaa|gdpr|soc2?|regulated|tamper|chain|ledger|immutable)\b/i.test(intention),
