@@ -28,11 +28,14 @@ On every push and pull request, the CI workflow runs:
 
 1. `charter validate --ci --range "$CHARTER_COMMIT_RANGE"` — checks every commit in the event range for governance trailers
 2. `charter drift --ci` — scans for blessed-stack deviations
-3. `charter adf evidence --auto-measure --ci` — validates metric ceilings (when `.ai/manifest.adf` is present)
-4. `charter audit --format json` — captures governance posture snapshot
-5. `charter score --badge --write` — refreshes `.charter/badge.json` on pushes to the default branch
+3. `charter doctor --adf-only --ci` — checks ADF wiring and pointer integrity (when `.ai/manifest.adf` is present)
+4. `charter adf evidence --auto-measure --ci` — validates metric ceilings (when `.ai/manifest.adf` is present)
+5. `charter adf compile --target all --check` — fails when `CLAUDE.md`, `AGENTS.md`, `.cursorrules` or `GEMINI.md` no longer matches `.ai/`: a compiled file that is stale, a pointer that has grown content, or a recorded file that is missing (when `.ai/manifest.adf` is present; [#497](https://github.com/Stackbilt-dev/charter/issues/497))
+6. `charter audit --format json` — captures governance posture snapshot
+7. `charter score --badge --write` — refreshes `.charter/badge.json` on pushes to the default branch
+8. `charter score --ci` — fails when the score is below the minimum: 60 unless `score.minimum` in `.charter/config.json` says otherwise ([#497](https://github.com/Stackbilt-dev/charter/issues/497)). It runs last, so the badge still shows a drop below the minimum.
 
-If any step exits `1`, the check fails and the merge is blocked.
+If any step exits `1`, the check fails and the merge is blocked. Steps 5 and 8 are new in 3.0.0. Re-running `charter setup --ci github` or `charter bootstrap --ci github` adds them to a workflow Charter generated earlier, without `--force`, because they change neither permissions nor triggers; they can fail CI in a repo whose vendor files have drifted or whose score is below the minimum. To fix a vendor file, see the output of `adf compile --check`; to change the minimum, set `"score": { "minimum": 50 }` in `.charter/config.json`.
 
 ### Drift violations and the score threshold
 

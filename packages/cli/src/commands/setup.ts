@@ -109,6 +109,10 @@ ${installStep}
         run: ${cli} adf evidence --auto-measure --ci --format text
         if: hashFiles('.ai/manifest.adf') != ''
 
+      - name: Vendor Files Match .ai
+        run: ${cli} adf compile --target all --check --format text
+        if: hashFiles('.ai/manifest.adf') != ''
+
       - name: Audit Report
         run: ${cli} audit --format json --range "$CHARTER_COMMIT_RANGE" > /tmp/audit.json
         if: always() && steps.commit_range.outcome == 'success'
@@ -127,6 +131,10 @@ ${installStep}
             git commit -m "chore(charter): refresh score badge [skip ci]" -m "Governed-By: charter-score-badge"
             git push
           fi
+
+      # Last, so a score below the minimum still refreshes the badge first.
+      - name: Governance Score
+        run: ${cli} score --ci --format text
 `;
 }
 
