@@ -152,6 +152,10 @@ jobs:
       - name: Verify packed manifests
         run: pnpm run publish:check
 
+      # Scaffolds pin @stackbilt/contracts with a 0.x caret, which never takes a new minor (#496).
+      - name: Verify scaffold pins take the latest @stackbilt/contracts
+        run: pnpm run pins:check
+
       # Auth is handled by npm trusted publishing via OIDC (id-token: write above).
       # No NPM_TOKEN is needed: the OIDC token authenticates the publish and signs
       # provenance. Each @stackbilt/* package must have a GitHub Actions trusted

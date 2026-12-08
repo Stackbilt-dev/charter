@@ -9,6 +9,7 @@
 
 import type { ScaffoldFacts, ScaffoldFile } from '../types';
 import { str, slugify, traitsInclude, type Facts } from './adf';
+import { STACKBILT_CLI_RANGE, STACKBILT_CONTRACTS_RANGE } from '../first-party-versions';
 
 // ─── Intent Detection ─────────────────────────────────────────────────────────
 // Augments scaffold output based on keywords in the user's description.
@@ -375,7 +376,8 @@ function renderContractTs(facts: Facts, projectName: string, prd: PrdSections): 
 import { defineContract } from '@stackbilt/contracts';
 
 // TODO: rename fields and operations to match your domain.
-// Run: npx @stackbilt/contracts generate
+// Generate code from it with generateSQL, generateRoutes, generateSDK or
+// generateTests, imported from '@stackbilt/contracts'.
 
 export const ${pascal}Contract = defineContract({
   name: '${pascal}',
@@ -425,13 +427,13 @@ const FIRST_PARTY_DEPS: FirstPartyDep[] = [
   {
     // Charter: ADF agent governance CLI — always needed since scaffold emits .ai/*.adf files
     pkg: '@stackbilt/cli',
-    version: '^0.10.0',
+    version: STACKBILT_CLI_RANGE,
     depType: 'devDep',
     trigger: () => true,
   },
   {
     pkg: '@stackbilt/contracts',
-    version: '^0.8.0',
+    version: STACKBILT_CONTRACTS_RANGE,
     depType: 'devDep',
     deps: { zod: '^4.6.6' },
     trigger: () => true,
