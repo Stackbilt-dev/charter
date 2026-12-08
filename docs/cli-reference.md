@@ -290,21 +290,23 @@ the git index for these paths and, when any is tracked, names each one once
 already covering them, *then* `git rm --cached` them. The files stay on disk, so
 `charter_context` keeps working. `context-refresh` overwrites `context.adf`
 whatever it holds, so a tracked `context.adf` that isn't the generated snapshot
-(judged from the index, or from `HEAD` during a merge conflict) is flagged too,
-with a note giving the `git restore` command that puts git's copy back on disk
-so it can be renamed. Bootstrap registered `context.adf` in `.ai/manifest.adf`
+(judged from the index, or from `HEAD` during a merge conflict or when the
+generated snapshot is already staged over it) is flagged too, with a note
+giving the `git checkout-index --temp` command that copies git's version to a
+new file without touching the one on disk. Bootstrap registered `context.adf` in `.ai/manifest.adf`
 through 2.x; a fresh clone has no such file once it is ignored, so doctor's
 module checks fail there. The check says to remove that entry, also when
 nothing is tracked. Paths match case-insensitively when `core.ignorecase` is
 set. Like the telemetry check this is `INFO`, never fails CI, and is skipped
-outside a git repository and below the repository root; unlike it, it also
-runs under `--adf-only`.
+outside a git repository, and below the repository root unless the working
+directory has its own `.ai/manifest.adf`; unlike it, it also runs under
+`--adf-only`.
 
 `charter adf init` and `charter bootstrap` write `.ai/.gitignore` with both file
 names, appending only the missing lines to an existing one, and say whether
 they created or updated it. Inside a git repository they ask
-`git check-ignore`, so a name that a committed `.gitignore` already covers
-(globs included) is not appended, and a name you un-ignored with a `!` pattern
+`git check-ignore`, so a name that a committed `.gitignore` in `.ai/` or one of
+its parent directories already covers (globs included) is not appended, and a name you un-ignored with a `!` pattern
 naming it is left alone. `.git/info/exclude` and `core.excludesFile` do not
 count, since other clones don't share them, and nor does a broad `!` glob such
 as `!*.json`. Outside a repository, only exact entries in `.ai/.gitignore`

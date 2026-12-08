@@ -80,18 +80,19 @@ export function manifestRegistersContextModule(aiDir: string): boolean {
 type IgnoreState = 'ignored' | 'unignored' | 'none';
 
 /**
- * Whether a `git check-ignore -v` source is a `.gitignore` file in the work
- * tree, which is committed and so applies to every clone. `.git/info/exclude`
- * and `core.excludesFile` apply to one machine only. Work-tree sources are
- * printed relative to the repository root; the others by their git-dir or
- * configured path.
+ * Whether a `git check-ignore -v` source is a work-tree `.gitignore` that
+ * applies to files in the directory at `prefix` (root-relative, as
+ * `git rev-parse --show-prefix` prints it): one in that directory or an
+ * ancestor. Those are committed and so apply to every clone;
+ * `.git/info/exclude` and `core.excludesFile` apply to one machine only.
+ * Work-tree sources are printed relative to the repository root; the others by
+ * their git-dir or configured path, which no ancestor directory matches.
  */
-function isWorkTreeGitignore(source: string): boolean {
+function isWorkTreeGitignore(source: string, prefix: string): boolean {
   const s = source.replace(/\\/g, '/');
-  return path.posix.basename(s) === '.gitignore'
-    && !path.isAbsolute(source)
-    && !/^[A-Za-z]:/.test(s)
-    && !/^(~|\.\.\/|\.git\/)/.test(s);
+  if (path.posix.basename(s) !== '.gitignore') return false;
+  const dir = path.posix.dirname(s);
+  return prefix.startsWith(dir === '.' ? '' : `${dir}/`);
 }
 
 /** Whether a `!` pattern names `name` itself (`!name`, `!/name`, `!dir/name`), not a glob such as `!*.json`. */
@@ -113,6 +114,9 @@ function negationNames(pattern: string, name: string): boolean {
  * unavailable.
  */
 function gitIgnoreStates(dir: string, names: readonly string[]): Map<string, IgnoreState> | null {
+  const where = spawnSync('git', ['rev-parse', '--show-prefix'], { cwd: dir, encoding: 'utf-8', windowsHide: true });
+  if (where.error || where.status !== 0) return null;
+  const prefix = where.stdout.trim();
   const run = spawnSync('git', ['check-ignore', '--no-index', '--verbose', '--non-matching', '-z', '--stdin'], {
     cwd: dir,
     input: names.map(name => `${name}\0`).join(''),
@@ -126,7 +130,7 @@ function gitIgnoreStates(dir: string, names: readonly string[]): Map<string, Ign
   for (let i = 0; i + 3 < fields.length; i += 4) {
     const [source, , pattern, name] = fields.slice(i, i + 4);
     let state: IgnoreState = 'none';
-    if (pattern !== '' && isWorkTreeGitignore(source)) {
+    if (pattern !== '' && isWorkTreeGitignore(source, prefix)) {
       if (!pattern.startsWith('!')) state = 'ignored';
       else if (negationNames(pattern, name)) state = 'unignored';
     }

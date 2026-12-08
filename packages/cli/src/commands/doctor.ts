@@ -149,9 +149,10 @@ function checkTelemetryTracking(configPath: string): DoctorResult['checks'][numb
  * context-refresh overwrites that file whatever it holds. So is a manifest
  * that registers context.adf, which a fresh clone does not have. Index only,
  * like telemetry; a path in a merge conflict is listed once, and paths match
- * case-insensitively when git is set to ignore case. Run from the repository
- * root only: elsewhere these paths are not the ones context-refresh writes
- * there, and a PASS would claim nothing.
+ * case-insensitively when git is set to ignore case. Paths are relative to the
+ * working directory, as context-refresh writes them. Below the repository root
+ * the check runs only where `<aiDir>/manifest.adf` exists (a package with its
+ * own ADF directory); elsewhere a PASS would claim nothing.
  */
 function checkGeneratedContextTracking(aiDir: string): DoctorResult['checks'][number] | undefined {
   const label = aiDir.replace(/\\/g, '/').replace(/\/+$/, '');
@@ -159,10 +160,13 @@ function checkGeneratedContextTracking(aiDir: string): DoctorResult['checks'][nu
   let tracked: string[];
   let icase: boolean;
   try {
-    if (runGit(['rev-parse', '--show-prefix']).trim() !== '') return undefined;
+    const belowRoot = runGit(['rev-parse', '--show-prefix']).trim() !== '';
+    if (belowRoot && !fs.existsSync(path.join(aiDir, 'manifest.adf'))) return undefined;
     icase = gitIgnoresCase();
-    const specs = [...aiPaths, REPO_INTEL_DIR].map(p => (icase ? `:(icase)${p}` : p));
-    tracked = [...new Set(runGit(['ls-files', '-z', '--', ...specs]).split('\0').filter(Boolean))];
+    // A global flag, not :(icase) magic: under GIT_LITERAL_PATHSPECS git then
+    // fails, and the check reports nothing, instead of matching nothing.
+    const lsFiles = ['ls-files', '-z', '--', ...aiPaths, REPO_INTEL_DIR];
+    tracked = [...new Set(runGit(icase ? ['--icase-pathspecs', ...lsFiles] : lsFiles).split('\0').filter(Boolean))];
   } catch {
     return undefined;
   }
@@ -187,7 +191,7 @@ function checkGeneratedContextTracking(aiDir: string): DoctorResult['checks'][nu
 
   const intel = tracked.filter(f => fold(f).startsWith(`${fold(REPO_INTEL_DIR)}/`));
   const ai = tracked.filter(f => !intel.includes(f));
-  let handWritten: { file: string; source: 'index' | 'HEAD' } | undefined;
+  let handWritten: { file: string; source: HandWrittenSource } | undefined;
   for (const f of ai) {
     if (fold(path.posix.basename(f)) !== 'context.adf') continue;
     const source = handWrittenSourceInGit(f);
@@ -210,10 +214,7 @@ function checkGeneratedContextTracking(aiDir: string): DoctorResult['checks'][nu
     details: `${tracked.length} generated context file(s) tracked by git: ${tracked.join(', ')}`
       + `\n    "charter context-refresh" rewrites them on every run, so the tree turns dirty and the committed copies go stale.`
       + (handWritten
-        ? `\n    The tracked ${handWritten.file} is not the generated snapshot, so it looks like a module someone wrote, and`
-          + `\n    context-refresh replaces it whatever it holds. Keep that text under another name first:`
-          + `\n    git restore ${handWritten.source === 'HEAD' ? '--source=HEAD ' : ''}-- "${handWritten.file}" puts git's copy back on disk;`
-          + `\n    rename it to ${label}/<name>.adf and register <name>.adf in ${label}/manifest.adf${registered ? ' in place of context.adf' : ''}.`
+        ? handWrittenNote(handWritten.file, handWritten.source, label, registered)
         : registered ? `\n    ${unregister}` : '')
       + `\n    1. Make sure they are ignored: ${ignoreSteps.join('; ')}`
       + `\n       (or any .gitignore already covering them), or step 2 is undone by the next "git add -A".`
@@ -223,21 +224,48 @@ function checkGeneratedContextTracking(aiDir: string): DoctorResult['checks'][nu
 }
 
 /**
- * Where git's copy of a tracked `context.adf` that someone wrote was read: the
- * staged copy ('index'), or HEAD's when the path is in a merge conflict. Null
- * when that copy is the generated snapshot or neither can be read.
+ * Where git holds the text of a tracked `context.adf` that someone wrote:
+ * - 'index': the staged copy;
+ * - 'conflict': HEAD's copy, the path being in a merge conflict (no staged copy);
+ * - 'head': HEAD's copy, the staged one already being the generated snapshot
+ *   (context-refresh overwrote the file and "git add -A" staged it).
  */
-function handWrittenSourceInGit(file: string): 'index' | 'HEAD' | null {
-  for (const [source, spec] of [['index', `:./${file}`], ['HEAD', `HEAD:./${file}`]] as const) {
-    let content: string;
+type HandWrittenSource = 'index' | 'conflict' | 'head';
+
+/** Where git holds hand-written text for a tracked `context.adf`; null when it holds none, or nothing can be read. */
+function handWrittenSourceInGit(file: string): HandWrittenSource | null {
+  const read = (spec: string): string | null => {
     try {
-      content = runGit(['show', spec]);
+      return runGit(['show', spec]);
     } catch {
-      continue;
+      return null;
     }
-    return isGeneratedContextModule('context.adf', content) ? null : source;
-  }
-  return null;
+  };
+  const staged = read(`:./${file}`);
+  if (staged !== null && !isGeneratedContextModule('context.adf', staged)) return 'index';
+  const head = read(`HEAD:./${file}`);
+  if (head === null || isGeneratedContextModule('context.adf', head)) return null;
+  return staged === null ? 'conflict' : 'head';
+}
+
+/**
+ * How to keep the text of a hand-written `context.adf` before untracking it.
+ * `git checkout-index --temp` copies git's version to a new file and prints its
+ * name, without touching the file on disk (which may hold edits not yet staged,
+ * or conflict markers) and without a shell redirect (PowerShell 5.1's `>`
+ * writes UTF-16). Mid-merge, stage 2 is HEAD's copy.
+ */
+function handWrittenNote(file: string, source: HandWrittenSource, label: string, registered: boolean): string {
+  const copy = `git checkout-index ${source === 'conflict' ? '--stage=2 ' : ''}--temp -- "${file}"`;
+  const run = source === 'head'
+    ? `\n    The staged copy is already the generated snapshot; HEAD still has the text. Run: git restore --staged -- "${file}",`
+      + `\n    then: ${copy}.`
+    : `\n    Run: ${copy}.`;
+  return `\n    The tracked ${file} is not the generated snapshot${source === 'index' ? '' : ' in HEAD'}, so it looks like a module someone wrote, and`
+    + `\n    context-refresh replaces it whatever it holds. Keep that text under another name first.`
+    + run
+    + `\n    It writes git's copy${source === 'conflict' ? ' (HEAD\'s)' : ''} to a new file at the repository root and prints that file's name; the file on disk is left alone.`
+    + `\n    Move the new file to ${label}/<name>.adf and register <name>.adf in ${label}/manifest.adf${registered ? ' in place of context.adf' : ''}.`;
 }
 
 /** Whether git matches paths case-insensitively here (`core.ignorecase`). */
