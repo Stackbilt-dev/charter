@@ -8,7 +8,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { COPILOT_INSTRUCTIONS_FILE, copilotPointer } from './copilot-pointer';
-import { isGeneratedContextModule } from './generated-context';
 import { execSync } from 'node:child_process';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
@@ -274,7 +273,8 @@ export async function bootstrapCommand(options: CLIOptions, args: string[]): Pro
     const scaffoldFiles = new Set(outcomes.map(o => o.file));
     for (const f of (adfResult.step.details.files as string[] || [])) {
       if (scaffoldFiles.has(f)) continue;
-      console.log(`  ${f === '.ai/.adf.lock' && adfResult.lockExisted ? 'Updated' : 'Created'} ${f}`);
+      const existed = (f === '.ai/.adf.lock' && adfResult.lockExisted) || (f === '.ai/.gitignore' && adfResult.gitignore === 'updated');
+      console.log(`  ${existed ? 'Updated' : 'Created'} ${f}`);
     }
     for (const f of (adfResult.step.details.pointers as string[] || [])) {
       console.log(`  Generated ${f}`);
@@ -1124,9 +1124,10 @@ function runAdfInitPhase(
   mode: ScaffoldMode,
   force: boolean,
   preset?: StackPreset,
-): { step: StepResult; lockExisted: boolean; replacedText: Map<string, string> } {
+): { step: StepResult; lockExisted: boolean; gitignore: 'created' | 'updated' | null; replacedText: Map<string, string> } {
   const warnings: string[] = [];
   let lockExisted = false;
+  let gitignore: 'created' | 'updated' | null = null;
   let replacedText = new Map<string, string>();
   const files: string[] = [];
   const pointers: string[] = [];
@@ -1147,6 +1148,7 @@ function runAdfInitPhase(
     files.push(...scaffoldResult.files);
     warnings.push(...scaffoldResult.warnings);
     lockExisted = scaffoldResult.lockExisted;
+    gitignore = scaffoldResult.gitignore;
     replacedText = scaffoldResult.replacedText;
     const backupGitignore = tryEnsureBackupGitignore(aiDir, w => warnings.push(w));
 
@@ -1165,14 +1167,12 @@ function runAdfInitPhase(
           ...manifest.defaultLoad,
           ...manifest.onDemand.map(m => m.path),
         ].map(m => moduleKey(m, fold)));
-        const orphans = allAdfFiles.filter(f => {
-          if (registeredModules.has(moduleKey(f, fold))) return false;
-          try {
-            return !isGeneratedContextModule(f, fs.readFileSync(path.join(aiDir, f), 'utf-8'), fold);
-          } catch {
-            return true; // An unreadable module must still be reported, not silently exempted.
-          }
-        });
+        // context.adf is never offered, whatever it holds (#474): context-refresh
+        // owns the name and .ai/.gitignore keeps it out of git, so registering it
+        // would point every fresh clone's manifest at a missing module. A
+        // hand-written one gets the scaffold's own warning instead.
+        const orphans = allAdfFiles.filter(f =>
+          !registeredModules.has(moduleKey(f, fold)) && moduleKey(f, fold) !== 'context.adf');
         if (orphans.length > 0) {
           detectedOrphans.push(...orphans);
           warnings.push(`Found ${orphans.length} unregistered .adf module(s): ${orphans.join(', ')}`);
@@ -1269,6 +1269,7 @@ function runAdfInitPhase(
         warnings,
       },
       lockExisted,
+      gitignore,
       replacedText,
     };
   } catch (err: unknown) {
@@ -1282,6 +1283,7 @@ function runAdfInitPhase(
         warnings,
       },
       lockExisted,
+      gitignore,
       replacedText,
     };
   }

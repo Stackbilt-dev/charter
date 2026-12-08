@@ -6,7 +6,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { stripGeneratedPointerSession } from './generated-context';
+import { GENERATED_CONTEXT_FILES, isGeneratedContextModule, manifestRegistersContextModule, REPO_INTEL_DIR, stripGeneratedPointerSession } from './generated-context';
 import { withoutPreflightLines } from './preflight-block';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
@@ -138,6 +138,180 @@ function checkTelemetryTracking(configPath: string): DoctorResult['checks'][numb
       + `\n    2. Run: git rm -r --cached "${telemetryDir}"`
       + `\n    The file stays on disk, so "charter telemetry report" keeps working.`,
   };
+}
+
+/**
+ * Check whether `context-refresh`'s output is tracked by git (#474): the two
+ * files in the ADF directory, and the repo-intel snapshot. All are rewritten
+ * on every refresh (Claude Code's hook runs one per prompt), so a tracked copy
+ * dirties the tree on every prompt and goes stale. A tracked `context.adf`
+ * whose content is not the generated snapshot is flagged too, with a note:
+ * context-refresh overwrites that file whatever it holds. So is a manifest
+ * that registers context.adf, which a fresh clone does not have. Index only,
+ * like telemetry; a path in a merge conflict is listed once, and paths match
+ * case-insensitively when git is set to ignore case. Paths are relative to the
+ * working directory, as context-refresh writes them. Below the repository root
+ * the check runs only where `<aiDir>/manifest.adf` exists (a package with its
+ * own ADF directory); elsewhere a PASS would claim nothing.
+ */
+function checkGeneratedContextTracking(aiDir: string): DoctorResult['checks'][number] | undefined {
+  const label = aiDir.replace(/\\/g, '/').replace(/\/+$/, '');
+  const aiPaths = GENERATED_CONTEXT_FILES.map(f => `${label}/${f}`);
+  let tracked: string[];
+  let icase: boolean;
+  try {
+    const belowRoot = runGit(['rev-parse', '--show-prefix']).trim() !== '';
+    if (belowRoot && !fs.existsSync(path.join(aiDir, 'manifest.adf'))) return undefined;
+    icase = gitIgnoresCase();
+    // A global flag, not :(icase) magic: under GIT_LITERAL_PATHSPECS git then
+    // fails, and the check reports nothing, instead of matching nothing.
+    const lsFiles = ['ls-files', '-z', '--', ...aiPaths, REPO_INTEL_DIR];
+    tracked = [...new Set(runGit(icase ? ['--icase-pathspecs', ...lsFiles] : lsFiles).split('\0').filter(Boolean))];
+  } catch {
+    return undefined;
+  }
+  const fold = (s: string): string => (icase ? s.toLowerCase() : s);
+  const registered = manifestRegistersContextModule(aiDir);
+  const unregister = `${label}/manifest.adf registers context.adf: remove that entry, or doctor reports the module missing in a fresh clone.`;
+
+  const watched = `${aiPaths.join(', ')} and ${REPO_INTEL_DIR}/`;
+  if (tracked.length === 0) {
+    if (!registered) {
+      return { name: 'generated context tracking', status: 'PASS', details: `${watched} are not tracked by git.` };
+    }
+    return {
+      name: 'generated context tracking',
+      status: 'INFO',
+      details: `${watched} are not tracked by git, but ${label}/manifest.adf registers context.adf.`
+        + `\n    "charter context-refresh" writes that file on each machine, so a fresh clone (CI included) has no such module`
+        + `\n    and doctor reports it missing there. Remove the context.adf entry from ${label}/manifest.adf`
+        + `\n    (if ${label}/context.adf holds text you wrote, move it to another module and register that instead).`,
+    };
+  }
+
+  const intel = tracked.filter(f => fold(f).startsWith(`${fold(REPO_INTEL_DIR)}/`));
+  const ai = tracked.filter(f => !intel.includes(f));
+  let handWritten: { file: string; source: HandWrittenSource } | undefined;
+  for (const f of ai) {
+    if (fold(path.posix.basename(f)) !== 'context.adf') continue;
+    const source = handWrittenSourceInGit(f);
+    if (source) {
+      handWritten = { file: f, source };
+      break;
+    }
+  }
+  const ignoreSteps = [
+    ...(ai.length > 0 ? [`add ${ai.map(f => path.posix.basename(f)).join(' and ')} to ${label}/.gitignore`] : []),
+    ...(intel.length > 0 ? [`add repo-intel/ to ${path.posix.dirname(REPO_INTEL_DIR)}/.gitignore`] : []),
+  ];
+
+  // INFO, not WARN, for the reason given in checkTelemetryTracking: a repo
+  // that committed these before this check existed must not fail CI on upgrade.
+  // The ignore entry comes first, so the next "git add -A" can't re-stage them.
+  return {
+    name: 'generated context tracking',
+    status: 'INFO',
+    details: `${tracked.length} generated context file(s) tracked by git: ${tracked.join(', ')}`
+      + `\n    "charter context-refresh" rewrites them on every run, so the tree turns dirty and the committed copies go stale.`
+      + (handWritten
+        ? handWrittenNote(handWritten.file, handWritten.source, label, registered, repoRootFromCwd())
+        : registered ? `\n    ${unregister}` : '')
+      + `\n    1. Make sure they are ignored: ${ignoreSteps.join('; ')}`
+      + `\n       (or any .gitignore already covering them), or step 2 is undone by the next "git add -A".`
+      + `\n    2. Run: git rm --cached ${tracked.map(f => `"${f}"`).join(' ')}`
+      + `\n    The files stay on disk, so "charter_context" keeps working.`,
+  };
+}
+
+/**
+ * Where git holds the text of a tracked `context.adf` that someone wrote:
+ * - 'index': the staged copy;
+ * - 'conflict': a side of a merge or rebase conflict (no staged copy);
+ *   HEAD's side (stage 2) or the other one (stage 3), which mid-rebase is
+ *   the commit being replayed;
+ * - 'head': HEAD's copy, the staged one already being the generated snapshot
+ *   (context-refresh overwrote the file and "git add -A" staged it).
+ */
+type HandWrittenSource = 'index' | 'conflict' | 'head';
+
+/**
+ * Where git holds hand-written text for a tracked `context.adf`; null when it
+ * holds none, or nothing can be read. An empty staged copy is an intent-to-add
+ * entry ("git add -N"), whose text is only on disk: nothing to judge.
+ */
+function handWrittenSourceInGit(file: string): HandWrittenSource | null {
+  const read = (spec: string): string | null => {
+    try {
+      return runGit(['show', spec]);
+    } catch {
+      return null;
+    }
+  };
+  const handWritten = (content: string | null): boolean => content !== null && !isGeneratedContextModule('context.adf', content);
+  const staged = read(`:./${file}`);
+  if (staged === '') return null;
+  if (staged === null) {
+    return handWritten(read(`:2:./${file}`)) || handWritten(read(`:3:./${file}`)) ? 'conflict' : null;
+  }
+  if (handWritten(staged)) return 'index';
+  return handWritten(read(`HEAD:./${file}`)) ? 'head' : null;
+}
+
+/**
+ * How to keep the text of a hand-written `context.adf` before untracking it.
+ * `git checkout-index --temp` copies git's version to a new file and prints its
+ * name, without touching the file on disk (which may hold edits not yet staged,
+ * or conflict markers) and without a shell redirect (PowerShell 5.1's `>`
+ * writes UTF-16). Mid-conflict, `--stage=all` writes every side. Git names the
+ * new files relative to the repository root, which `cdup` (from
+ * `git rev-parse --show-cdup`) reaches from the working directory. Commands go
+ * on lines of their own, with nothing after them, so they paste as they are.
+ */
+function handWrittenNote(file: string, source: HandWrittenSource, label: string, registered: boolean, cdup: string): string {
+  const where = `the repository root${cdup ? ` (${cdup} from here)` : ''}`;
+  const reg = `register <name>.adf in ${label}/manifest.adf${registered ? ' in place of context.adf' : ''}`;
+  const lines = [
+    `The tracked ${file} is not the generated snapshot${source === 'index' ? '' : source === 'head' ? ' in HEAD' : ' on one side of the conflict'}, so it looks like a module someone wrote, and`,
+    'context-refresh replaces it whatever it holds. Keep that text under another name first.',
+  ];
+  if (source === 'conflict') {
+    lines.push(
+      'Run:',
+      `  git checkout-index --stage=all --temp -- "${file}"`,
+      `It writes each side git holds to a new file in ${where} and prints their names: the common base, HEAD's, then`,
+      'the other side\'s ("." for a side without the file). Mid-rebase, HEAD\'s is the branch being rebased onto, and the',
+      'other side is your own commit. The file on disk, with its conflict markers, is left alone.',
+      `Move the one with the text you want, ${cdup}<its name>, to ${label}/<name>.adf, and ${reg}.`,
+    );
+  } else {
+    lines.push(...(source === 'head'
+      ? ['The staged copy is already the generated snapshot; HEAD still has the text. Run these two commands:', `  git restore --staged -- "${file}"`]
+      : ['Run:']));
+    lines.push(
+      `  git checkout-index --temp -- "${file}"`,
+      `That writes git's copy to a new file in ${where} and prints its name; the file on disk is left alone.`,
+      `Move ${cdup}<its name> to ${label}/<name>.adf, and ${reg}.`,
+    );
+  }
+  return lines.map(line => `\n    ${line}`).join('');
+}
+
+/** The relative path from the working directory to the repository root (`../../`), '' at the root or when git can't say. */
+function repoRootFromCwd(): string {
+  try {
+    return runGit(['rev-parse', '--show-cdup']).trim();
+  } catch {
+    return '';
+  }
+}
+
+/** Whether git matches paths case-insensitively here (`core.ignorecase`). */
+function gitIgnoresCase(): boolean {
+  try {
+    return runGit(['config', '--bool', 'core.ignorecase']).trim() === 'true';
+  } catch {
+    return false; // unset
+  }
 }
 
 // ============================================================================
@@ -534,6 +708,11 @@ export async function doctorCommand(options: CLIOptions, args: string[] = []): P
     status: hasManifest ? 'PASS' : 'WARN',
     details: hasManifest ? `${manifestPath} exists.` : `${manifestPath} not found. Run: charter adf init`,
   });
+
+  if (inGitRepo) {
+    const contextCheck = checkGeneratedContextTracking(aiDir);
+    if (contextCheck) checks.push(contextCheck);
+  }
 
   if (hasManifest) {
     try {

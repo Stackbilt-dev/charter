@@ -279,6 +279,46 @@ existing repo's build on upgrade. The check reads only the git index (never the
 filesystem), so it behaves identically on case-sensitive and case-insensitive
 checkouts, and it is skipped under `--adf-only` and outside a git repository.
 
+`charter context-refresh` rewrites `.ai/context.adf` and
+`.ai/context.snapshot.json` on every run (and `.charter/repo-intel/snapshot.json`
+when the repo-intel source is on), and Claude Code's prompt hook runs it on
+every prompt. A repo that has committed them gets a dirty tree on every prompt,
+and the committed copies go stale. The `generated context tracking` check reads
+the git index for these paths and, when any is tracked, names each one once
+(also mid-merge) with the same two-step remedy: add the names to
+`.ai/.gitignore` (`repo-intel/` to `.charter/.gitignore`), or any `.gitignore`
+already covering them, *then* `git rm --cached` them. The files stay on disk, so
+`charter_context` keeps working. `context-refresh` overwrites `context.adf`
+whatever it holds, so a tracked `context.adf` that isn't the generated snapshot
+(judged from the index; from `HEAD` when the generated snapshot is already
+staged over it; or from either side of a merge or rebase conflict) is flagged
+too, with a note giving the `git checkout-index --temp` command that copies
+git's version (every side, with `--stage=all`, mid-conflict) to a new file at
+the repository root without touching the one on disk. Each command is printed
+on a line of its own, so it pastes as it is. An intent-to-add entry
+(`git add -N`) gets no such note: its text is only on disk. Bootstrap registered `context.adf` in `.ai/manifest.adf`
+through 2.x; a fresh clone has no such file once it is ignored, so doctor's
+module checks fail there. The check says to remove that entry, also when
+nothing is tracked. Paths match case-insensitively when `core.ignorecase` is
+set. Like the telemetry check this is `INFO`, never fails CI, and is skipped
+outside a git repository, and below the repository root unless the working
+directory has its own `.ai/manifest.adf`; unlike it, it also runs under
+`--adf-only`.
+
+`charter adf init` and `charter bootstrap` write `.ai/.gitignore` with both file
+names, appending only the missing lines to an existing one, and say whether
+they created or updated it. Inside a git repository they ask
+`git check-ignore`, so a name that a committed `.gitignore` in `.ai/` or one of
+its parent directories already covers (globs included) is not appended, and a name you un-ignored with a `!` pattern
+naming it is left alone. `.git/info/exclude` and `core.excludesFile` do not
+count, since other clones don't share them, and nor does a broad `!` glob such
+as `!*.json`. Outside a repository, only exact entries in `.ai/.gitignore`
+count. Both commands warn when a hand-written `context.adf` is on disk, since
+`context-refresh` will replace it, and when `.ai/manifest.adf` registers
+`context.adf`. Bootstrap never offers `context.adf` for registration.
+`context-refresh` writes `.charter/repo-intel/.gitignore` (`*`) next to the
+repo-intel snapshot, so that directory ignores itself.
+
 #### Source LOC budgets (god-object drift)
 
 The ADF `entry_loc` metric only caps the single entry file. To stop *other*

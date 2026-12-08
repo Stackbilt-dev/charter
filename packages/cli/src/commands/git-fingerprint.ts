@@ -12,13 +12,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { GENERATED_CONTEXT_FILES, REPO_INTEL_DIR } from './generated-context';
 
 /** Root-relative paths (or directory prefixes ending in '/') Charter writes itself. */
 export const GENERATED_PATHS: readonly string[] = [
-  '.ai/context.snapshot.json',
-  '.ai/context.adf',
+  ...GENERATED_CONTEXT_FILES.map(file => `.ai/${file}`),
   '.charter/telemetry/',
-  '.charter/repo-intel/',
+  `${REPO_INTEL_DIR}/`,
 ];
 
 const STORED_DIRTY_LIMIT = 50;

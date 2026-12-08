@@ -22,6 +22,7 @@ import {
   toStoredFingerprint,
   type StoredGitFingerprint,
 } from './git-fingerprint';
+import { ensureSelfIgnoringDir, REPO_INTEL_DIR } from './generated-context';
 
 type ContextSource = 'git' | 'github' | 'repo-intel';
 
@@ -529,9 +530,15 @@ async function buildSnapshot(cwd: string, resolved: RefreshOptionsResolved): Pro
   if (repoIntel.available) {
     sourcesUsed.push('repo-intel');
     // Persist full snapshot to .charter/repo-intel/snapshot.json
-    const repoIntelSnapshotPath = path.resolve(cwd, '.charter', 'repo-intel', 'snapshot.json');
+    const repoIntelSnapshotPath = path.resolve(cwd, REPO_INTEL_DIR, 'snapshot.json');
     fs.mkdirSync(path.dirname(repoIntelSnapshotPath), { recursive: true });
     fs.writeFileSync(repoIntelSnapshotPath, JSON.stringify(repoIntel, null, 2), 'utf8');
+    // Rewritten on every refresh, so keep it out of git whatever .charter/.gitignore says (#474).
+    try {
+      ensureSelfIgnoringDir(path.dirname(repoIntelSnapshotPath));
+    } catch {
+      // Best effort: doctor's generated context check names it if it ends up tracked.
+    }
   } else if (resolved.sourcesRequested.includes('repo-intel') && repoIntel.error && repoIntel.error !== 'disabled') {
     warnings.push(`repo-intel source unavailable: ${repoIntel.error}`);
   }

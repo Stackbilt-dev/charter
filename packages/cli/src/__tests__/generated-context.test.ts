@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CLIOptions } from '../index';
 import { bootstrapCommand } from '../commands/bootstrap';
-import { isCaseInsensitiveDir } from '../commands/adf-manifest-register';
+import { isCaseInsensitiveDir, registerModules } from '../commands/adf-manifest-register';
 import { contextRefreshCommand } from '../commands/context-refresh';
 import { doctorCommand } from '../commands/doctor';
 import OLD_POINTERS from './fixtures/pointers.v2.1.0.json';
@@ -89,10 +89,13 @@ describe('generated context does not become routed instructions (#401)', () => {
     expect(await doctor()).toMatchObject({ exit: 0, bloat: { status: 'PASS' } });
   });
 
-  it('still registers a hand-authored context module and reports genuine user trigger density', async () => {
+  it('counts a hand-authored context module the user registered, though bootstrap never registers one (#474)', async () => {
     await bootstrap();
     fs.writeFileSync('.ai/context.adf', 'ADF: 0.1\nROLE: My hand-written context instructions\nRULES:\n  - Review changes\n');
     await bootstrap();
+    // context-refresh owns the name and .ai/.gitignore keeps it out of git (#474).
+    expect(fs.readFileSync('.ai/manifest.adf', 'utf8')).not.toContain('context.adf');
+    registerModules('.ai/manifest.adf', ['context.adf'], []);
     expect(fs.readFileSync('.ai/manifest.adf', 'utf8')).toContain('context.adf');
     expect(await doctor()).toMatchObject({ bloat: { status: 'PASS' } });
     fs.appendFileSync('CLAUDE.md', '\n## Project notes\ncontext context\n');
