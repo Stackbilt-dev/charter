@@ -218,6 +218,39 @@ describe('near-duplicates', () => {
     expect(ai().split('wrangler deploy --env staging')).toHaveLength(2);
   });
 
+  // #487: migrate summarised a plain ``` block (bash/sh: 3 lines, others: 1) and lost the rest.
+  const BASH = ['pnpm install', 'pnpm build', 'pnpm test', 'pnpm lint', 'pnpm deploy-check'];
+  const PYTHON = ['import os', 'print(os.getcwd())'];
+  const PLAIN_FENCES = `# Project\n\n## Build\n\n\`\`\`bash\n${BASH.join('\n')}\n\`\`\`\n\n\`\`\`python\n${PYTHON.join('\n')}\n\`\`\`\n\n\`\`\`\nno language\nsecond line\n\`\`\`\n`;
+
+  /** Every line of each block is in .ai/, in order, between its own fences. */
+  function expectWholeBlocks(text: string): void {
+    for (const [lang, lines] of [['bash', BASH], ['python', PYTHON], ['', ['no language', 'second line']]] as const) {
+      const pattern = ['```' + lang, ...lines, '```'].map(l => l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\n\\s*');
+      expect(text).toMatch(new RegExp(pattern));
+    }
+    expect(text).not.toContain('[Build commands]');
+    expect(text).not.toContain('(...)');
+  }
+
+  it('adf migrate keeps every line of a plain ``` code block, whatever its language (#487)', async () => {
+    write('CLAUDE.md', PLAIN_FENCES);
+    expect(await adfCommand(TEXT, ['migrate', '--source', 'CLAUDE.md', '--no-backup'])).toBe(0);
+    expect(read('CLAUDE.md')).not.toContain('pnpm deploy-check');
+    expectWholeBlocks(ai());
+    // The modules still parse, and a later rewrite keeps the blocks whole.
+    rewriteModules();
+    expectWholeBlocks(ai());
+  });
+
+  it('bootstrap --yes keeps every line of a plain ``` code block it migrates (#487)', async () => {
+    fs.rmSync('.ai', { recursive: true, force: true });
+    write('CLAUDE.md', PLAIN_FENCES);
+    await bootstrapCommand(TEXT, ['--yes', '--preset', 'worker', '--skip-install', '--skip-doctor']);
+    expect(read('CLAUDE.md')).not.toContain('pnpm deploy-check');
+    expectWholeBlocks(ai());
+  });
+
   it('bootstrap --yes migrates the same code block once from two vendor files', async () => {
     fs.rmSync('.ai', { recursive: true, force: true });
     const body = '- Always run the smoke check first.\n\n~~~sh\nwrangler deploy --env staging\n~~~\n';

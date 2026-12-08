@@ -532,13 +532,9 @@ function formatItemForAdf(item: MigrationItem): string {
     case 'rule':
       return el.content;
     case 'code-block':
-      // Only plain ``` fences are summarised; the others used to migrate in full as prose.
-      if (el.fence) return codeBlockItem(el);
-      // Represent code blocks as a concise description
-      if (el.language === 'bash' || el.language === 'sh') {
-        return `[Build commands] ${el.content.split('\n').filter(l => l.trim()).slice(0, 3).join('; ')}${el.content.split('\n').filter(l => l.trim()).length > 3 ? ' (...)' : ''}`;
-      }
-      return `[${el.language || 'code'}] ${el.content.split('\n')[0]}`;
+      // The whole block, fences included, as adf tidy writes it (#198, #487):
+      // the vendor file becomes a pointer, so a summary would lose the rest.
+      return codeBlockItem(el);
     case 'table-row':
       return el.content;
     case 'table-block':
