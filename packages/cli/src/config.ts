@@ -132,6 +132,12 @@ export interface CharterConfig {
    * ```
    */
   packages?: Record<string, { enabled: boolean; config?: unknown }>;
+
+  /** `charter score` settings (#497). */
+  score?: {
+    /** The score `charter score --ci` requires, 0-100. `--min` overrides it; default 60. */
+    minimum?: number;
+  };
 }
 
 const DEFAULT_CONFIG: CharterConfig = {
@@ -219,6 +225,7 @@ export function loadConfig(configPath: string): CharterConfig {
       ontology: parsed.ontology,
       locBudgets: parsed.locBudgets,
       packages: parsed.packages,
+      score: parsed.score,
     };
   } catch (err) {
     console.warn(`Warning: Failed to parse ${configFile}, using defaults`);
