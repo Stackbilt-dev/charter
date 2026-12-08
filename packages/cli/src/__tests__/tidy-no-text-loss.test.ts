@@ -84,7 +84,9 @@ describe('comments and table rows moved into .ai/', () => {
       const block = `${fence}sh\n${FENCED.join('\n')}\n${fence}`;
       write('CLAUDE.md', `${CLAUDE_OLD}\n## Notes\n\nIntro words <!-- inline note -->\n\n<!-- standalone comment -->\n\n| col | val |\n|-----|-----|\n| x   | y   |\n\n${block}\n`.replace(/\n/g, eol));
       await tidy('CLAUDE.md');
-      const item = `  - ${block.replace(/\n(?=.)/g, '\n    ')}`;
+      // As adf fmt lays it out (#487): a blank line inside the block takes the section's
+      // two-space indent, and line ends are trimmed.
+      const item = `  - ${block.split('\n').map((line, i) => (i === 0 ? line : line === '' ? '  ' : `    ${line.trimEnd()}`)).join('\n')}`;
       expect(ai()).toContain(item);
 
       // A second tidy that rewrites the same module, then fmt on every module.
@@ -219,18 +221,43 @@ describe('near-duplicates', () => {
   });
 
   // #487: migrate summarised a plain ``` block (bash/sh: 3 lines, others: 1) and lost the rest.
-  const BASH = ['pnpm install', 'pnpm build', 'pnpm test', 'pnpm lint', 'pnpm deploy-check'];
-  const PYTHON = ['import os', 'print(os.getcwd())'];
-  const PLAIN_FENCES = `# Project\n\n## Build\n\n\`\`\`bash\n${BASH.join('\n')}\n\`\`\`\n\n\`\`\`python\n${PYTHON.join('\n')}\n\`\`\`\n\n\`\`\`\nno language\nsecond line\n\`\`\`\n`;
+  // The blocks carry blank lines, indentation and a tab, which must come back exactly.
+  const BLOCKS: Array<[lang: string, lines: string[]]> = [
+    ['bash', ['pnpm install', 'pnpm build', '', 'pnpm test', 'pnpm lint', 'pnpm deploy-check']],
+    ['python', ['import os', '', 'def main():', '    if os.getcwd():', '        print(os.getcwd())']],
+    ['makefile', ['build:', '\tpnpm build']],
+    ['', ['no language', '  second line']],
+  ];
+  const PLAIN_FENCES = `# Project\n\n## Build\n\n${BLOCKS.map(([lang, lines]) => `\`\`\`${lang}\n${lines.join('\n')}\n\`\`\`\n`).join('\n')}`;
 
-  /** Every line of each block is in .ai/, in order, between its own fences. */
+  /**
+   * Each block is in .ai/ once, between its own fences, every line exactly as
+   * written once the module's indent (the closing fence's) is taken off.
+   */
   function expectWholeBlocks(text: string): void {
-    for (const [lang, lines] of [['bash', BASH], ['python', PYTHON], ['', ['no language', 'second line']]] as const) {
-      const pattern = ['```' + lang, ...lines, '```'].map(l => l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\n\\s*');
-      expect(text).toMatch(new RegExp(pattern));
+    const lines = text.split('\n');
+    for (const [lang, body] of BLOCKS) {
+      const openers = lines.flatMap((line, i) =>
+        line.trim().replace(/^- /, '') === '```' + lang && lines[i + 1]?.trim() === body[0].trim() ? [i] : []);
+      expect(openers, `one \`\`\`${lang} block`).toHaveLength(1);
+      const open = openers[0];
+      const close = lines.findIndex((line, i) => i > open && line.trim() === '```');
+      const indent = lines[close].length - lines[close].trimStart().length;
+      const got = lines.slice(open + 1, close).map(line => (line.trim() === '' ? '' : line.slice(indent)));
+      expect(got, `\`\`\`${lang} body`).toEqual(body);
     }
     expect(text).not.toContain('[Build commands]');
     expect(text).not.toContain('(...)');
+  }
+
+  const moduleTexts = (): Map<string, string> =>
+    new Map(fs.readdirSync('.ai').filter(n => n.endsWith('.adf')).map(f => [f, read(`.ai/${f}`)]));
+
+  /** What `charter adf fmt --check` asks of each module the run wrote (the fixture's own need not pass). */
+  function expectWrittenModulesCanonical(before: Map<string, string>, only: (text: string) => boolean = () => true): void {
+    const written = [...moduleTexts()].filter(([f, text]) => before.get(f) !== text && only(text));
+    expect(written.length, 'modules written').toBeGreaterThan(0);
+    for (const [f, text] of written) expect(formatAdf(parseAdf(text)), `.ai/${f} is canonical`).toBe(text);
   }
 
   it('adf migrate keeps every line of a plain ``` code block, whatever its language (#487)', async () => {
@@ -238,15 +265,38 @@ describe('near-duplicates', () => {
     expect(await adfCommand(TEXT, ['migrate', '--source', 'CLAUDE.md', '--no-backup'])).toBe(0);
     expect(read('CLAUDE.md')).not.toContain('pnpm deploy-check');
     expectWholeBlocks(ai());
-    // The modules still parse, and a later rewrite keeps the blocks whole.
+    // A later rewrite keeps the blocks whole.
     rewriteModules();
     expectWholeBlocks(ai());
+  });
+
+  it('adf migrate, adf tidy and bootstrap leave modules that pass adf fmt --check, blank lines in code included (#487)', async () => {
+    write('CLAUDE.md', PLAIN_FENCES);
+    let before = moduleTexts();
+    expect(await adfCommand(TEXT, ['migrate', '--source', 'CLAUDE.md', '--no-backup'])).toBe(0);
+    expectWrittenModulesCanonical(before);
+    const withBlocks = fs.readdirSync('.ai').find(f => read(`.ai/${f}`).includes('pnpm deploy-check'))!;
+    out = [];
+    expect(await adfCommand(TEXT, ['fmt', `.ai/${withBlocks}`, '--check'])).toBe(0);
+
+    scaffold();
+    write('CLAUDE.md', `${CLAUDE_OLD}\n${PLAIN_FENCES.replace('# Project\n\n', '')}`);
+    before = moduleTexts();
+    await tidy('CLAUDE.md');
+    expectWholeBlocks(ai());
+    expectWrittenModulesCanonical(before);
+
+    fs.rmSync('.ai', { recursive: true, force: true });
+    write('CLAUDE.md', PLAIN_FENCES);
+    expect(await bootstrapCommand(TEXT, ['--yes', '--preset', 'worker', '--skip-install', '--skip-doctor'])).toBe(0);
+    // Only the modules holding migrated code: bootstrap's own scaffold templates are another matter.
+    expectWrittenModulesCanonical(new Map(), text => text.includes('```'));
   });
 
   it('bootstrap --yes keeps every line of a plain ``` code block it migrates (#487)', async () => {
     fs.rmSync('.ai', { recursive: true, force: true });
     write('CLAUDE.md', PLAIN_FENCES);
-    await bootstrapCommand(TEXT, ['--yes', '--preset', 'worker', '--skip-install', '--skip-doctor']);
+    expect(await bootstrapCommand(TEXT, ['--yes', '--preset', 'worker', '--skip-install', '--skip-doctor'])).toBe(0);
     expect(read('CLAUDE.md')).not.toContain('pnpm deploy-check');
     expectWholeBlocks(ai());
   });

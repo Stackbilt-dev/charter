@@ -11,7 +11,6 @@ import * as path from 'node:path';
 import { copilotPointer, isGithubCopilotFile } from './copilot-pointer';
 import {
   parseAdf,
-  formatAdf,
   applyPatches,
   parseManifest,
   parseMarkdownSections,
@@ -27,7 +26,7 @@ import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag, getFlagValues } from '../flags';
 import { POINTER_MARKERS } from './adf';
-import { codeBlockItem, stayItemText, unseen } from './code-block-text';
+import { formatAdfCanonical, formatItemForAdf, stayItemText, unseen } from './code-block-text';
 import { editedSessionStart, pointerTemplateFor } from './pointer-templates';
 import { splitPreflightBlock, withEditedBlocks, withoutPristineBlocks } from './preflight-block';
 import { discoverAgentConfigFiles, fileIdentity } from './adf-migrate';
@@ -645,28 +644,9 @@ function applyMigrationToModule(
     }
   }
 
-  fs.writeFileSync(modulePath, formatAdf(doc));
+  fs.writeFileSync(modulePath, formatAdfCanonical(doc));
 }
 
-function formatItemForAdf(item: MigrationItem): string {
-  const el = item.element;
-  switch (el.type) {
-    case 'rule':
-      return el.content;
-    case 'code-block': {
-      // Preserve the full code block so nothing is lost on round-trip (#198).
-      // Wrap in a fenced block so the ADF formatter keeps it as a text body.
-      return codeBlockItem(el);
-    }
-    case 'table-row':
-      return el.content;
-    case 'table-block':
-      return el.content;
-    case 'prose':
-      return el.content;
-  }
-  return el.content;
-}
 
 // ============================================================================
 // Pointer Restoration

@@ -11,7 +11,6 @@ import * as path from 'node:path';
 import { COPILOT_INSTRUCTIONS_FILE, copilotPointer, isGithubCopilotFile, isProtectedCopilotAlias } from './copilot-pointer';
 import {
   parseAdf,
-  formatAdf,
   applyPatches,
   parseManifest,
   parseMarkdownSections,
@@ -23,7 +22,7 @@ import type { AdfDocument, PatchOperation, MigrationItem, MigrationPlan, Trigger
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
-import { codeBlockItem, stayItemText, unseen } from './code-block-text';
+import { formatAdfCanonical, formatItemForAdf, stayItemText, unseen } from './code-block-text';
 import { POINTER_CLAUDE_MD_HYBRID, pointerTemplateFor } from './pointer-templates';
 import { withoutPreflightLines } from './preflight-block';
 import {
@@ -522,26 +521,7 @@ function applyMigrationToModule(
     }
   }
 
-  fs.writeFileSync(modulePath, formatAdf(doc));
-}
-
-function formatItemForAdf(item: MigrationItem): string {
-  const el = item.element;
-
-  switch (el.type) {
-    case 'rule':
-      return el.content;
-    case 'code-block':
-      // The whole block, fences included, as adf tidy writes it (#198, #487):
-      // the vendor file becomes a pointer, so a summary would lose the rest.
-      return codeBlockItem(el);
-    case 'table-row':
-      return el.content;
-    case 'table-block':
-      return el.content;  // preserve full table markdown
-    case 'prose':
-      return el.content;
-  }
+  fs.writeFileSync(modulePath, formatAdfCanonical(doc));
 }
 
 // ============================================================================
