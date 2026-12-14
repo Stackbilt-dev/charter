@@ -11,7 +11,7 @@
 
 Charter turns sprawling `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, and `GEMINI.md` files into one modular source of truth. It routes task-specific instructions on demand, enforces context budgets, and compiles the result back to every supported agent format.
 
-Start with a read-only audit. It changes no project files and needs no account; after `npx` obtains the package, the audit runs locally without product network calls:
+Start with a read-only audit. It changes no tracked project files and needs no account; after `npx` obtains the package, the audit runs locally without product network calls. Like every Charter command, it records command metadata (no prompts, no code) in `.charter/telemetry/` on your machine; set `CHARTER_TELEMETRY=0` or `DO_NOT_TRACK=1`, or pass `--no-telemetry`, to turn that off:
 
 ```bash
 npx @stackbilt/cli score

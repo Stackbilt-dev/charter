@@ -260,7 +260,7 @@ The `adf agent config`, `adf vendor bloat` and `adf cold start` checks read the 
 
 #### Tracked telemetry
 
-Charter appends to `<configPath>/telemetry/events.ndjson` on every run. In a
+Charter appends to `<configPath>/telemetry/events.ndjson` on every run (unless [turned off](#charter-telemetry)). In a
 repo bootstrapped before that path was added to the generated
 `<configPath>/.gitignore`, nothing stopped the log from being staged, so it may
 already be tracked — and once it is, every `git add -A` stages it again, because
@@ -394,7 +394,7 @@ so dependencies and build output cannot resolve a reference.
 ### charter telemetry
 
 Reports local command telemetry. Reads `<configPath>/telemetry/events.ndjson`, which Charter
-appends to on every run. **Command metadata only** — no prompt text and no code content.
+appends to on every run unless it is turned off (below). **Command metadata only** — no prompt text and no code content.
 
 ```bash
 npx charter telemetry report                  # default: last 7d
@@ -404,6 +404,16 @@ npx charter telemetry report --period 24h     # 30m | 24h | 7d
 The log is local and is not uploaded anywhere. It should not be committed: `charter doctor`
 reports when it is tracked in the git index and names the fix — see
 [Tracked telemetry](#tracked-telemetry).
+
+Recording is on by default. To turn it off ([#498](https://github.com/Stackbilt-dev/charter/issues/498)):
+
+- `--no-telemetry` on any command turns it off for that run;
+- `CHARTER_TELEMETRY=0` (also `false`, `off` or `no`, in any case) turns it off while set;
+- `DO_NOT_TRACK` set to anything but empty, `0` or `false` does the same.
+
+Charter then neither creates `<configPath>/telemetry/` nor appends to it, for command events and for the ADF events
+`adf bundle`, `adf context`, `adf evidence` and `charter serve` record. A log already written is left alone, and
+`charter telemetry report` still reads it. `adf suggest` and `telemetry report` see no new events while it is off.
 
 ### charter stamp-policies
 

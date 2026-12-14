@@ -78,6 +78,7 @@ export interface RecordAdfConstraintInput {
  * results with no `module` are skipped since there's nothing to attribute.
  */
 export function recordAdfConstraintEvents(configPath: string, input: RecordAdfConstraintInput): void {
+  if (telemetryDisabled()) return;
   try {
     const violated = input.results.filter(
       (r): r is { module: string; metric: string; status: ConstraintStatus } =>
@@ -123,6 +124,27 @@ export interface RecordAdfResolutionInput {
   sessionId?: string | null;
 }
 
+/** Set by `run()` for the command it is running: `--no-telemetry` was given (#498). */
+let flagOptOut = false;
+
+export function setTelemetryFlagOptOut(optOut: boolean): void {
+  flagOptOut = optOut;
+}
+
+/**
+ * Whether Charter must not write `<configPath>/telemetry/` (#498). Telemetry is
+ * on by default (#451 reads it); it is off when the command was given
+ * `--no-telemetry`, when `CHARTER_TELEMETRY` is `0`, `false`, `off` or `no`
+ * (any case), or when `DO_NOT_TRACK` is set to anything but empty, `0` or `false`.
+ */
+export function telemetryDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (flagOptOut) return true;
+  const charter = env.CHARTER_TELEMETRY?.trim().toLowerCase();
+  if (charter !== undefined && ['0', 'false', 'off', 'no'].includes(charter)) return true;
+  const dnt = env.DO_NOT_TRACK?.trim().toLowerCase();
+  return dnt !== undefined && dnt !== '' && dnt !== '0' && dnt !== 'false';
+}
+
 /**
  * Read the ambient session id from the environment, treating an empty
  * string the same as unset — a wrapper script that exports
@@ -144,6 +166,7 @@ export interface RecordEventInput {
 }
 
 export function recordTelemetryEvent(configPath: string, input: RecordEventInput): void {
+  if (telemetryDisabled()) return;
   try {
     const telemetryDir = path.join(configPath, 'telemetry');
     const telemetryFile = path.join(telemetryDir, 'events.ndjson');
@@ -175,6 +198,7 @@ export function recordTelemetryEvent(configPath: string, input: RecordEventInput
  * Sibling to recordTelemetryEvent — same file, discriminated by eventType.
  */
 export function recordAdfResolutionEvent(configPath: string, input: RecordAdfResolutionInput): void {
+  if (telemetryDisabled()) return;
   try {
     const telemetryDir = path.join(configPath, 'telemetry');
     const telemetryFile = path.join(telemetryDir, 'events.ndjson');
