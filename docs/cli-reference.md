@@ -368,13 +368,15 @@ calls and no model inference — the same repo scores the same every run.
 ```bash
 npx charter score                     # full report
 npx charter score --format json       # machine-readable
-npx charter score --ci                # exit 1 when the score is below 60
+npx charter score --ci                # exit 1 when the score is below the minimum (default 60)
+npx charter score --ci --min 75       # exit 1 when the score is below 75
 npx charter score --badge             # shields.io endpoint JSON on stdout
 npx charter score --badge --write     # also write .charter/badge.json
 ```
 
 - `--ai-dir <dir>` — override the ADF directory (default: `.ai`)
-- `--ci` — exit 1 when the score is below 60
+- `--ci` — exit 1 when the score is below the minimum: `--min`, else `score.minimum` in `.charter/config.json` (for example `"score": { "minimum": 75 }`), else 60 ([#497](https://github.com/Stackbilt-dev/charter/issues/497))
+- `--min <n>` — the minimum `--ci` requires, a whole number from 0 to 100. A value that is not, here or in `score.minimum`, exits 2. Without `--ci`, `score.minimum` is not read.
 - `--badge` — print shields.io endpoint JSON instead of the full report
 - `--badge --write` — additionally write the badge JSON to `.charter/badge.json`
 
