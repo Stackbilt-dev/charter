@@ -241,8 +241,9 @@ npx charter telemetry report --period 24h
 npx charter telemetry report --period 7d --format json
 ```
 
-- Captured automatically on each CLI run: timestamp, command path, flags, duration, exit code.
-- No prompt/code content capture; metadata only.
+- Captured on each CLI run unless turned off: timestamp, command path, flags as typed, duration, exit code.
+- `adf bundle`, `adf context` and the `charter serve` tool `getProjectContext` also store the distinct words of the task or keywords, and of the file names, they are given. No file contents are captured.
+- Turn it off (3.0.0 and later) with `--no-telemetry`, `CHARTER_TELEMETRY=0` or `DO_NOT_TRACK=1`.
 
 ## Analysis Commands
 

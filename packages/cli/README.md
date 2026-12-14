@@ -4,7 +4,7 @@
 
 > **This is the only package most users need.** One install gives you the full Charter Kit toolkit.
 
-Start with a read-only audit. It changes no project files and requires no account:
+Start with a read-only audit. It changes no tracked project files and requires no account. Like every Charter command, it logs its name, flags, duration and exit code to `.charter/telemetry/` on your machine, and `adf bundle`, `adf context` and `charter serve` also log the words of the task, keywords and file names they are given. To turn that off, set `CHARTER_TELEMETRY=0` or `DO_NOT_TRACK=1`, or pass `--no-telemetry` (3.0.0 and later; earlier versions have no opt-out):
 
 ```bash
 npx @stackbilt/cli score
@@ -385,7 +385,7 @@ Use cases: breaking change detection (diff surfaces before/after a PR), auto-gen
 
 ### `charter telemetry`
 
-Passive local observability for Charter/ADF usage. Every CLI run appends command metadata (timestamp, command path, flags, duration, exit code) to `.charter/telemetry/events.ndjson`.
+Passive local observability for Charter/ADF usage. Unless it is turned off, every CLI run appends command metadata (timestamp, command path, flags, duration, exit code) to `.charter/telemetry/events.ndjson`.
 
 ```bash
 charter telemetry report --period 24h
@@ -393,7 +393,8 @@ charter telemetry report --period 7d --format json
 ```
 
 - `report`: aggregates events over a time window (`--period` supports `s|m|h|d`, for example `30m`, `24h`, `7d`).
-- Privacy: command metadata only. No prompt body, source code, or file contents are captured.
+- Privacy: the log stays on your machine, and no file contents are captured. Flags are stored as typed, so `--flag=value` keeps its value. `adf bundle`, `adf context` and the `charter serve` tool `getProjectContext` also store the distinct words of the task or keywords, and of the file names, they are given.
+- Opt out (3.0.0 and later): pass `--no-telemetry`, or set `CHARTER_TELEMETRY=0` or `DO_NOT_TRACK=1`.
 
 #### Evidence Example (from Charter's own repo)
 

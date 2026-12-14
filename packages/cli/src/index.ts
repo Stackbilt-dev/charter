@@ -24,7 +24,7 @@ import { surfaceCommand } from './commands/surface';
 import { contextCommand } from './commands/context';
 import { contextRefreshCommand } from './commands/context-refresh';
 import { stampPoliciesCommand } from './commands/stamp-policies';
-import { recordTelemetryEvent } from './telemetry';
+import { recordTelemetryEvent, setTelemetryFlagOptOut, telemetryOptOutWarning } from './telemetry';
 import { getFlag } from './flags';
 import packageJson from '../package.json';
 
@@ -94,6 +94,8 @@ Options:
   --config <path>    Path to .charter/ directory (default: .charter/)
   --format <type>    Output format: text, json, markdown (default: text)
   --ci               CI mode: exit non-zero on WARN or FAIL
+  --no-telemetry     Do not record local command telemetry in <config>/telemetry/ (also CHARTER_TELEMETRY=0
+                     or DO_NOT_TRACK=1). Telemetry never leaves the machine.
   --yes              Non-interactive bootstrap; accept default actions (never overwrites .charter/ or .mcp.json)
   --force            Bootstrap: rewrite Charter thin pointers and .mcp.json's charter entry (backing .mcp.json up to
                      .charter/.backup/), and merge the preset template into .ai/*.adf (adds missing sections and
@@ -137,8 +139,13 @@ export interface CLIOptions {
   yes: boolean;
 }
 
-export async function run(args: string[]): Promise<number> {
+export async function run(rawArgs: string[]): Promise<number> {
   const start = Date.now();
+  // A global flag, taken out before any command parses its arguments (#498).
+  setTelemetryFlagOptOut(rawArgs.includes('--no-telemetry'));
+  const args = rawArgs.filter(arg => arg !== '--no-telemetry');
+  const optOutWarning = telemetryOptOutWarning(args);
+  if (optOutWarning) console.error(`Warning: ${optOutWarning}`);
   const configPath = getFlag(args, '--config') || '.charter';
   const rawFormat = getFlag(args, '--format') || 'text';
   const ciMode = args.includes('--ci');

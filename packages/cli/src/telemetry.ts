@@ -1,8 +1,10 @@
 /**
  * CLI telemetry (local-first, append-only).
  *
- * Writes command execution metadata to .charter/telemetry/events.ndjson
- * with no prompt/content capture.
+ * Writes command execution metadata to .charter/telemetry/events.ndjson.
+ * It stores no file contents, but it does store flags as typed (a
+ * `--flag=value` keeps its value) and, for ADF resolution events, the
+ * distinct words of the task or keywords and of the requested file names.
  */
 
 import * as fs from 'node:fs';
@@ -78,6 +80,7 @@ export interface RecordAdfConstraintInput {
  * results with no `module` are skipped since there's nothing to attribute.
  */
 export function recordAdfConstraintEvents(configPath: string, input: RecordAdfConstraintInput): void {
+  if (telemetryDisabled()) return;
   try {
     const violated = input.results.filter(
       (r): r is { module: string; metric: string; status: ConstraintStatus } =>
@@ -123,6 +126,48 @@ export interface RecordAdfResolutionInput {
   sessionId?: string | null;
 }
 
+const TELEMETRY_OFF_VALUES = ['0', 'false', 'off', 'no'];
+const TELEMETRY_ON_VALUES = ['1', 'true', 'on', 'yes'];
+
+/** Set by `run()` for the command it is running: `--no-telemetry` was given (#498). */
+let flagOptOut = false;
+
+export function setTelemetryFlagOptOut(optOut: boolean): void {
+  flagOptOut = optOut;
+}
+
+/**
+ * Whether Charter must not write `<configPath>/telemetry/` (#498). Telemetry is
+ * on by default (#451 reads it); it is off when the command was given
+ * `--no-telemetry`, when `CHARTER_TELEMETRY` is `0`, `false`, `off` or `no`
+ * (any case), or when `DO_NOT_TRACK` is set to anything but empty, `0` or `false`.
+ */
+export function telemetryDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (flagOptOut) return true;
+  const charter = env.CHARTER_TELEMETRY?.trim().toLowerCase();
+  if (charter !== undefined && TELEMETRY_OFF_VALUES.includes(charter)) return true;
+  const dnt = env.DO_NOT_TRACK?.trim().toLowerCase();
+  return dnt !== undefined && dnt !== '' && dnt !== '0' && dnt !== 'false';
+}
+
+/**
+ * A warning for an opt-out that looks intended but is not one Charter knows
+ * (`--no-telemetry=true`, `CHARTER_TELEMETRY=disabled`), so recording goes on.
+ * Undefined when there is none, or when telemetry is off anyway.
+ */
+export function telemetryOptOutWarning(args: string[], env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (telemetryDisabled(env)) return undefined;
+  const flag = args.find(arg => /^--?no-?telemetry(=.*)?$/i.test(arg));
+  if (flag !== undefined) {
+    return `${flag} is not recognized, so local telemetry is still recorded. Use --no-telemetry, with no value, to turn it off.`;
+  }
+  const value = env.CHARTER_TELEMETRY?.trim().toLowerCase();
+  if (value && !TELEMETRY_ON_VALUES.includes(value)) {
+    return `CHARTER_TELEMETRY=${env.CHARTER_TELEMETRY} is not recognized, so local telemetry is still recorded. Use 0, false, off or no to turn it off.`;
+  }
+  return undefined;
+}
+
 /**
  * Read the ambient session id from the environment, treating an empty
  * string the same as unset — a wrapper script that exports
@@ -144,6 +189,7 @@ export interface RecordEventInput {
 }
 
 export function recordTelemetryEvent(configPath: string, input: RecordEventInput): void {
+  if (telemetryDisabled()) return;
   try {
     const telemetryDir = path.join(configPath, 'telemetry');
     const telemetryFile = path.join(telemetryDir, 'events.ndjson');
@@ -175,6 +221,7 @@ export function recordTelemetryEvent(configPath: string, input: RecordEventInput
  * Sibling to recordTelemetryEvent — same file, discriminated by eventType.
  */
 export function recordAdfResolutionEvent(configPath: string, input: RecordAdfResolutionInput): void {
+  if (telemetryDisabled()) return;
   try {
     const telemetryDir = path.join(configPath, 'telemetry');
     const telemetryFile = path.join(telemetryDir, 'events.ndjson');
