@@ -48,7 +48,10 @@ pnpm run typecheck
 pnpm run test
 pnpm run publish:check
 pnpm run install:smoke
+pnpm run pins:check
 ```
+
+`pins:check` asks npm whether the ranges scaffolds pin for packages released from other repos (`@stackbilt/contracts`, `@stackbilt/audit-chain`) still take each one's latest version. On 0.x a caret stops at the next minor, so after such a package publishes a new minor, raise its range in `packages/scaffold-core/src/first-party-versions.ts`. The release workflow runs it again for a pushed tag before releasing anything.
 
 ## Phase 2: Version Bump
 
@@ -61,6 +64,12 @@ Use one synchronized version for all `@stackbilt/*` packages until multi-version
 for pkg in packages/*/package.json; do
   sed -i 's/"version": ".*"/"version": "0.4.0"/' "$pkg"
 done
+```
+
+2. Set `STACKBILT_CLI_RANGE` in `packages/scaffold-core/src/first-party-versions.ts` to `^<new version>`, the `@stackbilt/cli` range scaffolds pin. A test fails until it matches `packages/cli/package.json`.
+
+```bash
+sed -i "s/STACKBILT_CLI_RANGE = '\^[^']*'/STACKBILT_CLI_RANGE = '^0.4.0'/" packages/scaffold-core/src/first-party-versions.ts
 ```
 
 > **Note:** Published package `dependencies` must not contain `workspace:`
