@@ -72,6 +72,9 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
   // Auto-measure: count lines in files referenced by manifest METRICS
   // Manifest keys are UPPERCASE (parser map disambiguation), metric keys are lowercase.
   const autoMeasured: AutoMeasurement[] = [];
+  for (const ms of autoMeasure ? manifest.networkMetrics ?? [] : []) {
+    console.error(`Warning: METRICS source ${ms.key} is a network path (${ms.path}), so it is not measured. Use a path in the repository.`);
+  }
   if (autoMeasure && manifest.metrics.length > 0) {
     const measured: Record<string, number> = {};
     for (const m of measureGateSources(manifest.metrics)) {

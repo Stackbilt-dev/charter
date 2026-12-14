@@ -31,6 +31,7 @@ import { BACKEND_SCAFFOLD, CORE_SCAFFOLD, FRONTEND_SCAFFOLD, STATE_SCAFFOLD } fr
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
+import { isNetworkPath } from '../untrusted-path';
 import {
   loadPackageContexts,
   detectStack,
@@ -594,6 +595,7 @@ function readModuleResolution(tsconfigPath: string, depth: number): EsmExtension
   const extendsPath = config.extends;
   if (depth >= MAX_EXTENDS_DEPTH || typeof extendsPath !== 'string') return 'unknown';
   if (!extendsPath.startsWith('.') && !path.isAbsolute(extendsPath)) return 'unknown';
+  if (isNetworkPath(extendsPath)) return 'unknown'; // reading it would contact a host the repo chose
 
   const resolved = path.resolve(path.dirname(tsconfigPath), extendsPath);
   const basePath = fs.existsSync(resolved) ? resolved : `${resolved}.json`;

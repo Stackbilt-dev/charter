@@ -61,6 +61,9 @@ function metricsRecalibrate(options: CLIOptions, args: string[]): number {
 
   const manifestDoc = parseAdf(fs.readFileSync(manifestPath, 'utf-8'));
   const manifest = parseManifest(manifestDoc);
+  for (const ms of manifest.networkMetrics ?? []) {
+    console.error(`Warning: METRICS source ${ms.key} is a network path (${ms.path}), so it is not measured. Use a path in the repository.`);
+  }
   if (manifest.metrics.length === 0) {
     throw new CLIError('No METRICS sources found in manifest.adf; cannot recalibrate.');
   }

@@ -12,6 +12,8 @@ export interface Manifest {
   sync: SyncEntry[];
   cadence: CadenceEntry[];
   metrics: MetricSource[];
+  /** METRICS entries left out of `metrics` because their path is a network path; absent when there are none. */
+  networkMetrics?: MetricSource[];
   /**
    * Raw VENDORS list items (#318). Permissive: strings only, with no knowledge
    * of vendor file names or which modes a file allows. The CLI validates them.

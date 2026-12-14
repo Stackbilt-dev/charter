@@ -14,6 +14,15 @@ export function isAbsoluteAnywhere(p: string): boolean {
 }
 
 /**
+ * Whether `p`, as written, is a Windows network path (`\\host\share`, `//host/share` or a mix).
+ * For files where an absolute path can be legitimate but contacting a host must not follow from
+ * reading a repo. Check the text itself, never a resolved path: the repo may live on a share.
+ */
+export function isNetworkPath(p: string): boolean {
+  return /^[\\/]{2}/.test(p);
+}
+
+/**
  * `text` without its trailing characters that are in `chars`. A loop, because
  * a regex such as `/\/+$/` takes quadratic time on a long run that does not end
  * the text.

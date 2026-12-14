@@ -13,6 +13,7 @@ import * as fs from 'fs';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
+import { isNetworkPath } from '../untrusted-path';
 import { analyze, BlastInputSchema } from '@stackbilt/blast';
 import { z } from 'zod';
 
@@ -173,6 +174,7 @@ function loadTsconfigChain(tsconfigPath: string, seen = new Set<string>()): Mini
   const extendsRaw = parsed.extends;
   const extendsList = Array.isArray(extendsRaw) ? extendsRaw : extendsRaw ? [extendsRaw] : [];
   for (const ext of extendsList) {
+    if (isNetworkPath(ext)) continue; // reading it would contact a host the repo chose
     let extPath = ext;
     if (!extPath.endsWith('.json')) extPath += '.json';
     if (!path.isAbsolute(extPath)) extPath = path.resolve(path.dirname(abs), extPath);

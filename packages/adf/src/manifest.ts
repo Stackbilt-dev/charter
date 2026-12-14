@@ -82,10 +82,16 @@ export function parseManifest(doc: AdfDocument): Manifest {
       }
       case 'METRICS': {
         if (section.content.type === 'map') {
-          manifest.metrics = section.content.entries.map(e => ({
+          const sources = section.content.entries.map(e => ({
             key: e.key,
             path: e.value,
           }));
+          // Callers read these files, and on Windows touching `\\host\share` or `//host/share`
+          // contacts that host, which a cloned repo must not be able to choose.
+          const isNetwork = (p: string): boolean => /^[\\/]{2}/.test(p);
+          manifest.metrics = sources.filter(s => !isNetwork(s.path));
+          const network = sources.filter(s => isNetwork(s.path));
+          if (network.length > 0) manifest.networkMetrics = network;
         }
         break;
       }

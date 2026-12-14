@@ -187,7 +187,7 @@ Immutable patcher. Returns a new document; the original is never mutated. Suppor
 
 ### `parseManifest(doc: AdfDocument): Manifest`
 
-Extract routing manifest from a parsed ADF document. Reads `DEFAULT_LOAD`, `ON_DEMAND` (with trigger parsing and optional `[budget: N]` suffix), `BUDGET` (global `MAX_TOKENS`), `SYNC`, `CADENCE`, `METRICS` (source file mappings), `ROLE`, and `RULES` sections.
+Extract routing manifest from a parsed ADF document. Reads `DEFAULT_LOAD`, `ON_DEMAND` (with trigger parsing and optional `[budget: N]` suffix), `BUDGET` (global `MAX_TOKENS`), `SYNC`, `CADENCE`, `METRICS` (source file mappings), `ROLE`, and `RULES` sections. `METRICS` entries whose path is a network path (`\\host\share` or `//host/share`) are returned in `networkMetrics` instead of `metrics`, so that reading every `metrics` path cannot contact a host.
 
 ### `resolveModules(manifest: Manifest, taskKeywords: string[]): string[]`
 
