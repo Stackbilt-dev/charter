@@ -411,17 +411,17 @@ The log is local and is not uploaded anywhere. It should not be committed: `char
 reports when it is tracked in the git index and names the fix — see
 [Tracked telemetry](#tracked-telemetry).
 
-Recording is on by default. To turn it off ([#498](https://github.com/Stackbilt-dev/charter/issues/498)):
+Recording is on by default. Version 3.0.0 and later can turn it off ([#498](https://github.com/Stackbilt-dev/charter/issues/498)); earlier versions have no opt-out:
 
 - `--no-telemetry` on any command turns it off for that run;
 - `CHARTER_TELEMETRY=0` (also `false`, `off` or `no`, in any case) turns it off while set;
 - `DO_NOT_TRACK` set to anything but empty, `0` or `false` does the same.
 
-A near miss, such as `--no-telemetry=true` or `CHARTER_TELEMETRY=disabled`, does not turn it off; Charter says so on stderr.
-
-Charter then neither creates `<configPath>/telemetry/` nor appends to it, for command events and for the ADF events
+While it is off, Charter neither creates `<configPath>/telemetry/` nor appends to it, for command events and for the ADF events
 `adf bundle`, `adf context`, `adf evidence` and `charter serve` record. A log already written is left alone, and
 `charter telemetry report` still reads it. `adf suggest` and `telemetry report` see no new events while it is off.
+
+A near miss, such as `--no-telemetry=true` or `CHARTER_TELEMETRY=disabled`, does not turn it off; Charter says so on stderr.
 
 ### charter stamp-policies
 

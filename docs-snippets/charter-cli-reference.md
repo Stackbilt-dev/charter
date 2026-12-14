@@ -243,7 +243,7 @@ npx charter telemetry report --period 7d --format json
 
 - Captured on each CLI run unless turned off: timestamp, command path, flags as typed, duration, exit code.
 - `adf bundle`, `adf context` and the `charter serve` tool `getProjectContext` also store the distinct words of the task or keywords, and of the file names, they are given. No file contents are captured.
-- Turn it off with `--no-telemetry`, `CHARTER_TELEMETRY=0` or `DO_NOT_TRACK=1`.
+- Turn it off (3.0.0 and later) with `--no-telemetry`, `CHARTER_TELEMETRY=0` or `DO_NOT_TRACK=1`.
 
 ## Analysis Commands
 
