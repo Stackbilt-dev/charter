@@ -95,6 +95,16 @@ function canonical(p: string): string {
 }
 
 /**
+ * `p` without its trailing '/' and '\' characters. A loop, because `/[\\/]+$/` is quadratic on a
+ * long run of slashes, and `p` can come from a snapshot file that a cloned repo committed.
+ */
+function trimTrailingSeparators(p: string): string {
+  let end = p.length;
+  while (end > 0 && (p[end - 1] === '/' || p[end - 1] === '\\')) end--;
+  return p.slice(0, end);
+}
+
+/**
  * Map extra ignore paths to root-relative forward-slash form; drop ones outside the repo.
  * A path ending in '/' or '\' is a directory prefix and keeps its trailing '/'.
  */
@@ -102,8 +112,8 @@ export function toRootRelative(root: string, paths: string[]): string[] {
   const out: string[] = [];
   const rootAbs = canonical(root);
   for (const p of paths) {
-    const isDir = /[\\/]$/.test(p);
-    const trimmed = isDir ? p.replace(/[\\/]+$/, '') : p;
+    const trimmed = trimTrailingSeparators(p);
+    const isDir = trimmed.length < p.length;
     let rel = toPosix(path.isAbsolute(trimmed) ? path.relative(rootAbs, canonical(trimmed)) : trimmed);
     if (!rel || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) continue;
     if (isDir) rel += '/';
