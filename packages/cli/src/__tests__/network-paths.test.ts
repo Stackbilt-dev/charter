@@ -1,6 +1,6 @@
 /**
- * On Windows, touching `\\host\share` or `//host/share` contacts that host. A path in a file
- * a cloned repo can have committed must not make Charter do that. Lookups are stubbed, so a regression fails here
+ * On Windows, touching `\\host\share` or `//host/share` contacts that host. No file a cloned repo
+ * can have committed may make Charter do that. Lookups are stubbed, so a regression fails here
  * without contacting anything.
  */
 import fsModule from 'node:fs';
@@ -66,10 +66,11 @@ beforeEach(() => {
   write('.ai/core.adf', ['ADF: 0.1', ...ai, '📊 METRICS:', '  own_loc: 1 / 100 [lines]', '  net_loc: 1 / 100 [lines]', ''].join('\n'));
   write('.ai/manifest.adf', [
     'ADF: 0.1', '🎯 ROLE: x', '',
-    '📦 DEFAULT_LOAD:', '  - core.adf', '',
+    '📦 DEFAULT_LOAD:', '  - core.adf', '  - //host.invalid/s/default.adf', '',
+    '📂 ON_DEMAND:', '  - //host.invalid/s/demand.adf (Triggers on: own)', '',
     '📊 METRICS:', '  OWN_LOC: src/own.ts', '  NET_LOC: //host.invalid/s/net.ts', '',
   ].join('\n'));
-  write('src/own.ts', 'export const own = 1;\n');
+  write('src/own.ts', "import a from '\\\\host.invalid\\s\\a';\nexport const own = a;\n");
   write('package.json', JSON.stringify({ name: 'x', type: 'module', devDependencies: { typescript: '5' }, workspaces: ['//host.invalid/s/*'] }));
   write('tsconfig.json', JSON.stringify({
     extends: '\\\\host.invalid\\s\\tsconfig.json',
@@ -104,7 +105,7 @@ describe('network paths in committed files', () => {
     [['adf', 'populate', '--dry-run']],
     [['validate', '--policy', 'typed-data-access']],
   ])('charter %j looks up none of them', async args => {
-    // Some of these fail, as a network registry should; only the lookups matter here.
+    // Some of these fail, as a missing module or registry should; only the lookups matter here.
     await run(args).catch(() => undefined);
     expect(contacted).toEqual([]);
   }, 30_000);
@@ -116,6 +117,7 @@ describe('network paths in committed files', () => {
   }, 30_000);
 
   it('adf evidence still measures local sources, and warns about the network one', async () => {
+    write('.ai/manifest.adf', fs.readFileSync('.ai/manifest.adf', 'utf8').replace('  - //host.invalid/s/default.adf\n', ''));
     expect(await run(['adf', 'evidence', '--auto-measure', '--format', 'json'])).toBe(0);
     const out = JSON.parse(String(vi.mocked(console.log).mock.calls[0][0])) as { autoMeasured: Array<{ metric: string }> };
     expect(out.autoMeasured.map(m => m.metric)).toEqual(['own_loc']);
