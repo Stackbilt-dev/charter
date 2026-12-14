@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { LEGACY_SESSION_START } from './pointer-templates';
 import { parseAdf, parseManifest } from '@stackbilt/adf';
-import { trimTrailing } from '../trim-trailing';
+import { trimTrailing } from '../untrusted-path';
 import { isCaseInsensitiveDir, moduleKey } from './adf-manifest-register';
 
 /**

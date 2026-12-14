@@ -11,7 +11,7 @@ import type { CLIOptions } from '../index';
 import { CLIError } from '../index';
 import { EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
-import { trimTrailing } from '../trim-trailing';
+import { isAbsoluteAnywhere, trimTrailing } from '../untrusted-path';
 import { initExitCode, initializeCharter, printInitChanges, type StackPreset } from './init';
 import { applyGovernanceWorkflow, canRefreshSilently } from './github-workflow';
 import type { PackageManagerChange, WorkflowKeepReason } from './github-workflow';
@@ -950,7 +950,12 @@ function parsePnpmWorkspaceGlobs(content: string): string[] {
   return globs;
 }
 
+/**
+ * The package.json files a workspace entry names. Entries are relative to the workspace root, and a
+ * cloned repo writes them, so an absolute or network path is ignored (see isAbsoluteAnywhere).
+ */
 function expandWorkspacePackageJsonGlob(globPattern: string): string[] {
+  if (isAbsoluteAnywhere(globPattern)) return [];
   const normalized = trimTrailing(globPattern.replace(/\\/g, '/'), '/');
   if (normalized.length === 0) return [];
 

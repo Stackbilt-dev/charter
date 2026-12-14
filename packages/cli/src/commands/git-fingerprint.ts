@@ -13,7 +13,7 @@ import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { GENERATED_CONTEXT_FILES, REPO_INTEL_DIR } from './generated-context';
-import { trimTrailing } from '../trim-trailing';
+import { isAbsoluteAnywhere, trimTrailing } from '../untrusted-path';
 
 /** Root-relative paths (or directory prefixes ending in '/') Charter writes itself. */
 export const GENERATED_PATHS: readonly string[] = [
@@ -130,14 +130,13 @@ export function charterRuntimeIgnorePaths(cwd: string, configPath: string): stri
 /**
  * The ignore paths of a fingerprint read back from a snapshot file. A cloned repo can have
  * committed that file, so its content is not trusted: Charter stores only root-relative paths,
- * and an absolute one is dropped, since resolving it touches the disk and a Windows network path
- * (`\\host\share`) contacts that host. The list is capped for the same reason.
+ * and an absolute one is dropped (see isAbsoluteAnywhere). The list is capped for the same reason.
  */
 export function storedIgnorePaths(stored: StoredGitFingerprint | null): string[] {
   const ignored: unknown = stored?.ignored;
   if (!Array.isArray(ignored)) return [];
   return ignored
-    .filter((p): p is string => typeof p === 'string' && !path.posix.isAbsolute(p) && !path.win32.isAbsolute(p))
+    .filter((p): p is string => typeof p === 'string' && !isAbsoluteAnywhere(p))
     .slice(0, STORED_IGNORED_LIMIT);
 }
 

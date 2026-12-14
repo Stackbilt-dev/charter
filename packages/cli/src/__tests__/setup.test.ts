@@ -1,4 +1,6 @@
 import * as fs from 'node:fs';
+import fsModule from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -55,6 +57,44 @@ describe('pnpm workflow version selection (#398)', () => {
 });
 
 describe('loadPackageContexts + detectStack (npm workspaces)', () => {
+  it.each(['package.json', 'pnpm-workspace.yaml'])('never looks up an absolute or network path from %s', (source) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-setup-ws-absolute-'));
+    tempDirs.push(tmp);
+    process.chdir(tmp);
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-setup-ws-outside-'));
+    tempDirs.push(outside);
+    fs.writeFileSync(path.join(outside, 'package.json'), JSON.stringify({ name: 'outside' }));
+    fs.mkdirSync(path.join(tmp, 'libs', 'a'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'libs', 'a', 'package.json'), JSON.stringify({ name: 'a' }));
+    const globs = [
+      '//host.invalid/s/x', '//host.invalid/s/*', '//host.invalid/s/**', '\\\\host.invalid\\s\\*',
+      outside, `${path.dirname(outside)}/*`, 'libs/*',
+    ];
+    fs.writeFileSync('package.json', JSON.stringify({ name: 'root', ...(source === 'package.json' ? { workspaces: globs } : {}) }));
+    if (source === 'pnpm-workspace.yaml') {
+      fs.writeFileSync(source, `packages:\n${globs.map((g) => `  - '${g}'\n`).join('')}`);
+    }
+
+    // Stubbed so that a regression fails here without contacting anything.
+    const exists = fsModule.existsSync;
+    const looked: string[] = [];
+    fsModule.existsSync = (p) => {
+      looked.push(String(p));
+      return String(p).includes('host.invalid') ? false : exists(p);
+    };
+    syncBuiltinESMExports();
+    let sources: string[];
+    try {
+      sources = loadPackageContexts().map((c) => c.source);
+    } finally {
+      fsModule.existsSync = exists;
+      syncBuiltinESMExports();
+    }
+    expect(sources).toEqual(['package.json', 'libs/a/package.json']);
+    expect(looked.length).toBeGreaterThan(0);
+    expect(looked.filter((p) => p.includes('host.invalid') || p.startsWith(outside))).toEqual([]);
+  });
+
   it('stays fast on a workspaces entry with a long run of slashes', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-setup-ws-slashes-'));
     tempDirs.push(tmp);
