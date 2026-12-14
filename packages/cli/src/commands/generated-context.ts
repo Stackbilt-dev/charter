@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { LEGACY_SESSION_START } from './pointer-templates';
 import { parseAdf, parseManifest } from '@stackbilt/adf';
+import { trimTrailing } from '../trim-trailing';
 import { isCaseInsensitiveDir, moduleKey } from './adf-manifest-register';
 
 /**
@@ -97,7 +98,7 @@ function isWorkTreeGitignore(source: string, prefix: string): boolean {
 
 /** Whether a `!` pattern names `name` itself (`!name`, `!/name`, `!dir/name`), not a glob such as `!*.json`. */
 function negationNames(pattern: string, name: string): boolean {
-  const last = pattern.slice(1).replace(/\/+$/, '').split('/').pop() ?? '';
+  const last = trimTrailing(pattern.slice(1), '/').split('/').pop() ?? '';
   return last.toLowerCase() === name.toLowerCase();
 }
 

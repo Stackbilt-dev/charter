@@ -55,6 +55,16 @@ describe('pnpm workflow version selection (#398)', () => {
 });
 
 describe('loadPackageContexts + detectStack (npm workspaces)', () => {
+  it('stays fast on a workspaces entry with a long run of slashes', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-setup-ws-slashes-'));
+    tempDirs.push(tmp);
+    process.chdir(tmp);
+    fs.writeFileSync('package.json', JSON.stringify({ name: 'x', workspaces: [`a${'/'.repeat(200_000)}b`] }));
+    const start = performance.now();
+    expect(loadPackageContexts().map((c) => c.source)).toEqual(['package.json']);
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
+
   it('discovers packages listed via npm workspaces array glob', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-setup-ws-'));
     tempDirs.push(tmp);

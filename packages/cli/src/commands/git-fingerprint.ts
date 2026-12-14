@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { GENERATED_CONTEXT_FILES, REPO_INTEL_DIR } from './generated-context';
+import { trimTrailing } from '../trim-trailing';
 
 /** Root-relative paths (or directory prefixes ending in '/') Charter writes itself. */
 export const GENERATED_PATHS: readonly string[] = [
@@ -22,6 +23,8 @@ export const GENERATED_PATHS: readonly string[] = [
 ];
 
 const STORED_DIRTY_LIMIT = 50;
+/** Most ignore paths taken from a stored fingerprint; Charter writes about five. */
+const STORED_IGNORED_LIMIT = 50;
 
 export interface GitFingerprint {
   /** False when cwd is not inside a git work tree (or git is missing). */
@@ -95,16 +98,6 @@ function canonical(p: string): string {
 }
 
 /**
- * `p` without its trailing '/' and '\' characters. A loop, because `/[\\/]+$/` is quadratic on a
- * long run of slashes, and `p` can come from a snapshot file that a cloned repo committed.
- */
-function trimTrailingSeparators(p: string): string {
-  let end = p.length;
-  while (end > 0 && (p[end - 1] === '/' || p[end - 1] === '\\')) end--;
-  return p.slice(0, end);
-}
-
-/**
  * Map extra ignore paths to root-relative forward-slash form; drop ones outside the repo.
  * A path ending in '/' or '\' is a directory prefix and keeps its trailing '/'.
  */
@@ -112,7 +105,7 @@ export function toRootRelative(root: string, paths: string[]): string[] {
   const out: string[] = [];
   const rootAbs = canonical(root);
   for (const p of paths) {
-    const trimmed = trimTrailingSeparators(p);
+    const trimmed = trimTrailing(p, '/\\');
     const isDir = trimmed.length < p.length;
     let rel = toPosix(path.isAbsolute(trimmed) ? path.relative(rootAbs, canonical(trimmed)) : trimmed);
     if (!rel || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) continue;
@@ -132,6 +125,20 @@ export function charterRuntimeIgnorePaths(cwd: string, configPath: string): stri
     path.resolve(cwd, configPath, 'telemetry') + path.sep,
     path.resolve(cwd, '.charter', 'repo-intel') + path.sep,
   ];
+}
+
+/**
+ * The ignore paths of a fingerprint read back from a snapshot file. A cloned repo can have
+ * committed that file, so its content is not trusted: Charter stores only root-relative paths,
+ * and an absolute one is dropped, since resolving it touches the disk and a Windows network path
+ * (`\\host\share`) contacts that host. The list is capped for the same reason.
+ */
+export function storedIgnorePaths(stored: StoredGitFingerprint | null): string[] {
+  const ignored: unknown = stored?.ignored;
+  if (!Array.isArray(ignored)) return [];
+  return ignored
+    .filter((p): p is string => typeof p === 'string' && !path.posix.isAbsolute(p) && !path.win32.isAbsolute(p))
+    .slice(0, STORED_IGNORED_LIMIT);
 }
 
 export function isIgnoredPath(rel: string, extra: readonly string[] = []): boolean {
@@ -280,7 +287,7 @@ interface SnapshotLike {
 export function assessSnapshotFreshness(snapshot: unknown, cwd: string, now: number = Date.now()): SnapshotFreshness {
   const snap = (snapshot && typeof snapshot === 'object' ? snapshot : {}) as SnapshotLike;
   const stored = snap.gitFingerprint ?? null;
-  const live = readGitFingerprint(cwd, { ignore: stored?.ignored ?? [] });
+  const live = readGitFingerprint(cwd, { ignore: storedIgnorePaths(stored) });
   const sourcesUsed = Array.isArray(snap.sourcesUsed) ? (snap.sourcesUsed as string[]) : [];
   const reasons: string[] = [];
 

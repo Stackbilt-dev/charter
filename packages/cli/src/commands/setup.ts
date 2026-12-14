@@ -11,6 +11,7 @@ import type { CLIOptions } from '../index';
 import { CLIError } from '../index';
 import { EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
+import { trimTrailing } from '../trim-trailing';
 import { initExitCode, initializeCharter, printInitChanges, type StackPreset } from './init';
 import { applyGovernanceWorkflow, canRefreshSilently } from './github-workflow';
 import type { PackageManagerChange, WorkflowKeepReason } from './github-workflow';
@@ -950,7 +951,7 @@ function parsePnpmWorkspaceGlobs(content: string): string[] {
 }
 
 function expandWorkspacePackageJsonGlob(globPattern: string): string[] {
-  const normalized = globPattern.replace(/\\/g, '/').replace(/\/+$/, '');
+  const normalized = trimTrailing(globPattern.replace(/\\/g, '/'), '/');
   if (normalized.length === 0) return [];
 
   if (!normalized.includes('*')) {
