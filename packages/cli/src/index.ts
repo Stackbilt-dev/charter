@@ -24,7 +24,7 @@ import { surfaceCommand } from './commands/surface';
 import { contextCommand } from './commands/context';
 import { contextRefreshCommand } from './commands/context-refresh';
 import { stampPoliciesCommand } from './commands/stamp-policies';
-import { recordTelemetryEvent, setTelemetryFlagOptOut } from './telemetry';
+import { recordTelemetryEvent, setTelemetryFlagOptOut, telemetryOptOutWarning } from './telemetry';
 import { getFlag } from './flags';
 import packageJson from '../package.json';
 
@@ -144,6 +144,8 @@ export async function run(rawArgs: string[]): Promise<number> {
   // A global flag, taken out before any command parses its arguments (#498).
   setTelemetryFlagOptOut(rawArgs.includes('--no-telemetry'));
   const args = rawArgs.filter(arg => arg !== '--no-telemetry');
+  const optOutWarning = telemetryOptOutWarning(args);
+  if (optOutWarning) console.error(`Warning: ${optOutWarning}`);
   const configPath = getFlag(args, '--config') || '.charter';
   const rawFormat = getFlag(args, '--format') || 'text';
   const ciMode = args.includes('--ci');

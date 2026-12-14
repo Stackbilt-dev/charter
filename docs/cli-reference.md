@@ -394,7 +394,13 @@ so dependencies and build output cannot resolve a reference.
 ### charter telemetry
 
 Reports local command telemetry. Reads `<configPath>/telemetry/events.ndjson`, which Charter
-appends to on every run unless it is turned off (below). **Command metadata only** — no prompt text and no code content.
+appends to on every run unless it is turned off (below). No file contents are stored, but the log is more than command
+names:
+
+- every command records its name, flags, duration and exit code. Flags are stored as typed, so `--flag=value` keeps its
+  value;
+- `adf bundle`, `adf context` and the `charter serve` tool `getProjectContext` also record the distinct words of the task
+  or keywords, and of the file names, they are given.
 
 ```bash
 npx charter telemetry report                  # default: last 7d
@@ -410,6 +416,8 @@ Recording is on by default. To turn it off ([#498](https://github.com/Stackbilt-
 - `--no-telemetry` on any command turns it off for that run;
 - `CHARTER_TELEMETRY=0` (also `false`, `off` or `no`, in any case) turns it off while set;
 - `DO_NOT_TRACK` set to anything but empty, `0` or `false` does the same.
+
+A near miss, such as `--no-telemetry=true` or `CHARTER_TELEMETRY=disabled`, does not turn it off; Charter says so on stderr.
 
 Charter then neither creates `<configPath>/telemetry/` nor appends to it, for command events and for the ADF events
 `adf bundle`, `adf context`, `adf evidence` and `charter serve` record. A log already written is left alone, and

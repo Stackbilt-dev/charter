@@ -14,6 +14,7 @@ import {
   recordTelemetryEvent,
   setTelemetryFlagOptOut,
   telemetryDisabled,
+  telemetryOptOutWarning,
 } from '../telemetry';
 
 const originalCwd = process.cwd();
@@ -99,6 +100,29 @@ describe('telemetry opt-out (#498)', () => {
     setTelemetryFlagOptOut(false);
     recordAdfConstraintEvents('.charter', { results: [{ module: 'core.adf', metric: 'm', status: 'fail' }] } as never);
     expect(events().length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['--no-telemetry=true', ''],
+    ['--notelemetry', ''],
+    ['', 'disabled'],
+  ])('a near miss (%j, CHARTER_TELEMETRY=%j) records, and says so on stderr only', async (flag, value) => {
+    vi.stubEnv('CHARTER_TELEMETRY', value);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await run(['--version', ...(flag ? [flag] : [])])).toBe(0);
+    expect(events()).toHaveLength(1);
+    expect(err).toHaveBeenCalledTimes(1);
+    expect(err.mock.calls[0][0]).toContain(flag || value);
+    expect(err.mock.calls[0][0]).toContain('still recorded');
+    expect(vi.mocked(console.log).mock.calls.flat().join('\n')).not.toContain('still recorded');
+  });
+
+  it('does not warn when telemetry is off anyway, or for values that mean on', () => {
+    expect(telemetryOptOutWarning(['--no-telemetry=true'], { DO_NOT_TRACK: '1' })).toBeUndefined();
+    expect(telemetryOptOutWarning(['score', '--format', 'json'], {})).toBeUndefined();
+    for (const on of ['', '1', 'true', 'ON', ' yes ']) {
+      expect(telemetryOptOutWarning([], { CHARTER_TELEMETRY: on })).toBeUndefined();
+    }
   });
 
   it('a failing command with --no-telemetry still records nothing', async () => {

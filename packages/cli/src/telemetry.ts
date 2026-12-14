@@ -1,8 +1,10 @@
 /**
  * CLI telemetry (local-first, append-only).
  *
- * Writes command execution metadata to .charter/telemetry/events.ndjson
- * with no prompt/content capture.
+ * Writes command execution metadata to .charter/telemetry/events.ndjson.
+ * It stores no file contents, but it does store flags as typed (a
+ * `--flag=value` keeps its value) and, for ADF resolution events, the
+ * distinct words of the task or keywords and of the requested file names.
  */
 
 import * as fs from 'node:fs';
@@ -124,6 +126,9 @@ export interface RecordAdfResolutionInput {
   sessionId?: string | null;
 }
 
+const TELEMETRY_OFF_VALUES = ['0', 'false', 'off', 'no'];
+const TELEMETRY_ON_VALUES = ['1', 'true', 'on', 'yes'];
+
 /** Set by `run()` for the command it is running: `--no-telemetry` was given (#498). */
 let flagOptOut = false;
 
@@ -140,9 +145,27 @@ export function setTelemetryFlagOptOut(optOut: boolean): void {
 export function telemetryDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
   if (flagOptOut) return true;
   const charter = env.CHARTER_TELEMETRY?.trim().toLowerCase();
-  if (charter !== undefined && ['0', 'false', 'off', 'no'].includes(charter)) return true;
+  if (charter !== undefined && TELEMETRY_OFF_VALUES.includes(charter)) return true;
   const dnt = env.DO_NOT_TRACK?.trim().toLowerCase();
   return dnt !== undefined && dnt !== '' && dnt !== '0' && dnt !== 'false';
+}
+
+/**
+ * A warning for an opt-out that looks intended but is not one Charter knows
+ * (`--no-telemetry=true`, `CHARTER_TELEMETRY=disabled`), so recording goes on.
+ * Undefined when there is none, or when telemetry is off anyway.
+ */
+export function telemetryOptOutWarning(args: string[], env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (telemetryDisabled(env)) return undefined;
+  const flag = args.find(arg => /^--?no-?telemetry(=.*)?$/i.test(arg));
+  if (flag !== undefined) {
+    return `${flag} is not recognized, so local telemetry is still recorded. Use --no-telemetry, with no value, to turn it off.`;
+  }
+  const value = env.CHARTER_TELEMETRY?.trim().toLowerCase();
+  if (value && !TELEMETRY_ON_VALUES.includes(value)) {
+    return `CHARTER_TELEMETRY=${env.CHARTER_TELEMETRY} is not recognized, so local telemetry is still recorded. Use 0, false, off or no to turn it off.`;
+  }
+  return undefined;
 }
 
 /**
