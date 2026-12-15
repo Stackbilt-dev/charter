@@ -131,6 +131,37 @@ describe('loadPackageContexts + detectStack (npm workspaces)', () => {
     expect(many.reads).toBeLessThanOrEqual(once.reads + 1);
   });
 
+  it('reads each directory once however its letter case is spelled', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-setup-ws-case-'));
+    tempDirs.push(tmp);
+    process.chdir(tmp);
+    for (let i = 0; i < 5; i++) {
+      fs.mkdirSync(path.join('packages', `p${i}`, 'src'), { recursive: true });
+      fs.writeFileSync(path.join('packages', `p${i}`, 'package.json'), JSON.stringify({ name: `p${i}` }));
+    }
+    fs.writeFileSync('package.json', JSON.stringify({ name: 'root' }));
+    // Every upper/lower-case spelling of `packages`: on Windows and macOS they all name one directory.
+    const variants = Array.from({ length: 256 }, (_, n) =>
+      [...'packages'].map((ch, i) => ((n >> i) & 1 ? ch.toUpperCase() : ch)).join(''));
+    const load = (entries: string[]): number => {
+      fs.writeFileSync('pnpm-workspace.yaml', `packages:\n${entries.map((e) => `  - '${e}'\n`).join('')}`);
+      const readdir = fsModule.readdirSync;
+      let reads = 0;
+      fsModule.readdirSync = ((...args: Parameters<typeof readdir>) => { reads++; return readdir(...args); }) as typeof readdir;
+      syncBuiltinESMExports();
+      try {
+        expect(loadPackageContexts().map((c) => c.source)).toContain('packages/p0/package.json');
+        return reads;
+      } finally {
+        fsModule.readdirSync = readdir;
+        syncBuiltinESMExports();
+      }
+    };
+    const once = load(['packages/**', 'packages/*']);
+    const many = load([...variants.map((v) => `${v}/**`), ...variants.map((v) => `${v}/*`)]);
+    expect(many).toBeLessThanOrEqual(once + 1);
+  });
+
   it('stays fast on a pnpm-workspace.yaml item with a long run of spaces before a quote', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-setup-pnpm-spaces-'));
     tempDirs.push(tmp);

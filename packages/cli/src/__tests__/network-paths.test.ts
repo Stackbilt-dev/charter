@@ -140,6 +140,17 @@ describe('network paths in committed files', () => {
     expect(contacted).toEqual([]);
   }, 30_000);
 
+  it('adf evidence --ci does not take an inherited property such as constructor as a measured value', async () => {
+    write('.ai/manifest.adf', fs.readFileSync('.ai/manifest.adf', 'utf8')
+      .replace('  - //host.invalid/s/default.adf\n', '').replace('NET_LOC:', 'CONSTRUCTOR:'));
+    write('.ai/core.adf', fs.readFileSync('.ai/core.adf', 'utf8').replace('net_loc:', 'constructor:'));
+    await expect(run(['adf', 'evidence', '--auto-measure', '--ci'])).rejects.toMatchObject({
+      exitCode: 2,
+      message: expect.stringMatching(/^Cannot measure constructor:/),
+    });
+    expect(contacted).toEqual([]);
+  }, 30_000);
+
   it('adf evidence --ci still passes when --context supplies the value, or no loaded constraint checks it', async () => {
     write('.ai/manifest.adf', fs.readFileSync('.ai/manifest.adf', 'utf8').replace('  - //host.invalid/s/default.adf\n', ''));
     expect(await run(['adf', 'evidence', '--auto-measure', '--ci', '--context', '{"net_loc": 5}'])).toBe(0);

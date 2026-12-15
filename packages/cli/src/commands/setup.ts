@@ -897,8 +897,10 @@ function resolveNpmWorkspacePackageJsons(): string[] {
 
 /**
  * The package.json files a list of workspace entries names. A cloned repo writes the list, and
- * entries that spell one directory differently (`./**`, `././**`, `.//**\/x`) would each walk it
- * again, so each entry's directory is expanded once, and each directory is read from disk at most once.
+ * entries that spell one directory differently (`./**`, `././**`, `.//**\/x`, `Packages/**` on Windows and
+ * macOS) would each walk it again, so each directory an entry names is expanded once, and a walk reads each
+ * directory from disk at most once. Entries naming different directories inside one tree (`a/**`, `a/b/**`)
+ * still each go over their part of it, from memory.
  */
 function expandWorkspacePackageJsonGlobs(globs: string[]): string[] {
   const seen: WorkspaceGlobCache = { globs: new Map(), dirs: new Map() };
@@ -986,13 +988,12 @@ function expandWorkspacePackageJsonGlob(globPattern: string, seen: WorkspaceGlob
   if (normalized.endsWith('/*')) {
     const root = normalized.slice(0, -2);
     const rootAbsolute = path.resolve(root);
-    const key = `*\0${rootAbsolute}`;
+    const dir = workspaceDirKey(rootAbsolute);
+    if (dir === null) return [];
+    const key = `*\0${dir}`;
     const cached = seen.globs.get(key);
     if (cached) return cached;
     seen.globs.set(key, []);
-    if (!fs.existsSync(rootAbsolute) || !fs.statSync(rootAbsolute).isDirectory()) {
-      return [];
-    }
     const results: string[] = [];
     for (const entry of fs.readdirSync(rootAbsolute, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
@@ -1006,13 +1007,12 @@ function expandWorkspacePackageJsonGlob(globPattern: string, seen: WorkspaceGlob
   if (normalized.includes('/**')) {
     const root = normalized.split('/**')[0];
     const rootAbsolute = path.resolve(root);
-    const key = `**\0${rootAbsolute}`;
+    const dir = workspaceDirKey(rootAbsolute);
+    if (dir === null) return [];
+    const key = `**\0${dir}`;
     const cached = seen.globs.get(key);
     if (cached) return cached;
     seen.globs.set(key, []);
-    if (!fs.existsSync(rootAbsolute) || !fs.statSync(rootAbsolute).isDirectory()) {
-      return [];
-    }
     const results = collectPackageJsonsRecursive(rootAbsolute, seen.dirs)
       .map((absolute) => path.relative(process.cwd(), absolute).replace(/\\/g, '/'));
     seen.globs.set(key, results);
@@ -1020,6 +1020,18 @@ function expandWorkspacePackageJsonGlob(globPattern: string, seen: WorkspaceGlob
   }
 
   return [];
+}
+
+/**
+ * The cache key for the directory at `absolute`, or null if there is none. Keyed on the directory itself, not
+ * its spelling: on Windows and macOS `packages`, `Packages` and `PACKAGES` are one directory, and a key built
+ * from the path let a list of such spellings walk the tree once each.
+ */
+function workspaceDirKey(absolute: string): string | null {
+  const stat = fs.statSync(absolute, { bigint: true, throwIfNoEntry: false });
+  if (!stat || !stat.isDirectory()) return null;
+  // Some filesystems report no inode number; key those on the path.
+  return stat.ino === 0n ? `path:${absolute}` : `id:${stat.dev}:${stat.ino}`;
 }
 
 function maybePackageJsonPathsForDir(absoluteDir: string, relativeDir: string): string[] {
