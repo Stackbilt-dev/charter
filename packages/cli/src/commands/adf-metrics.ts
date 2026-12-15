@@ -65,7 +65,9 @@ function metricsRecalibrate(options: CLIOptions, args: string[]): number {
     console.error(`Warning: METRICS source ${ms.key} is a network path (${ms.path}), so it is not measured. Use a path in the repository.`);
   }
   if (manifest.metrics.length === 0) {
-    throw new CLIError('No METRICS sources found in manifest.adf; cannot recalibrate.');
+    throw new CLIError(manifest.networkMetrics
+      ? 'Every METRICS source in manifest.adf is a network path, which Charter does not read; cannot recalibrate.'
+      : 'No METRICS sources found in manifest.adf; cannot recalibrate.');
   }
 
   const measured = measureManifestMetrics(manifest.metrics);

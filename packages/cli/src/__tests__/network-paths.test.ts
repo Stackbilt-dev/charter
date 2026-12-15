@@ -1,7 +1,8 @@
 /**
- * On Windows, touching `\\host\share` or `//host/share` contacts that host. No file a cloned repo
- * can have committed may make Charter do that. Lookups are stubbed, so a regression fails here
- * without contacting anything.
+ * On Windows, touching `\\host\share` or `//host/share` contacts that host. A network path in the
+ * committed files below must not make Charter do that (a committed symlink to a share is not covered).
+ * Lookups are stubbed, so a regression fails here without contacting anything. CI runs on Linux, where
+ * only the `//` form is a network path, so each guard is also tested with that form where it can be.
  */
 import fsModule from 'node:fs';
 import * as fs from 'node:fs';
@@ -116,12 +117,50 @@ describe('network paths in committed files', () => {
     expect(contacted.some(c => c.includes('mine.yaml'))).toBe(true);
   }, 30_000);
 
-  it('adf evidence still measures local sources, and warns about the network one', async () => {
+  const stdoutJson = (): any => JSON.parse(String(vi.mocked(console.log).mock.calls[0][0]));
+  const stderr = (): string => vi.mocked(console.error).mock.calls.flat().join('\n');
+
+  it('adf evidence still measures local sources, and reports the network one as not read', async () => {
     write('.ai/manifest.adf', fs.readFileSync('.ai/manifest.adf', 'utf8').replace('  - //host.invalid/s/default.adf\n', ''));
     expect(await run(['adf', 'evidence', '--auto-measure', '--format', 'json'])).toBe(0);
-    const out = JSON.parse(String(vi.mocked(console.log).mock.calls[0][0])) as { autoMeasured: Array<{ metric: string }> };
-    expect(out.autoMeasured.map(m => m.metric)).toEqual(['own_loc']);
-    expect(vi.mocked(console.error).mock.calls.flat().join('\n')).toContain('NET_LOC is a network path');
+    expect(stdoutJson().autoMeasured).toEqual([
+      { metric: 'net_loc', path: '//host.invalid/s/net.ts', lines: null, error: 'network path, not read' },
+      { metric: 'own_loc', path: 'src/own.ts', lines: 3 },
+    ]);
+    expect(stderr()).toContain('NET_LOC is a network path');
+    expect(contacted).toEqual([]);
+  }, 30_000);
+
+  it('adf evidence --ci does not pass a gate it could not measure', async () => {
+    write('.ai/manifest.adf', fs.readFileSync('.ai/manifest.adf', 'utf8').replace('  - //host.invalid/s/default.adf\n', ''));
+    await expect(run(['adf', 'evidence', '--auto-measure', '--ci'])).rejects.toMatchObject({
+      exitCode: 2,
+      message: expect.stringMatching(/^Cannot measure net_loc: its METRICS source is a network path \(\/\/host\.invalid\/s\/net\.ts\)/),
+    });
+    expect(contacted).toEqual([]);
+  }, 30_000);
+
+  it('the repair for a failing metric says its source is a network path', async () => {
+    write('.ai/manifest.adf', fs.readFileSync('.ai/manifest.adf', 'utf8').replace('  - //host.invalid/s/default.adf\n', ''));
+    write('.ai/core.adf', fs.readFileSync('.ai/core.adf', 'utf8').replace('net_loc: 1 / 100', 'net_loc: 500 / 100'));
+    await run(['adf', 'evidence', '--auto-measure', '--format', 'json']);
+    const item = stdoutJson().gateRepair.items.find((i: { metrics: Array<{ metric: string }> }) => i.metrics[0].metric === 'net_loc');
+    expect(item).toMatchObject({ unmeasuredFile: '//host.invalid/s/net.ts', repair: expect.stringContaining('is a network path, which Charter does not read') });
+    expect(contacted).toEqual([]);
+  }, 30_000);
+
+  it('adf metrics recalibrate warns about a network source, and says so when every source is one', async () => {
+    await run(['adf', 'metrics', 'recalibrate', '--headroom', '10', '--reason', 'x', '--dry-run']);
+    expect(stderr()).toContain('METRICS source NET_LOC is a network path');
+    write('.ai/manifest.adf', fs.readFileSync('.ai/manifest.adf', 'utf8').replace('  OWN_LOC: src/own.ts\n', ''));
+    await expect(run(['adf', 'metrics', 'recalibrate', '--headroom', '10', '--reason', 'x', '--dry-run']))
+      .rejects.toThrow('Every METRICS source in manifest.adf is a network path');
+    expect(contacted).toEqual([]);
+  }, 30_000);
+
+  it('adf populate does not follow a // extends', async () => {
+    write('tsconfig.json', JSON.stringify({ extends: '//host.invalid/s/tsconfig.json' }));
+    await run(['adf', 'populate', '--dry-run']).catch(() => undefined);
     expect(contacted).toEqual([]);
   }, 30_000);
 });

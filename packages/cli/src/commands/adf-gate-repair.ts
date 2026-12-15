@@ -41,6 +41,8 @@ export interface GateRepairInput {
   staleMetrics: string[];
   /** The manifest METRICS entries. */
   metrics: MetricSource[];
+  /** METRICS entries that were not read because their path is a network path. */
+  networkMetrics?: MetricSource[];
   aiDir: string;
   /** The arguments after `adf evidence`. */
   args: string[];
@@ -166,6 +168,7 @@ function unmeasuredItem(input: GateRepairInput, m: GateRepairMetric, source: 'su
   const target = `${m.ceiling} [${shownPath(m.unit)}] or less`;
   const module = m.module === null ? 'its module' : shownPath(m.module);
   const paths = input.metrics.filter(ms => ms.key.toLowerCase() === m.metric).map(ms => ms.path);
+  const network = (input.networkMetrics ?? []).filter(ms => ms.key.toLowerCase() === m.metric).map(ms => ms.path);
   let unmeasuredFile = paths[paths.length - 1] ?? null;
   let measure: GateRerun | null = null;
   let repair: string;
@@ -173,6 +176,9 @@ function unmeasuredItem(input: GateRepairInput, m: GateRepairMetric, source: 'su
     const both = getFlag(input.args, '--context') ? ' (--context is ignored when --context-file is given)' : '';
     const where = getFlag(input.args, '--context-file') ? ` in the --context-file input${both}` : '';
     repair = `bring what ${m.metric} measures to ${target}, then supply its new real value${where}`;
+  } else if (paths.length === 0 && network.length > 0) {
+    unmeasuredFile = network[network.length - 1];
+    repair = `nothing was measured, because the METRICS source ${shownPath(unmeasuredFile)} is a network path, which Charter does not read, so the gate used the number written in ${module}. Ask the owner to name a file in the repository`;
   } else if (paths.length > 0) {
     const looked = input.autoMeasured.some(a => a.metric === m.metric);
     const advice = unmeasuredAdvice(paths, looked, module, input.aiDir, cwd);

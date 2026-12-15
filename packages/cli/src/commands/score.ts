@@ -13,6 +13,7 @@ import type { AdfDocument, CompileTarget } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
+import { trimTrailing } from '../untrusted-path';
 import { detectPackageManager, inferProjectName, loadPackageContexts } from './setup';
 import { hasCommits, isGitRepo, runGit } from '../git-helpers';
 import { CHARTER_OWNED_MARKERS } from './adf';
@@ -1186,8 +1187,8 @@ function extractPathCandidates(content: string): string[] {
   const candidates = new Set<string>();
 
   // Markdown link targets: [text](path)
-  for (const match of content.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
-    const target = normalizePathCandidate(match[1]);
+  for (const link of markdownLinkTargets(content)) {
+    const target = normalizePathCandidate(link);
     if (looksLikePath(target)) candidates.add(target);
   }
 
@@ -1213,11 +1214,37 @@ function extractPathCandidates(content: string): string[] {
   return [...candidates];
 }
 
+/**
+ * The targets `/\[[^\]]+\]\(([^)]+)\)/g` captures, in one pass. That regex takes quadratic time on a long run
+ * of `[` or of `[a](`, and a committed file could stall `charter score` with one.
+ */
+export function markdownLinkTargets(content: string): string[] {
+  const targets: string[] = [];
+  let open = -1; // the first `[` since the last `]` or link
+  let close = -1; // the first `)` found at or after a `](`; Infinity once there is none left
+  for (let i = 0; i < content.length; i++) {
+    const c = content[i];
+    if (c === '[') {
+      if (open < 0) open = i;
+    } else if (c === ']') {
+      const start = open;
+      open = -1;
+      if (start < 0 || start === i - 1 || content[i + 1] !== '(') continue;
+      if (close < i + 2) {
+        const found = content.indexOf(')', i + 2);
+        close = found === -1 ? Infinity : found;
+      }
+      if (close === Infinity || close === i + 2) continue;
+      targets.push(content.slice(i + 2, close));
+      i = close;
+    }
+  }
+  return targets;
+}
+
 function normalizePathCandidate(raw: string): string {
-  return raw
-    .trim()
-    .replace(/^['"`(]+/, '')
-    .replace(/[),.:;"'`]+$/, '')
+  // trimTrailing, not /[),.:;"'`]+$/: that takes quadratic time on a long run of these in a committed file.
+  return trimTrailing(raw.trim().replace(/^['"`(]+/, ''), '),.:;"\'`')
     .replace(/#.*/, '')
     .replace(/^\.\//, '')
     .replace(/\\/g, '/');

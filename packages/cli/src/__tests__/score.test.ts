@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CLIOptions } from '../index';
 import { run } from '../index';
-import { scoreCommand, buildBadgePayload, gradeToColor } from '../commands/score';
+import { scoreCommand, buildBadgePayload, gradeToColor, markdownLinkTargets } from '../commands/score';
 import type { BadgePayload } from '../commands/score';
 import { POINTER_CLAUDE_MD } from '../commands/adf';
 import OLD_POINTERS from './fixtures/pointers.v2.1.0.json';
@@ -608,3 +608,31 @@ function findCategory(
 ): { id: string; score: number; summary?: string } | undefined {
   return report.categories.find((category) => category.id === id);
 }
+
+describe('score on crafted pointer files', () => {
+  it.each([
+    ['[a](b) and [c](./d.md)', ['b', './d.md']],
+    ['[[](x)', ['x']],
+    ['[a [b] c](x)', []],
+    ['[](x) [a]() [a](', []],
+    ['[a]\n(b) [a](b\nc)', ['b\nc']],
+  ])('finds the links in %j', (text, links) => {
+    expect(markdownLinkTargets(text)).toEqual(links);
+  });
+
+  // A cloned repo's CLAUDE.md could stall charter score with these before #508: about 20 s and 30 s.
+  it('stays fast on a long run of [ or of ) in backticks', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-score-stall-'));
+    process.chdir(tmp);
+    try {
+      fs.writeFileSync('CLAUDE.md', `${'['.repeat(200_000)}\n\`a${')'.repeat(200_000)}x\`\n${'[a]('.repeat(50_000)}\n`);
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      const start = performance.now();
+      await run(['score', '--format', 'json']);
+      expect(performance.now() - start).toBeLessThan(5_000);
+    } finally {
+      process.chdir(originalCwd);
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 60_000);
+});

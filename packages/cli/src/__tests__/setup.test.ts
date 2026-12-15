@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { detectStack, getGithubWorkflow, loadPackageContexts, setupCommand, syncPackageManifest, workflowCharterCommand } from '../commands/setup';
+import { detectStack, getGithubWorkflow, loadPackageContexts, pnpmWorkspaceListItem, setupCommand, syncPackageManifest, workflowCharterCommand } from '../commands/setup';
 import { checkGateEnforcement } from '../commands/doctor-gate-enforcement';
 import { StackPresetSchema, VALID_PRESETS } from '../commands/setup.contract';
 
@@ -93,6 +93,30 @@ describe('loadPackageContexts + detectStack (npm workspaces)', () => {
     expect(sources).toEqual(['package.json', 'libs/a/package.json']);
     expect(looked.length).toBeGreaterThan(0);
     expect(looked.filter((p) => p.includes('host.invalid') || p.startsWith(outside))).toEqual([]);
+  });
+
+  it('stays fast on a pnpm-workspace.yaml item with a long run of spaces before a quote', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-setup-pnpm-spaces-'));
+    tempDirs.push(tmp);
+    process.chdir(tmp);
+    fs.writeFileSync('package.json', JSON.stringify({ name: 'x' }));
+    fs.writeFileSync('pnpm-workspace.yaml', `packages:\n  -${' '.repeat(6_000)}''x\n`);
+    const start = performance.now();
+    expect(loadPackageContexts().map((c) => c.source)).toEqual(['package.json']);
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
+
+  it.each([
+    ['  - packages/*', 'packages/*'],
+    ["  - 'apps/*'", 'apps/*'],
+    ['  -  "libs/*"  ', 'libs/*'],
+    ["- 'half", 'half'],
+    ["  - a'b", null],
+    ["  - ''", null],
+    ['  -   ', null],
+    ['  packages/*', null],
+  ])('reads the pnpm-workspace.yaml list item %j as %j', (line, glob) => {
+    expect(pnpmWorkspaceListItem(line)).toBe(glob);
   });
 
   it('stays fast on a workspaces entry with a long run of slashes', () => {

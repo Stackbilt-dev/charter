@@ -72,8 +72,14 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
   // Auto-measure: count lines in files referenced by manifest METRICS
   // Manifest keys are UPPERCASE (parser map disambiguation), metric keys are lowercase.
   const autoMeasured: AutoMeasurement[] = [];
-  for (const ms of autoMeasure ? manifest.networkMetrics ?? [] : []) {
+  // parseManifest keeps network sources out of `metrics`: they are never read. A gate must not pass on them.
+  const unread = autoMeasure ? manifest.networkMetrics ?? [] : [];
+  if (unread.length > 0 && options.ciMode) {
+    throw new CLIError(`Cannot measure ${unread.map(ms => ms.key.toLowerCase()).join(', ')}: its METRICS source is a network path (${unread.map(ms => ms.path).join(', ')}), which Charter does not read. Use a path in the repository.`);
+  }
+  for (const ms of unread) {
     console.error(`Warning: METRICS source ${ms.key} is a network path (${ms.path}), so it is not measured. Use a path in the repository.`);
+    autoMeasured.push({ metric: ms.key.toLowerCase(), path: ms.path, lines: null, error: 'network path, not read' });
   }
   if (autoMeasure && manifest.metrics.length > 0) {
     const measured: Record<string, number> = {};
@@ -98,6 +104,7 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
       supplied,
       staleMetrics: report.staleBaselines.map(s => s.metric),
       metrics: manifest.metrics,
+      networkMetrics: unread,
       aiDir,
       args,
     });
@@ -188,7 +195,7 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
           if (m.lines !== null) {
             console.log(`    ${m.metric}: ${m.lines} lines (${m.path})`);
           } else {
-            console.log(`    ${m.metric}: [file not found] (${m.path})`);
+            console.log(`    ${m.metric}: [${m.error ?? 'file not found'}] (${m.path})`);
           }
         }
         console.log('');

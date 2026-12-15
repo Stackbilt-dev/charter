@@ -923,6 +923,20 @@ function hasWorkspacesField(): boolean {
   }
 }
 
+/**
+ * The value of a `- 'glob'` list item, or null. What `/^\s*-\s*['"]?([^'"]+)['"]?\s*$/` matched, without its
+ * cubic time on a long run of spaces before a quote (a committed file could stall Charter). An item that is
+ * only spaces now gives null, not an empty glob.
+ */
+export function pnpmWorkspaceListItem(line: string): string | null {
+  let item = line.trim();
+  if (!item.startsWith('-')) return null;
+  item = item.slice(1).trim();
+  if (item.startsWith("'") || item.startsWith('"')) item = item.slice(1);
+  if (item.endsWith("'") || item.endsWith('"')) item = item.slice(0, -1);
+  return item.trim() === '' || /['"]/.test(item) ? null : item.trim();
+}
+
 function parsePnpmWorkspaceGlobs(content: string): string[] {
   const lines = content.split(/\r?\n/);
   const globs: string[] = [];
@@ -941,10 +955,8 @@ function parsePnpmWorkspaceGlobs(content: string): string[] {
       break;
     }
 
-    const match = line.match(/^\s*-\s*['"]?([^'"]+)['"]?\s*$/);
-    if (match) {
-      globs.push(match[1].trim());
-    }
+    const glob = pnpmWorkspaceListItem(line);
+    if (glob) globs.push(glob);
   }
 
   return globs;
