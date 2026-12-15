@@ -1,8 +1,10 @@
 import * as fs from 'node:fs';
+import fsModule from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { detectStack, getGithubWorkflow, loadPackageContexts, setupCommand, syncPackageManifest, workflowCharterCommand } from '../commands/setup';
+import { detectStack, getGithubWorkflow, loadPackageContexts, pnpmWorkspaceListItem, setupCommand, syncPackageManifest, workflowCharterCommand } from '../commands/setup';
 import { checkGateEnforcement } from '../commands/doctor-gate-enforcement';
 import { StackPresetSchema, VALID_PRESETS } from '../commands/setup.contract';
 
@@ -55,6 +57,145 @@ describe('pnpm workflow version selection (#398)', () => {
 });
 
 describe('loadPackageContexts + detectStack (npm workspaces)', () => {
+  it.each(['package.json', 'pnpm-workspace.yaml'])('never looks up an absolute or network path from %s', (source) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-setup-ws-absolute-'));
+    tempDirs.push(tmp);
+    process.chdir(tmp);
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-setup-ws-outside-'));
+    tempDirs.push(outside);
+    fs.writeFileSync(path.join(outside, 'package.json'), JSON.stringify({ name: 'outside' }));
+    fs.mkdirSync(path.join(tmp, 'libs', 'a'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'libs', 'a', 'package.json'), JSON.stringify({ name: 'a' }));
+    const globs = [
+      '//host.invalid/s/x', '//host.invalid/s/*', '//host.invalid/s/**', '\\\\host.invalid\\s\\*',
+      outside, `${path.dirname(outside)}/*`, 'libs/*',
+    ];
+    fs.writeFileSync('package.json', JSON.stringify({ name: 'root', ...(source === 'package.json' ? { workspaces: globs } : {}) }));
+    if (source === 'pnpm-workspace.yaml') {
+      fs.writeFileSync(source, `packages:\n${globs.map((g) => `  - '${g}'\n`).join('')}`);
+    }
+
+    // Stubbed so that a regression fails here without contacting anything.
+    const exists = fsModule.existsSync;
+    const looked: string[] = [];
+    fsModule.existsSync = (p) => {
+      looked.push(String(p));
+      return String(p).includes('host.invalid') ? false : exists(p);
+    };
+    syncBuiltinESMExports();
+    let sources: string[];
+    try {
+      sources = loadPackageContexts().map((c) => c.source);
+    } finally {
+      fsModule.existsSync = exists;
+      syncBuiltinESMExports();
+    }
+    expect(sources).toEqual(['package.json', 'libs/a/package.json']);
+    expect(looked.length).toBeGreaterThan(0);
+    expect(looked.filter((p) => p.includes('host.invalid') || p.startsWith(outside))).toEqual([]);
+  });
+
+  it('reads each directory once however many workspace entries name it', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-setup-ws-repeat-'));
+    tempDirs.push(tmp);
+    process.chdir(tmp);
+    let deep = 'a';
+    for (let i = 0; i < 20; i++) deep = path.join(deep, 'b');
+    fs.mkdirSync(deep, { recursive: true });
+    fs.mkdirSync(path.join('libs', 'x'), { recursive: true });
+    fs.writeFileSync(path.join(deep, 'package.json'), JSON.stringify({ name: 'deep' }));
+    fs.writeFileSync(path.join('libs', 'x', 'package.json'), JSON.stringify({ name: 'x' }));
+    fs.writeFileSync('package.json', JSON.stringify({ name: 'root' }));
+    const load = (entries: string[]): { sources: string[]; reads: number } => {
+      fs.writeFileSync('pnpm-workspace.yaml', `packages:\n${entries.map((e) => `  - '${e}'\n`).join('')}`);
+      const readdir = fsModule.readdirSync;
+      let reads = 0;
+      fsModule.readdirSync = ((...args: Parameters<typeof readdir>) => { reads++; return readdir(...args); }) as typeof readdir;
+      syncBuiltinESMExports();
+      try {
+        return { sources: loadPackageContexts().map((c) => c.source).sort(), reads };
+      } finally {
+        fsModule.readdirSync = readdir;
+        syncBuiltinESMExports();
+      }
+    };
+    const once = load(['./**', 'libs/*']);
+    // The same directories spelled many ways, and every directory of a deep chain as its own root.
+    const spellings = ['./**', '././**', './/**', '**/x/..', './**/y', 'libs/*', './libs/*', 'libs//*'];
+    let chain = 'a';
+    const nested = [];
+    for (let i = 0; i < 20; i++) { nested.push(`${chain}/**`); chain += '/b'; }
+    const many = load([...Array(50).fill(spellings).flat(), ...nested]);
+    expect(many.sources).toEqual(once.sources);
+    expect(once.sources).toContain('libs/x/package.json');
+    expect(many.reads).toBeLessThanOrEqual(once.reads + 1);
+  });
+
+  it('reads each directory once however its letter case is spelled', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-setup-ws-case-'));
+    tempDirs.push(tmp);
+    process.chdir(tmp);
+    for (let i = 0; i < 5; i++) {
+      fs.mkdirSync(path.join('packages', `p${i}`, 'src'), { recursive: true });
+      fs.writeFileSync(path.join('packages', `p${i}`, 'package.json'), JSON.stringify({ name: `p${i}` }));
+    }
+    fs.writeFileSync('package.json', JSON.stringify({ name: 'root' }));
+    // Every upper/lower-case spelling of `packages`: on Windows and macOS they all name one directory.
+    const variants = Array.from({ length: 256 }, (_, n) =>
+      [...'packages'].map((ch, i) => ((n >> i) & 1 ? ch.toUpperCase() : ch)).join(''));
+    const load = (entries: string[]): number => {
+      fs.writeFileSync('pnpm-workspace.yaml', `packages:\n${entries.map((e) => `  - '${e}'\n`).join('')}`);
+      const readdir = fsModule.readdirSync;
+      let reads = 0;
+      fsModule.readdirSync = ((...args: Parameters<typeof readdir>) => { reads++; return readdir(...args); }) as typeof readdir;
+      syncBuiltinESMExports();
+      try {
+        expect(loadPackageContexts().map((c) => c.source)).toContain('packages/p0/package.json');
+        return reads;
+      } finally {
+        fsModule.readdirSync = readdir;
+        syncBuiltinESMExports();
+      }
+    };
+    const once = load(['packages/**', 'packages/*']);
+    const many = load([...variants.map((v) => `${v}/**`), ...variants.map((v) => `${v}/*`)]);
+    expect(many).toBeLessThanOrEqual(once + 1);
+  });
+
+  it('stays fast on a pnpm-workspace.yaml item with a long run of spaces before a quote', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-setup-pnpm-spaces-'));
+    tempDirs.push(tmp);
+    process.chdir(tmp);
+    fs.writeFileSync('package.json', JSON.stringify({ name: 'x' }));
+    fs.writeFileSync('pnpm-workspace.yaml', `packages:\n  -${' '.repeat(6_000)}''x\n`);
+    const start = performance.now();
+    expect(loadPackageContexts().map((c) => c.source)).toEqual(['package.json']);
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
+
+  it.each([
+    ['  - packages/*', 'packages/*'],
+    ["  - 'apps/*'", 'apps/*'],
+    ['  -  "libs/*"  ', 'libs/*'],
+    ["- 'half", 'half'],
+    ["  - a'b", null],
+    ["  - ''", null],
+    ['  -   ', null],
+    ['  packages/*', null],
+  ])('reads the pnpm-workspace.yaml list item %j as %j', (line, glob) => {
+    expect(pnpmWorkspaceListItem(line)).toBe(glob);
+  });
+
+  it('stays fast on a workspaces entry with a long run of slashes', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-setup-ws-slashes-'));
+    tempDirs.push(tmp);
+    process.chdir(tmp);
+    fs.writeFileSync('package.json', JSON.stringify({ name: 'x', workspaces: [`a${'/'.repeat(200_000)}b`] }));
+    const start = performance.now();
+    expect(loadPackageContexts().map((c) => c.source)).toEqual(['package.json']);
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
+
   it('discovers packages listed via npm workspaces array glob', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-setup-ws-'));
     tempDirs.push(tmp);

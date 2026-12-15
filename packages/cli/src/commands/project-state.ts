@@ -62,6 +62,11 @@ export function computeProjectState(aiDir: string, manifest: Manifest): ProjectS
     if (m.lines !== null) context[m.metric] = m.lines;
   });
 
+  for (const ms of manifest.networkMetrics ?? []) {
+    const metric = ms.key.toLowerCase();
+    if (!sources.has(metric)) sources.set(metric, { path: ms.path, error: 'network path, not read' });
+  }
+
   const modulePaths = [...manifest.defaultLoad, ...manifest.onDemand.map((m) => m.path)];
   const metrics: ProjectStateMetric[] = [];
   const modules: ProjectStateModuleIssues[] = [];

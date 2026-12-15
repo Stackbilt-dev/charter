@@ -11,6 +11,7 @@ import type { CLIOptions } from '../index';
 import { CLIError } from '../index';
 import { EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
+import { isAbsoluteAnywhere, trimTrailing } from '../untrusted-path';
 import { initExitCode, initializeCharter, printInitChanges, type StackPreset } from './init';
 import { applyGovernanceWorkflow, canRefreshSilently } from './github-workflow';
 import type { PackageManagerChange, WorkflowKeepReason } from './github-workflow';
@@ -873,14 +874,7 @@ function resolvePnpmWorkspacePackageJsons(): string[] {
     return [];
   }
 
-  const globs = parsePnpmWorkspaceGlobs(content);
-  const resolved = new Set<string>();
-  for (const glob of globs) {
-    for (const match of expandWorkspacePackageJsonGlob(glob)) {
-      resolved.add(match);
-    }
-  }
-  return [...resolved];
+  return expandWorkspacePackageJsonGlobs(parsePnpmWorkspaceGlobs(content));
 }
 
 function resolveNpmWorkspacePackageJsons(): string[] {
@@ -898,13 +892,30 @@ function resolveNpmWorkspacePackageJsons(): string[] {
     : Array.isArray((raw as { packages?: unknown })?.packages)
       ? ((raw as { packages: unknown[] }).packages).filter((g): g is string => typeof g === 'string')
       : [];
+  return expandWorkspacePackageJsonGlobs(globs);
+}
+
+/**
+ * The package.json files a list of workspace entries names. A cloned repo writes the list, and
+ * entries that spell one directory differently (`./**`, `././**`, `.//**\/x`, `Packages/**` on Windows and
+ * macOS) would each walk it again, so each directory an entry names is expanded once, and a walk reads each
+ * directory from disk at most once. Entries naming different directories inside one tree (`a/**`, `a/b/**`)
+ * still each go over their part of it, from memory.
+ */
+function expandWorkspacePackageJsonGlobs(globs: string[]): string[] {
+  const seen: WorkspaceGlobCache = { globs: new Map(), dirs: new Map() };
   const resolved = new Set<string>();
   for (const glob of globs) {
-    for (const match of expandWorkspacePackageJsonGlob(glob)) {
-      resolved.add(match);
-    }
+    for (const match of expandWorkspacePackageJsonGlob(glob, seen)) resolved.add(match);
   }
   return [...resolved];
+}
+
+interface WorkspaceGlobCache {
+  /** Results by kind of entry and absolute directory. */
+  globs: Map<string, string[]>;
+  /** For each directory read so far: whether it holds a package.json, and the subdirectories to walk. */
+  dirs: Map<string, { manifest: boolean; children: string[] }>;
 }
 
 function hasWorkspacesField(): boolean {
@@ -920,6 +931,20 @@ function hasWorkspacesField(): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * The value of a `- 'glob'` list item, or null. What `/^\s*-\s*['"]?([^'"]+)['"]?\s*$/` matched, without its
+ * cubic time on a long run of spaces before a quote (a committed file could stall Charter). An item that is
+ * only spaces now gives null, not an empty glob.
+ */
+export function pnpmWorkspaceListItem(line: string): string | null {
+  let item = line.trim();
+  if (!item.startsWith('-')) return null;
+  item = item.slice(1).trim();
+  if (item.startsWith("'") || item.startsWith('"')) item = item.slice(1);
+  if (item.endsWith("'") || item.endsWith('"')) item = item.slice(0, -1);
+  return item.trim() === '' || /['"]/.test(item) ? null : item.trim();
 }
 
 function parsePnpmWorkspaceGlobs(content: string): string[] {
@@ -940,17 +965,20 @@ function parsePnpmWorkspaceGlobs(content: string): string[] {
       break;
     }
 
-    const match = line.match(/^\s*-\s*['"]?([^'"]+)['"]?\s*$/);
-    if (match) {
-      globs.push(match[1].trim());
-    }
+    const glob = pnpmWorkspaceListItem(line);
+    if (glob) globs.push(glob);
   }
 
   return globs;
 }
 
-function expandWorkspacePackageJsonGlob(globPattern: string): string[] {
-  const normalized = globPattern.replace(/\\/g, '/').replace(/\/+$/, '');
+/**
+ * The package.json files a workspace entry names. Entries are relative to the workspace root, and a
+ * cloned repo writes them, so an absolute or network path is ignored (see isAbsoluteAnywhere).
+ */
+function expandWorkspacePackageJsonGlob(globPattern: string, seen: WorkspaceGlobCache): string[] {
+  if (isAbsoluteAnywhere(globPattern)) return [];
+  const normalized = trimTrailing(globPattern.replace(/\\/g, '/'), '/');
   if (normalized.length === 0) return [];
 
   if (!normalized.includes('*')) {
@@ -960,29 +988,50 @@ function expandWorkspacePackageJsonGlob(globPattern: string): string[] {
   if (normalized.endsWith('/*')) {
     const root = normalized.slice(0, -2);
     const rootAbsolute = path.resolve(root);
-    if (!fs.existsSync(rootAbsolute) || !fs.statSync(rootAbsolute).isDirectory()) {
-      return [];
-    }
+    const dir = workspaceDirKey(rootAbsolute);
+    if (dir === null) return [];
+    const key = `*\0${dir}`;
+    const cached = seen.globs.get(key);
+    if (cached) return cached;
+    seen.globs.set(key, []);
     const results: string[] = [];
     for (const entry of fs.readdirSync(rootAbsolute, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       const relative = path.posix.join(root, entry.name);
       results.push(...maybePackageJsonPathsForDir(path.resolve(relative), relative));
     }
+    seen.globs.set(key, results);
     return results;
   }
 
   if (normalized.includes('/**')) {
     const root = normalized.split('/**')[0];
     const rootAbsolute = path.resolve(root);
-    if (!fs.existsSync(rootAbsolute) || !fs.statSync(rootAbsolute).isDirectory()) {
-      return [];
-    }
-    return collectPackageJsonsRecursive(rootAbsolute)
+    const dir = workspaceDirKey(rootAbsolute);
+    if (dir === null) return [];
+    const key = `**\0${dir}`;
+    const cached = seen.globs.get(key);
+    if (cached) return cached;
+    seen.globs.set(key, []);
+    const results = collectPackageJsonsRecursive(rootAbsolute, seen.dirs)
       .map((absolute) => path.relative(process.cwd(), absolute).replace(/\\/g, '/'));
+    seen.globs.set(key, results);
+    return results;
   }
 
   return [];
+}
+
+/**
+ * The cache key for the directory at `absolute`, or null if there is none. Keyed on the directory itself, not
+ * its spelling: on Windows and macOS `packages`, `Packages` and `PACKAGES` are one directory, and a key built
+ * from the path let a list of such spellings walk the tree once each.
+ */
+function workspaceDirKey(absolute: string): string | null {
+  const stat = fs.statSync(absolute, { bigint: true, throwIfNoEntry: false });
+  if (!stat || !stat.isDirectory()) return null;
+  // Some filesystems report no inode number; key those on the path.
+  return stat.ino === 0n ? `path:${absolute}` : `id:${stat.dev}:${stat.ino}`;
 }
 
 function maybePackageJsonPathsForDir(absoluteDir: string, relativeDir: string): string[] {
@@ -991,7 +1040,8 @@ function maybePackageJsonPathsForDir(absoluteDir: string, relativeDir: string): 
   return [path.posix.join(relativeDir, 'package.json')];
 }
 
-function collectPackageJsonsRecursive(rootDir: string): string[] {
+/** Every package.json under `rootDir`, skipping node_modules and dot directories. `dirs` caches what each directory holds. */
+function collectPackageJsonsRecursive(rootDir: string, dirs: WorkspaceGlobCache['dirs']): string[] {
   const results: string[] = [];
   const stack = [rootDir];
 
@@ -999,16 +1049,18 @@ function collectPackageJsonsRecursive(rootDir: string): string[] {
     const current = stack.pop();
     if (!current) continue;
 
-    const manifest = path.join(current, 'package.json');
-    if (fs.existsSync(manifest)) {
-      results.push(manifest);
+    let info = dirs.get(current);
+    if (!info) {
+      info = {
+        manifest: fs.existsSync(path.join(current, 'package.json')),
+        children: fs.readdirSync(current, { withFileTypes: true })
+          .filter(entry => entry.isDirectory() && entry.name !== 'node_modules' && !entry.name.startsWith('.'))
+          .map(entry => path.join(current, entry.name)),
+      };
+      dirs.set(current, info);
     }
-
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
-      stack.push(path.join(current, entry.name));
-    }
+    if (info.manifest) results.push(path.join(current, 'package.json'));
+    for (const child of info.children) stack.push(child);
   }
 
   return results;

@@ -156,7 +156,8 @@ export function readBindingRules(
   const out: ModuleRules = { rules: [], unreadable: [] };
   for (const mod of resolvedModules) {
     if (!onDemand.has(mod) || manifest.defaultLoad.includes(mod)) continue;
-    const modPath = path.resolve(aiDir, mod);
+    // join, not resolve: a module path from the manifest must not leave the disk (`//host/x.adf`).
+    const modPath = path.join(path.resolve(aiDir), mod);
     const file = displayFrom(root, modPath);
     // A module the manifest routes to but that can't be read is reported, not
     // skipped: skipping printed it as "(no load-bearing rules)" (#461).

@@ -25,6 +25,7 @@ import {
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
+import { isNetworkPath } from '../untrusted-path';
 import { runGit } from '../git-helpers';
 import { loadConfig } from '../config';
 
@@ -144,6 +145,13 @@ function resolveRegistryPath(
 
   const configured = config.ontology?.registry;
   if (configured && configured.length > 0) {
+    // A cloned repo can have committed this setting, so it must not choose a host to contact.
+    if (isNetworkPath(configured)) {
+      throw new CLIError(
+        `ontology.registry in .charter/config.json is a network path (${configured}), which Charter does not open. Use a path in the repository, or pass the network path yourself with --registry <path>.`,
+        EXIT_CODE.RUNTIME_ERROR
+      );
+    }
     // Resolve relative to the .charter/ config dir
     const configDir = path.resolve(options.configPath);
     const resolved = path.isAbsolute(configured)

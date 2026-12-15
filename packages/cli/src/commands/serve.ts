@@ -394,12 +394,18 @@ export function registerTools(server: McpServer, aiDir: string, options: CLIOpti
         const filterKeys = (input.metrics ?? []).map(k => k.toLowerCase());
 
         const manifest = loadManifest(aiDir);
-        if (manifest.metrics.length === 0) {
+        if (manifest.metrics.length === 0 && !manifest.networkMetrics) {
           return { content: [{ type: 'text' as const, text: JSON.stringify({ status: 'no-op', reason: 'No METRICS entries in manifest.adf' }, null, 2) }] };
         }
 
         // Measure each source file
         const measurements: Array<{ metricKey: string; sourcePath: string; measured: number | null; error?: string }> = [];
+        // parseManifest keeps network sources out of `metrics`; they are reported, never read.
+        for (const ms of manifest.networkMetrics ?? []) {
+          const metricKey = ms.key.toLowerCase();
+          if (filterKeys.length > 0 && !filterKeys.includes(metricKey)) continue;
+          measurements.push({ metricKey, sourcePath: ms.path, measured: null, error: 'network path, not read' });
+        }
         for (const ms of manifest.metrics) {
           const metricKey = ms.key.toLowerCase();
           if (filterKeys.length > 0 && !filterKeys.includes(metricKey)) continue;
