@@ -6,8 +6,7 @@ The format is based on Keep a Changelog and follows Semantic Versioning.
 
 ## [Unreleased]
 
-<!-- Release owner: replace YYYY-MM-DD below with the actual release date right before tagging v3.0.0. release.yml extracts the notes by matching the "## [3.0.0]" heading prefix and does not read the date. -->
-## [3.0.0] - YYYY-MM-DD
+## [3.0.0] - 2026-12-15
 
 ### Breaking
 
