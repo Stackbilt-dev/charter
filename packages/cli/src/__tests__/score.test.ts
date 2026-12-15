@@ -620,12 +620,16 @@ describe('score on crafted pointer files', () => {
     expect(markdownLinkTargets(text)).toEqual(links);
   });
 
-  // A cloned repo's CLAUDE.md could stall charter score with these before #508: about 20 s and 30 s.
-  it('stays fast on a long run of [ or of ) in backticks', async () => {
+  // A cloned repo's pointer files could stall charter score with these before #508: about 20 s, 30 s and
+  // 30 s. Each file stays under the 256 KiB score reads, or it would be skipped and the test prove nothing.
+  it('stays fast on a long run of [, of ) inside a path in backticks, or of . inside a path', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-score-stall-'));
     process.chdir(tmp);
     try {
-      fs.writeFileSync('CLAUDE.md', `${'['.repeat(200_000)}\n\`a${')'.repeat(200_000)}x\`\n${'[a]('.repeat(50_000)}\n`);
+      fs.writeFileSync('CLAUDE.md', `${'['.repeat(200_000)}\n${'[a]('.repeat(10_000)}\n`);
+      fs.writeFileSync('AGENTS.md', `\`a${')'.repeat(200_000)}x\`\n`);
+      fs.writeFileSync('GEMINI.md', `see a${'.'.repeat(200_000)}b.md\n`);
+      for (const f of ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md']) expect(fs.statSync(f).size).toBeLessThan(256 * 1024);
       vi.spyOn(console, 'log').mockImplementation(() => {});
       const start = performance.now();
       await run(['score', '--format', 'json']);

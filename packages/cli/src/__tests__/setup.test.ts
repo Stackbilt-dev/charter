@@ -95,6 +95,42 @@ describe('loadPackageContexts + detectStack (npm workspaces)', () => {
     expect(looked.filter((p) => p.includes('host.invalid') || p.startsWith(outside))).toEqual([]);
   });
 
+  it('reads each directory once however many workspace entries name it', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-setup-ws-repeat-'));
+    tempDirs.push(tmp);
+    process.chdir(tmp);
+    let deep = 'a';
+    for (let i = 0; i < 20; i++) deep = path.join(deep, 'b');
+    fs.mkdirSync(deep, { recursive: true });
+    fs.mkdirSync(path.join('libs', 'x'), { recursive: true });
+    fs.writeFileSync(path.join(deep, 'package.json'), JSON.stringify({ name: 'deep' }));
+    fs.writeFileSync(path.join('libs', 'x', 'package.json'), JSON.stringify({ name: 'x' }));
+    fs.writeFileSync('package.json', JSON.stringify({ name: 'root' }));
+    const load = (entries: string[]): { sources: string[]; reads: number } => {
+      fs.writeFileSync('pnpm-workspace.yaml', `packages:\n${entries.map((e) => `  - '${e}'\n`).join('')}`);
+      const readdir = fsModule.readdirSync;
+      let reads = 0;
+      fsModule.readdirSync = ((...args: Parameters<typeof readdir>) => { reads++; return readdir(...args); }) as typeof readdir;
+      syncBuiltinESMExports();
+      try {
+        return { sources: loadPackageContexts().map((c) => c.source).sort(), reads };
+      } finally {
+        fsModule.readdirSync = readdir;
+        syncBuiltinESMExports();
+      }
+    };
+    const once = load(['./**', 'libs/*']);
+    // The same directories spelled many ways, and every directory of a deep chain as its own root.
+    const spellings = ['./**', '././**', './/**', '**/x/..', './**/y', 'libs/*', './libs/*', 'libs//*'];
+    let chain = 'a';
+    const nested = [];
+    for (let i = 0; i < 20; i++) { nested.push(`${chain}/**`); chain += '/b'; }
+    const many = load([...Array(50).fill(spellings).flat(), ...nested]);
+    expect(many.sources).toEqual(once.sources);
+    expect(once.sources).toContain('libs/x/package.json');
+    expect(many.reads).toBeLessThanOrEqual(once.reads + 1);
+  });
+
   it('stays fast on a pnpm-workspace.yaml item with a long run of spaces before a quote', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-setup-pnpm-spaces-'));
     tempDirs.push(tmp);

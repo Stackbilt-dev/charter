@@ -606,7 +606,7 @@ npx charter adf evidence --context '{"entry_loc": 142}'
 npx charter adf evidence --context-file metrics.json
 ```
 
-**`--auto-measure`** counts lines in source files referenced by the manifest `METRICS` section and injects them as context overrides. A source whose path is a network path (`\\host\share\…` or `//host/share/…`) is never read, because on Windows that contacts the host. With `--ci` the command exits 2 and names the metric. Without it, the metric keeps the number written in its module, with a warning on stderr and an `autoMeasured` entry with `lines: null` and `error: "network path, not read"`.
+**`--auto-measure`** counts lines in source files referenced by the manifest `METRICS` section and injects them as context overrides. A source whose path is a network path (`\\host\share\…` or `//host/share/…`) is never read, because on Windows that contacts the host. With `--ci`, the command exits 2 and names the metric when a loaded module checks it and `--context` does not supply its value. Otherwise the check uses the `--context` value, or else the number written in its module, with a warning on stderr and an `autoMeasured` entry with `lines: null` and `error: "network path, not read"`.
 
 **Constraint semantics:** `value < ceiling` = pass, `value === ceiling` = warn, `value > ceiling` = fail.
 

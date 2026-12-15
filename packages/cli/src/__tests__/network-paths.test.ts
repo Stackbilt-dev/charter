@@ -140,6 +140,14 @@ describe('network paths in committed files', () => {
     expect(contacted).toEqual([]);
   }, 30_000);
 
+  it('adf evidence --ci still passes when --context supplies the value, or no loaded constraint checks it', async () => {
+    write('.ai/manifest.adf', fs.readFileSync('.ai/manifest.adf', 'utf8').replace('  - //host.invalid/s/default.adf\n', ''));
+    expect(await run(['adf', 'evidence', '--auto-measure', '--ci', '--context', '{"net_loc": 5}'])).toBe(0);
+    write('.ai/core.adf', fs.readFileSync('.ai/core.adf', 'utf8').replace('  net_loc: 1 / 100 [lines]\n', ''));
+    expect(await run(['adf', 'evidence', '--auto-measure', '--ci'])).toBe(0);
+    expect(contacted).toEqual([]);
+  }, 30_000);
+
   it('the repair for a failing metric says its source is a network path', async () => {
     write('.ai/manifest.adf', fs.readFileSync('.ai/manifest.adf', 'utf8').replace('  - //host.invalid/s/default.adf\n', ''));
     write('.ai/core.adf', fs.readFileSync('.ai/core.adf', 'utf8').replace('net_loc: 1 / 100', 'net_loc: 500 / 100'));

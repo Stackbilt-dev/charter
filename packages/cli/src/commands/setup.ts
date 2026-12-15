@@ -874,14 +874,7 @@ function resolvePnpmWorkspacePackageJsons(): string[] {
     return [];
   }
 
-  const globs = parsePnpmWorkspaceGlobs(content);
-  const resolved = new Set<string>();
-  for (const glob of globs) {
-    for (const match of expandWorkspacePackageJsonGlob(glob)) {
-      resolved.add(match);
-    }
-  }
-  return [...resolved];
+  return expandWorkspacePackageJsonGlobs(parsePnpmWorkspaceGlobs(content));
 }
 
 function resolveNpmWorkspacePackageJsons(): string[] {
@@ -899,13 +892,28 @@ function resolveNpmWorkspacePackageJsons(): string[] {
     : Array.isArray((raw as { packages?: unknown })?.packages)
       ? ((raw as { packages: unknown[] }).packages).filter((g): g is string => typeof g === 'string')
       : [];
+  return expandWorkspacePackageJsonGlobs(globs);
+}
+
+/**
+ * The package.json files a list of workspace entries names. A cloned repo writes the list, and
+ * entries that spell one directory differently (`./**`, `././**`, `.//**\/x`) would each walk it
+ * again, so each entry's directory is expanded once, and each directory is read from disk at most once.
+ */
+function expandWorkspacePackageJsonGlobs(globs: string[]): string[] {
+  const seen: WorkspaceGlobCache = { globs: new Map(), dirs: new Map() };
   const resolved = new Set<string>();
   for (const glob of globs) {
-    for (const match of expandWorkspacePackageJsonGlob(glob)) {
-      resolved.add(match);
-    }
+    for (const match of expandWorkspacePackageJsonGlob(glob, seen)) resolved.add(match);
   }
   return [...resolved];
+}
+
+interface WorkspaceGlobCache {
+  /** Results by kind of entry and absolute directory. */
+  globs: Map<string, string[]>;
+  /** For each directory read so far: whether it holds a package.json, and the subdirectories to walk. */
+  dirs: Map<string, { manifest: boolean; children: string[] }>;
 }
 
 function hasWorkspacesField(): boolean {
@@ -966,7 +974,7 @@ function parsePnpmWorkspaceGlobs(content: string): string[] {
  * The package.json files a workspace entry names. Entries are relative to the workspace root, and a
  * cloned repo writes them, so an absolute or network path is ignored (see isAbsoluteAnywhere).
  */
-function expandWorkspacePackageJsonGlob(globPattern: string): string[] {
+function expandWorkspacePackageJsonGlob(globPattern: string, seen: WorkspaceGlobCache): string[] {
   if (isAbsoluteAnywhere(globPattern)) return [];
   const normalized = trimTrailing(globPattern.replace(/\\/g, '/'), '/');
   if (normalized.length === 0) return [];
@@ -978,6 +986,10 @@ function expandWorkspacePackageJsonGlob(globPattern: string): string[] {
   if (normalized.endsWith('/*')) {
     const root = normalized.slice(0, -2);
     const rootAbsolute = path.resolve(root);
+    const key = `*\0${rootAbsolute}`;
+    const cached = seen.globs.get(key);
+    if (cached) return cached;
+    seen.globs.set(key, []);
     if (!fs.existsSync(rootAbsolute) || !fs.statSync(rootAbsolute).isDirectory()) {
       return [];
     }
@@ -987,17 +999,24 @@ function expandWorkspacePackageJsonGlob(globPattern: string): string[] {
       const relative = path.posix.join(root, entry.name);
       results.push(...maybePackageJsonPathsForDir(path.resolve(relative), relative));
     }
+    seen.globs.set(key, results);
     return results;
   }
 
   if (normalized.includes('/**')) {
     const root = normalized.split('/**')[0];
     const rootAbsolute = path.resolve(root);
+    const key = `**\0${rootAbsolute}`;
+    const cached = seen.globs.get(key);
+    if (cached) return cached;
+    seen.globs.set(key, []);
     if (!fs.existsSync(rootAbsolute) || !fs.statSync(rootAbsolute).isDirectory()) {
       return [];
     }
-    return collectPackageJsonsRecursive(rootAbsolute)
+    const results = collectPackageJsonsRecursive(rootAbsolute, seen.dirs)
       .map((absolute) => path.relative(process.cwd(), absolute).replace(/\\/g, '/'));
+    seen.globs.set(key, results);
+    return results;
   }
 
   return [];
@@ -1009,7 +1028,8 @@ function maybePackageJsonPathsForDir(absoluteDir: string, relativeDir: string): 
   return [path.posix.join(relativeDir, 'package.json')];
 }
 
-function collectPackageJsonsRecursive(rootDir: string): string[] {
+/** Every package.json under `rootDir`, skipping node_modules and dot directories. `dirs` caches what each directory holds. */
+function collectPackageJsonsRecursive(rootDir: string, dirs: WorkspaceGlobCache['dirs']): string[] {
   const results: string[] = [];
   const stack = [rootDir];
 
@@ -1017,16 +1037,18 @@ function collectPackageJsonsRecursive(rootDir: string): string[] {
     const current = stack.pop();
     if (!current) continue;
 
-    const manifest = path.join(current, 'package.json');
-    if (fs.existsSync(manifest)) {
-      results.push(manifest);
+    let info = dirs.get(current);
+    if (!info) {
+      info = {
+        manifest: fs.existsSync(path.join(current, 'package.json')),
+        children: fs.readdirSync(current, { withFileTypes: true })
+          .filter(entry => entry.isDirectory() && entry.name !== 'node_modules' && !entry.name.startsWith('.'))
+          .map(entry => path.join(current, entry.name)),
+      };
+      dirs.set(current, info);
     }
-
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
-      stack.push(path.join(current, entry.name));
-    }
+    if (info.manifest) results.push(path.join(current, 'package.json'));
+    for (const child of info.children) stack.push(child);
   }
 
   return results;
