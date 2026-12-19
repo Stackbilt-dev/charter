@@ -6,6 +6,8 @@ The format is based on Keep a Changelog and follows Semantic Versioning.
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-19
+
 ### Security
 
 - **`charter stamp-policies` no longer runs a shell command built from the repository's workflow files** (GHSA-6pg6-263j-q9vp). To pin a floating `uses:` reference it looked the reference up with `git ls-remote`, building one shell command from the action name and tag found in `.github/workflows/*.yml`. A repository could commit a `uses:` line containing shell syntax (`actions/checkout@v4";…;"`), which then ran as the user who ran `stamp-policies` in it, also with `--dry-run`. Affected since 0.15.0, in `@stackbilt/policies` (`patchFloatingActionPins`, `applyPolicies`) and the CLI. Git now runs with an argument list and no shell, and a `uses:` line whose action is not a plain `owner/repo[/path]` or whose ref is not a plain tag or branch name is left as it is without being looked up. Both of `stamp-policies`' git lookups (action pins, and the policy repository's `HEAD` when `--policy-repo-ref` is not given) now run without a shell, from the temporary folder rather than the repository being stamped, so its `.git/config` (`url.*.insteadOf`, credential helpers) does not apply, and with credential prompts off, so a lookup that needs a login fails instead of waiting. Until you upgrade, run `charter stamp-policies --no-fix-pins` on repositories you did not write.
