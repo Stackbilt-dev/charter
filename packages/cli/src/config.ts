@@ -68,9 +68,9 @@ export interface CharterConfig {
   };
 
   /**
-   * Local telemetry (`.charter/telemetry/events.ndjson`). `keepUnmatchedKeywords: true` also records the
-   * task words that matched no trigger, which `charter adf suggest` needs to find missing triggers. Off by
-   * default: they are whatever was typed in a task (#507). Read by `keepsUnmatchedKeywords` in telemetry.ts.
+   * Local telemetry (`.charter/telemetry/events.ndjson`). `keepUnmatchedKeywords: true` records every
+   * task word as typed, which `charter adf suggest` needs to find missing triggers. Off by default, when only
+   * the matched triggers are recorded: the words can be a password or a name (#507). Read by `keepsUnmatchedKeywords` in telemetry.ts.
    */
   telemetry?: {
     keepUnmatchedKeywords?: boolean;

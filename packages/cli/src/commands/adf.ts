@@ -947,6 +947,8 @@ function printHelp(): void {
   console.log('      already triggers module M). --emit-ops writes non-ambiguous candidates');
   console.log('      as REPLACE_BULLET ops to <file>, for review then `charter adf patch');
   console.log('      --ops-file <file>` — nothing is ever applied automatically.');
+  console.log('      Unmatched keywords, and the candidates made from them, are only recorded when .charter/config.json');
+  console.log('      sets "telemetry": { "keepUnmatchedKeywords": true }; they can include a password or a name.');
   console.log('      --min-occurrences: threshold before a signal is reported (default: 3)');
   console.log('      --window-minutes: time-window fallback for joining a resolution to a');
   console.log('                        later command outcome when no sessionId is set (default: 60)');

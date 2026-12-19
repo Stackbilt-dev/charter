@@ -1,16 +1,18 @@
 /**
  * #507: the local telemetry log stored every task word and whole `--flag=value` arguments, so a password
- * or a token typed into a task or a flag ended up in `.charter/telemetry/events.ndjson`. It now stores flag
- * names only, and only the task words that matched a trigger unless `.charter/config.json` sets
- * `telemetry.keepUnmatchedKeywords`.
+ * or a token typed into a task or a flag ended up in `.charter/telemetry/events.ndjson`. It now stores only
+ * names Charter defines (commands, subcommands, flags, formats) and the triggers a task matched; the words
+ * themselves only when `.charter/config.json` sets `telemetry.keepUnmatchedKeywords`.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '../index';
-import { extractFlagNames, recordAdfResolutionEvent, recordedKeywords } from '../telemetry';
+import { extractFlagNames, inferCommandPath, recordedWords } from '../telemetry';
+import { KNOWN_COMMANDS, KNOWN_FLAGS, KNOWN_SUBCOMMANDS } from '../known-args';
 import { adfSuggestCommand } from '../commands/adf-suggest';
+import { registerTools } from '../commands/serve';
 
 const originalCwd = process.cwd();
 let tmp: string;
@@ -60,69 +62,133 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-describe('flags (#507)', () => {
-  it('stores a flag by its name, never its value', () => {
-    expect(extractFlagNames(['score', '--token=SECRET123', '--format', 'json', '-x', '--a=b=c', '--token=other'])).toEqual(['--token', '--format', '-x', '--a']);
+const command = (): Record<string, unknown> | undefined => events().find((e) => e.eventType === 'command');
+const resolution = (): Record<string, unknown> | undefined => events().find((e) => e.eventType === 'adf.resolution');
+const rawLog = (): string => fs.readFileSync(LOG, 'utf-8').toLowerCase();
+
+describe('the command line (#507)', () => {
+  it('stores the flags Charter defines by name, and no other argument', () => {
+    expect(extractFlagNames(['score', '--ai-dir=SECRET', '--format', 'json', '-h', '--task=a=b', '--ai-dir=other'])).toEqual(['--ai-dir', '--format', '-h', '--task']);
+    expect(extractFlagNames(['score', '--token=SECRET123', '-Sup3rSecret', '--hunter2', '- rotate hunter2', '--', '-'])).toEqual([]);
+    expect(extractFlagNames(['adf', '--Task', '--task hunter2', '--task\nhunter2'])).toEqual([]);
   });
 
-  it('keeps a value given with = out of the log of a real run', async () => {
-    await run(['score', '--token=SECRET123']);
-    const log = fs.readFileSync(LOG, 'utf-8');
-    expect(log).not.toContain('SECRET123');
-    expect(events().find((e) => e.eventType === 'command')?.flags).toContain('--token');
+  it.each([
+    ['a value given with =', ['score', '--ai-dir=hunter2'], ['--ai-dir']],
+    ['an unknown flag and its value', ['score', '--token', '-hunter2'], []],
+    ['a task that starts with a dash', ['adf', 'bundle', '--task', '- fix the key hunter2'], ['--task']],
+    ['keywords that start with a dash', ['adf', 'context', '--keywords', '--hunter2'], ['--keywords']],
+  ])('keeps %s out of the log of a real run', async (_name, args, flags) => {
+    await run(args);
+    expect(rawLog()).not.toContain('hunter2');
+    expect(command()?.flags).toEqual(flags);
+  });
+
+  it.each([
+    ['an unknown command', ['hunter2'], { commandPath: 'unknown' }],
+    ['an unknown adf subcommand', ['adf', 'hunter2'], { commandPath: 'adf.unknown' }],
+    ['an unknown hook subcommand', ['hook', 'hunter2'], { commandPath: 'hook.unknown' }],
+    ['an unknown telemetry subcommand', ['telemetry', 'hunter2'], { commandPath: 'telemetry.unknown' }],
+    ['an unknown format', ['score', '--format', 'hunter2'], { commandPath: 'score', format: 'unknown' }],
+    ['a positional argument', ['blast', 'hunter2.ts'], { commandPath: 'blast' }],
+  ])('keeps %s out of the log of a failed run', async (_name, args, expected) => {
+    await run(args).catch(() => undefined);
+    expect(rawLog()).not.toContain('hunter2');
+    expect(command()).toMatchObject(expected);
+  });
+
+  it('still names every command and subcommand Charter has', () => {
+    expect(inferCommandPath([])).toBe('quickstart');
+    expect(inferCommandPath(['--ci'])).toBe('quickstart');
+    expect(inferCommandPath(['adf', '--help'])).toBe('adf');
+    for (const name of KNOWN_COMMANDS) expect(inferCommandPath([name])).toBe(name);
+    for (const [name, subs] of KNOWN_SUBCOMMANDS) for (const sub of subs) expect(inferCommandPath([name, sub])).toBe(`${name}.${sub}`);
+  });
+});
+
+/** known-args.ts against the source, so a new flag or command is not dropped from the log unnoticed. */
+describe('known-args.ts', () => {
+  const src = path.join(__dirname, '..');
+  const read = (file: string): string => fs.readFileSync(path.join(src, file), 'utf-8');
+  const all = (text: string, pattern: RegExp): string[] => [...new Set([...text.matchAll(pattern)].map((m) => m[1]))].sort();
+
+  it('has every flag the code parses, and no other', () => {
+    const files = ['index.ts', 'flags.ts', ...fs.readdirSync(path.join(src, 'commands')).map((f) => `commands/${f}`)].filter((f) => f.endsWith('.ts'));
+    const parsed = all(files.map(read).join('\n'), /(?:getFlag(?:Values)?\(\s*[\w.]+,\s*|\.(?:includes|indexOf)\(\s*|[!=]==\s*)'(--?[a-zA-Z][\w-]*)'/g)
+      .filter((flag) => flag !== '--no-frozen-lockfile'); // pnpm's, looked for in a warning
+    expect(parsed.length).toBeGreaterThan(80);
+    expect([...KNOWN_FLAGS].sort()).toEqual(parsed);
+  });
+
+  it('has every flag the help text names', () => {
+    const help = read('index.ts').split('const HELP = `')[1].split('`;')[0];
+    expect(all(help, /(?<![\w-])(--?[a-z][\w-]*)/g).filter((flag) => flag.startsWith('--') && !KNOWN_FLAGS.has(flag))).toEqual([]);
+  });
+
+  it('has every command and subcommand that is dispatched, and no other', () => {
+    const cases = (file: string, from: string): string[] => all(read(file).split(from)[1].split('default:')[0], /case '([a-z-]+)':/g);
+    expect([...KNOWN_COMMANDS].sort()).toEqual(cases('index.ts', 'switch (command) {'));
+    expect([...KNOWN_SUBCOMMANDS.get('adf')!].sort()).toEqual(cases('commands/adf.ts', 'switch (subcommand) {'));
+    expect([...KNOWN_SUBCOMMANDS.get('telemetry')!].sort()).toEqual(cases('commands/telemetry.ts', 'switch (subcommand) {'));
+    expect([...KNOWN_SUBCOMMANDS.get('hook')!].sort()).toEqual(all(read('commands/hook.ts'), /args\[0\] [!=]== '([a-z-]+)'/g));
   });
 });
 
 describe('task words (#507)', () => {
-  it('stores only the words that matched a trigger, and how many were left out', async () => {
-    await run(['adf', 'bundle', '--task', 'Rotate password hunter2 for AcmeCorp']);
-    const log = fs.readFileSync(LOG, 'utf-8');
-    expect(log).not.toContain('hunter2');
-    expect(log).not.toContain('AcmeCorp');
-    const resolution = events().find((e) => e.eventType === 'adf.resolution');
-    expect(resolution?.keywords).toEqual(['Rotate', 'password']);
-    expect(resolution?.unmatchedKeywordsOmitted).toBe(3);
+  it('stores the triggers that were matched, and how many other words were left out', async () => {
+    await run(['adf', 'bundle', '--task', 'Rotate password hunter2 for AcmeCorp, acmecorp']);
+    expect(rawLog()).not.toContain('hunter2');
+    expect(rawLog()).not.toContain('acmecorp');
+    expect(resolution()?.keywords).toEqual(['password', 'rotate']);
+    expect(resolution()?.unmatchedKeywordsOmitted).toBe(2); // not "for", and AcmeCorp once
   });
 
-  it('does the same for adf context --keywords and --files', async () => {
-    await run(['adf', 'context', '--keywords', 'password hunter2', '--files', 'src/AcmeCorp.ts']);
-    const log = fs.readFileSync(LOG, 'utf-8');
-    expect(log).not.toContain('hunter2');
-    expect(log.toLowerCase()).not.toContain('acmecorp');
-    expect(events().find((e) => e.eventType === 'adf.resolution')?.keywords).toEqual(['password']);
+  it('stores the trigger, not a longer word that matched it', async () => {
+    await run(['adf', 'bundle', '--task', 'use Password123']);
+    expect(rawLog()).not.toContain('password123');
+    expect(resolution()?.keywords).toEqual(['password']);
+    expect(resolution()?.unmatchedKeywordsOmitted).toBe(1); // "use"
+    expect(resolution()?.triggerMatches).toEqual([
+      { module: 'security.adf', trigger: 'password', matched: true, matchedKeywords: ['password'], loadReason: 'trigger' },
+      { module: 'security.adf', trigger: 'rotate', matched: false, matchedKeywords: [], loadReason: 'trigger' },
+    ]);
   });
 
-  it('stores every word when the project keeps unmatched words', async () => {
+  it.each([[[]], [['--bundle']]])('does the same for adf context --keywords and --files %j', async (extra) => {
+    await run(['adf', 'context', '--keywords', 'Password123 hunter2', '--files', 'src/AcmeCorp.ts', ...extra]);
+    for (const word of ['hunter2', 'password123', 'acmecorp']) expect(rawLog()).not.toContain(word);
+    expect(resolution()?.keywords).toEqual(['password']);
+  });
+
+  it('does the same for the MCP tool getProjectContext', async () => {
+    const tools = new Map<string, (input: unknown) => Promise<{ isError?: boolean }>>();
+    const server = { registerTool: (name: string, _config: unknown, handler: (input: unknown) => Promise<{ isError?: boolean }>) => tools.set(name, handler) };
+    registerTools(server as never, path.resolve('.ai'), { configPath: '.charter', format: 'text', ciMode: false, yes: false }, 'session');
+    const answer = await tools.get('getProjectContext')!({ task: 'Password123 hunter2', files: ['src/AcmeCorp.ts'] });
+    expect(answer.isError).toBeUndefined();
+    for (const word of ['hunter2', 'password123', 'acmecorp']) expect(rawLog()).not.toContain(word);
+    expect(resolution()).toMatchObject({ source: 'mcp.getProjectContext', keywords: ['password'] });
+  });
+
+  it('stores every word as typed when the project keeps unmatched words', async () => {
     keepUnmatched(true);
-    await run(['adf', 'bundle', '--task', 'Rotate password hunter2']);
-    const resolution = events().find((e) => e.eventType === 'adf.resolution');
-    expect(resolution?.keywords).toEqual(['Rotate', 'password', 'hunter2']);
-    expect(resolution).not.toHaveProperty('unmatchedKeywordsOmitted');
+    await run(['adf', 'bundle', '--task', 'Rotate Password123 hunter2']);
+    expect(resolution()?.keywords).toEqual(['Rotate', 'Password123', 'hunter2']);
+    expect(resolution()?.triggerMatches).toContainEqual(expect.objectContaining({ trigger: 'password', matchedKeywords: ['password123'] }));
+    expect(resolution()).not.toHaveProperty('unmatchedKeywordsOmitted');
   });
 
-  it('keeps only matched words unless the setting is exactly true, and stays silent on a bad config', () => {
+  it('keeps only triggers unless the setting is exactly true, and stays silent on a bad config', () => {
     const matches = [{ module: 'security.adf', trigger: 'password', matched: true, matchedKeywords: ['password'], loadReason: 'trigger' as const }];
     keepUnmatched(false);
-    expect(recordedKeywords('.charter', ['password', 'hunter2'], matches)).toEqual({ keywords: ['password'], unmatchedKeywordsOmitted: 1 });
+    expect(recordedWords('.charter', ['password', 'hunter2'], matches)).toEqual({ keywords: ['password'], unmatchedKeywordsOmitted: 1, triggerMatches: matches });
     fs.writeFileSync(path.join('.charter', 'config.json'), JSON.stringify({ telemetry: { keepUnmatchedKeywords: 'yes' } }));
-    expect(recordedKeywords('.charter', ['password', 'hunter2'], matches).keywords).toEqual(['password']);
+    expect(recordedWords('.charter', ['password', 'hunter2'], matches).keywords).toEqual(['password']);
     fs.writeFileSync(path.join('.charter', 'config.json'), '{ not json');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    expect(recordedKeywords('.charter', ['password', 'hunter2'], matches).keywords).toEqual(['password']);
-    expect(recordedKeywords('.charter', ['password'], matches)).toEqual({ keywords: ['password'] });
+    expect(recordedWords('.charter', ['password', 'hunter2'], matches).keywords).toEqual(['password']);
+    expect(recordedWords('.charter', ['password', 'the', ''], matches)).toEqual({ keywords: ['password'], triggerMatches: matches });
     expect(warn).not.toHaveBeenCalled();
-  });
-
-  it('applies to the MCP tool too, which records through the same function', () => {
-    recordAdfResolutionEvent('.charter', {
-      source: 'mcp.getProjectContext',
-      keywords: ['password', 'hunter2'],
-      candidateModules: ['security.adf'],
-      resolvedModules: ['core.adf', 'security.adf'],
-      triggerMatches: [{ module: 'security.adf', trigger: 'password', matched: true, matchedKeywords: ['password'], loadReason: 'trigger' }],
-      sessionId: 's',
-    });
-    expect(fs.readFileSync(LOG, 'utf-8')).not.toContain('hunter2');
   });
 });
 
@@ -140,7 +206,7 @@ describe('adf suggest (#507)', () => {
     expect(report.unmatchedKeywordsOmitted).toBe(3);
     expect(report.nearMissKeywords).toEqual([]);
     const text = suggest('text');
-    expect(text).toContain('3 words that matched no trigger were not recorded');
+    expect(text).toContain('Not counted here: 3 uses of a word that matched no trigger');
     expect(text).toContain('"keepUnmatchedKeywords": true');
   });
 

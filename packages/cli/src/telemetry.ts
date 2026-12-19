@@ -2,17 +2,20 @@
  * CLI telemetry (local-first, append-only).
  *
  * Writes command execution metadata to .charter/telemetry/events.ndjson.
- * It stores no file contents and no flag values: a flag is stored by name
- * (`--flag=value` as `--flag`). ADF resolution events store the words of the
- * task, keywords and file names that matched a trigger; the others only when
- * `.charter/config.json` sets `telemetry.keepUnmatchedKeywords` (#507), since a
- * task can name a password or a customer.
+ * It stores no file contents and no free text from the command line: only the
+ * command, subcommand and flag names Charter defines (known-args.ts). ADF
+ * resolution events store the triggers the task, keywords and file names
+ * matched, not the words themselves; every word only when `.charter/config.json`
+ * sets `telemetry.keepUnmatchedKeywords` (#507), since a task can name a
+ * password or a customer.
  */
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { BundleResult, ConstraintStatus } from '@stackbilt/adf';
+import { STOPWORDS } from './commands/adf-manifest-register';
+import { KNOWN_COMMANDS, KNOWN_FLAGS, KNOWN_FORMATS, KNOWN_SUBCOMMANDS } from './known-args';
 
 export interface CliTelemetryEvent {
   version: 1;
@@ -43,12 +46,13 @@ export interface AdfResolutionEvent {
   sessionId: string | null;
   resolutionId: string;
   source: 'bundle' | 'context' | 'mcp.getProjectContext';
-  /** The words that matched a trigger; every word only with `telemetry.keepUnmatchedKeywords`. */
+  /** The triggers that were matched, lowercased; with `telemetry.keepUnmatchedKeywords`, every word as typed. */
   keywords: string[];
-  /** How many words matched no trigger and were left out (absent when none were). */
+  /** How many distinct words, not counting stopwords, matched no trigger and were left out (absent when none were). */
   unmatchedKeywordsOmitted?: number;
   candidateModules: string[];
   resolvedModules: string[];
+  /** `matchedKeywords` holds the trigger itself, not the word that matched it, unless `telemetry.keepUnmatchedKeywords`. */
   triggerMatches: BundleResult['triggerMatches'];
   tokenEstimate?: number;
 }
@@ -206,7 +210,7 @@ export function recordTelemetryEvent(configPath: string, input: RecordEventInput
       timestamp: new Date().toISOString(),
       commandPath: inferCommandPath(input.args),
       flags: extractFlagNames(input.args),
-      format: input.format,
+      format: KNOWN_FORMATS.has(input.format) ? input.format : 'unknown',
       ciMode: input.ciMode,
       durationMs: input.durationMs,
       exitCode: input.exitCode,
@@ -239,10 +243,9 @@ export function recordAdfResolutionEvent(configPath: string, input: RecordAdfRes
       sessionId: input.sessionId ?? getSessionId() ?? null,
       resolutionId: randomUUID(),
       source: input.source,
-      ...recordedKeywords(configPath, input.keywords, input.triggerMatches),
+      ...recordedWords(configPath, input.keywords, input.triggerMatches),
       candidateModules: input.candidateModules,
       resolvedModules: input.resolvedModules,
-      triggerMatches: input.triggerMatches,
       tokenEstimate: input.tokenEstimate,
     };
 
@@ -265,39 +268,49 @@ export function keepsUnmatchedKeywords(configPath: string): boolean {
   }
 }
 
-/** The words to store for a resolution: those that matched a trigger, unless the project keeps them all. */
-export function recordedKeywords(
+/**
+ * The words to store for a resolution. A trigger also matches a longer word that starts with it (`password`
+ * matches `Password123`), so a matched word can be a secret too: what is stored is the trigger, which the
+ * manifest already holds. Every word is stored as typed only when the project asks for it.
+ */
+export function recordedWords(
   configPath: string,
   keywords: string[],
   triggerMatches: BundleResult['triggerMatches'],
-): Pick<AdfResolutionEvent, 'keywords' | 'unmatchedKeywordsOmitted'> {
-  if (keepsUnmatchedKeywords(configPath)) return { keywords };
-  const matched = new Set(triggerMatches.flatMap((tm) => tm.matchedKeywords.map((k) => k.toLowerCase())));
-  const kept = keywords.filter((k) => matched.has(k.toLowerCase()));
-  const omitted = keywords.length - kept.length;
-  return omitted > 0 ? { keywords: kept, unmatchedKeywordsOmitted: omitted } : { keywords: kept };
+): Pick<AdfResolutionEvent, 'keywords' | 'unmatchedKeywordsOmitted' | 'triggerMatches'> {
+  if (keepsUnmatchedKeywords(configPath)) return { keywords, triggerMatches };
+  const matchedWords = new Set(triggerMatches.flatMap((tm) => tm.matchedKeywords.map((k) => k.toLowerCase())));
+  const omitted = new Set(keywords.map((k) => k.toLowerCase()).filter((k) => k !== '' && !matchedWords.has(k) && !STOPWORDS.has(k)));
+  const byTrigger = triggerMatches.map((tm) => ({
+    ...tm,
+    matchedKeywords: tm.matchedKeywords.length > 0 ? [tm.trigger.toLowerCase()] : [],
+  }));
+  return {
+    keywords: [...new Set(byTrigger.flatMap((tm) => tm.matchedKeywords))],
+    ...(omitted.size > 0 ? { unmatchedKeywordsOmitted: omitted.size } : {}),
+    triggerMatches: byTrigger,
+  };
 }
 
+/** The command given, as `command` or `command.subcommand`. A name Charter does not define is stored as `unknown` (#507). */
 export function inferCommandPath(args: string[]): string {
   if (args.length === 0 || args[0].startsWith('-')) {
     return 'quickstart';
   }
 
   const command = args[0];
-  if ((command === 'adf' || command === 'hook' || command === 'telemetry') && args[1] && !args[1].startsWith('-')) {
-    return `${command}.${args[1]}`;
+  if (!KNOWN_COMMANDS.has(command)) return 'unknown';
+  const subcommands = KNOWN_SUBCOMMANDS.get(command);
+  if (subcommands && args[1] && !args[1].startsWith('-')) {
+    return `${command}.${subcommands.has(args[1]) ? args[1] : 'unknown'}`;
   }
   return command;
 }
 
-/** The flags given, by name only: `--token=SECRET` is stored as `--token` (#507). */
+/**
+ * The flags given, by name only: `--format=json` is stored as `--format`. An argument that is not one of
+ * Charter's flags is left out, because it can be a value that starts with a dash (#507).
+ */
 export function extractFlagNames(args: string[]): string[] {
-  const flags: string[] = [];
-  for (const arg of args) {
-    if (arg.startsWith('-')) {
-      const equals = arg.indexOf('=');
-      flags.push(equals === -1 ? arg : arg.slice(0, equals));
-    }
-  }
-  return [...new Set(flags)];
+  return [...new Set(args.map((arg) => arg.split('=', 1)[0]).filter((name) => KNOWN_FLAGS.has(name)))];
 }

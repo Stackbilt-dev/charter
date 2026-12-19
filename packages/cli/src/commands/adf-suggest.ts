@@ -93,7 +93,8 @@ export interface SuggestReport {
   loadedButViolated: LoadedButViolatedFinding[];
   coOccurrenceCandidates: CoOccurrenceCandidate[];
   /**
-   * Words that matched no trigger and were not recorded (#507): only `telemetry.keepUnmatchedKeywords` in
+   * Words that matched no trigger and were not recorded (#507), counted once per resolution without stopwords,
+   * so one word in three tasks counts three times: only `telemetry.keepUnmatchedKeywords` in
    * `.charter/config.json` records them, and without them there are no near misses or co-occurrence candidates.
    */
   unmatchedKeywordsOmitted: number;
@@ -550,7 +551,7 @@ function printReport(report: SuggestReport): void {
   }
   if (report.unmatchedKeywordsOmitted > 0) {
     const n = report.unmatchedKeywordsOmitted;
-    console.log(`    ${n} word${n === 1 ? '' : 's'} that matched no trigger ${n === 1 ? 'was' : 'were'} not recorded, so ${n === 1 ? 'it is' : 'they are'} not counted here.`);
+    console.log(`    Not counted here: ${n} use${n === 1 ? '' : 's'} of a word that matched no trigger, because the words were not recorded.`);
     console.log('    To record them, set "telemetry": { "keepUnmatchedKeywords": true } in .charter/config.json.');
     console.log('    They are whatever was typed in a task, which can include a password or a name.');
   }
