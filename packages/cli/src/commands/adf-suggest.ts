@@ -31,11 +31,12 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { parseAdf, parseManifest, formatTriggerEntry } from '@stackbilt/adf';
+import { parseAdf, parseManifest, formatTriggerEntry, isKeywordMatch } from '@stackbilt/adf';
 import type { PatchOperation } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
+import { keepsUnmatchedKeywords } from '../telemetry';
 import type { AdfConstraintEvent, AdfResolutionEvent, CliTelemetryEvent } from '../telemetry';
 // Generic English function words filtered out of the near-miss keyword detector.
 // Without this, "the"/"a"/"and" dominate the report purely on frequency, drowning
@@ -130,7 +131,7 @@ export function adfSuggestCommand(options: CLIOptions, args: string[]): number {
       skippedCandidates: emitResult.skipped,
     }, null, 2));
   } else {
-    printReport(report);
+    printReport(report, keepsUnmatchedKeywords(options.configPath));
     printEmitOpsSection(emitResult, emitOpsFile);
   }
 
@@ -332,6 +333,7 @@ export function buildSuggestReport(
   const moduleOccurrences = new Map<string, number>();
   const moduleMatched = new Map<string, number>();
   const globallyMatchedKeywords = new Set<string>();
+  const firedTriggers = new Set<string>();
   const loadedModuleStats = new Map<string, LoadedModuleStats>();
   const keywordOccurrences = new Map<string, number>();
   const keywordCorrelatedFailures = new Map<string, number>();
@@ -374,6 +376,7 @@ export function buildSuggestReport(
       for (const kw of tm.matchedKeywords) {
         globallyMatchedKeywords.add(kw);
       }
+      if (tm.matchedKeywords.length > 0) firedTriggers.add(tm.trigger.toLowerCase());
     }
     for (const mod of modulesSeenThisEvent) {
       moduleOccurrences.set(mod, (moduleOccurrences.get(mod) ?? 0) + 1);
@@ -386,7 +389,12 @@ export function buildSuggestReport(
     }
   }
 
-  // Second pass: needs globallyMatchedKeywords fully populated first.
+  // An event stores the trigger, not the word that matched it, unless the project keeps every word (#507).
+  // So a word that an event with every word lists as unmatched, and that a trigger added later matches, is
+  // only known to be covered by comparing it with the triggers that fired.
+  const coveredByTrigger = (kw: string): boolean => globallyMatchedKeywords.has(kw) || [...firedTriggers].some((t) => isKeywordMatch(t, kw));
+
+  // Second pass: needs globallyMatchedKeywords and firedTriggers fully populated first.
   for (const res of resolutionEvents) {
     const failed = hasCorrelatedFailure(res, failedCommandEvents, windowMinutes);
 
@@ -409,7 +417,7 @@ export function buildSuggestReport(
       const kw = rawKw.toLowerCase();
       if (seenKeywordsThisEvent.has(kw)) continue;
       seenKeywordsThisEvent.add(kw);
-      if (globallyMatchedKeywords.has(kw) || STOPWORDS.has(kw)) continue;
+      if (STOPWORDS.has(kw) || coveredByTrigger(kw)) continue;
       keywordOccurrences.set(kw, (keywordOccurrences.get(kw) ?? 0) + 1);
       unmatchedKeywordsThisEvent.push(kw);
       if (failed) {
@@ -518,7 +526,7 @@ export function buildSuggestReport(
   };
 }
 
-function printReport(report: SuggestReport): void {
+function printReport(report: SuggestReport, keepsWords: boolean): void {
   console.log('');
   console.log('  charter adf suggest — diagnostics over ADF module resolution telemetry');
   console.log('');
@@ -552,8 +560,12 @@ function printReport(report: SuggestReport): void {
   if (report.unmatchedKeywordsOmitted > 0) {
     const n = report.unmatchedKeywordsOmitted;
     console.log(`    Not counted here: ${n} use${n === 1 ? '' : 's'} of a word that matched no trigger, because the words were not recorded.`);
-    console.log('    To record them, set "telemetry": { "keepUnmatchedKeywords": true } in .charter/config.json.');
-    console.log('    They are whatever was typed in a task, which can include a password or a name.');
+    if (keepsWords) {
+      console.log('    They were left out while "keepUnmatchedKeywords" was off. It is on now, so new tasks are recorded word for word.');
+    } else {
+      console.log('    To record them, set "telemetry": { "keepUnmatchedKeywords": true } in .charter/config.json.');
+      console.log('    They are whatever was typed in a task, which can include a password or a name.');
+    }
   }
   console.log('');
 

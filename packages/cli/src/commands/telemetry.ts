@@ -183,6 +183,7 @@ function printHelp(): void {
   console.log('  Notes:');
   console.log('    - Reads local events from .charter/telemetry/events.ndjson');
   console.log('    - Every command records its name, flag names (not their values), duration and exit code; no file contents');
+  console.log('    - CHARTER_SESSION_ID is stored as given, if it is set');
   console.log('    - adf bundle, adf context and charter serve also record which triggers the task, keywords and file names');
   console.log('      matched; the words themselves only with "telemetry": { "keepUnmatchedKeywords": true }');
   console.log('      in .charter/config.json (adf suggest needs them to find missing triggers)');

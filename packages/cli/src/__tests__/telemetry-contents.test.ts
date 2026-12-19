@@ -24,7 +24,7 @@ const MANIFEST = `ADF: 0.1
   - core.adf
 
 📂 ON_DEMAND:
-  - security.adf (Triggers on: password, rotate)
+  - security.adf (Triggers on: password, Rotate)
 `;
 
 const MODULE = `ADF: 0.1
@@ -112,12 +112,29 @@ describe('known-args.ts', () => {
   const read = (file: string): string => fs.readFileSync(path.join(src, file), 'utf-8');
   const all = (text: string, pattern: RegExp): string[] => [...new Set([...text.matchAll(pattern)].map((m) => m[1]))].sort();
 
-  it('has every flag the code parses, and no other', () => {
-    const files = ['index.ts', 'flags.ts', ...fs.readdirSync(path.join(src, 'commands')).map((f) => `commands/${f}`)].filter((f) => f.endsWith('.ts'));
-    const parsed = all(files.map(read).join('\n'), /(?:getFlag(?:Values)?\(\s*[\w.]+,\s*|\.(?:includes|indexOf)\(\s*|[!=]==\s*)'(--?[a-zA-Z][\w-]*)'/g)
-      .filter((flag) => flag !== '--no-frozen-lockfile'); // pnpm's, looked for in a warning
-    expect(parsed.length).toBeGreaterThan(80);
-    expect([...KNOWN_FLAGS].sort()).toEqual(parsed);
+  // Flags Charter passes to other programs (git, gh, npm, pnpm, sh), or names in a message.
+  const FOREIGN_FLAGS = new Set([
+    '--abbrev-ref', '--bool', '--branch', '--cached', '--count', '--error-unmatch', '--exclude-standard', '--first-parent',
+    '--get', '--git-dir', '--git-path', '--icase-pathspecs', '--is-inside-work-tree', '--json', '--limit', '--name-only',
+    '--no', '--no-frozen-lockfile', '--no-index', '--no-merges', '--non-matching', '--oneline', '--others', '--short',
+    '--show-cdup', '--show-prefix', '--show-toplevel', '--state', '--stdin', '--verify', '-n', '-q', '-z',
+  ]);
+  const sources = (dir: string): string[] => fs.readdirSync(path.join(src, dir), { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory() ? (entry.name === '__tests__' ? [] : sources(`${dir}${entry.name}/`)) : entry.name.endsWith('.ts') ? [`${dir}${entry.name}`] : []);
+  const code = (): string => sources('').filter((file) => file !== 'known-args.ts').map(read).join('\n');
+
+  it('has every flag written in the source, however it is parsed, and no other', () => {
+    const written = all(code(), /['"](--?[a-zA-Z][\w-]*)=?['"]/g);
+    expect(written.length).toBeGreaterThan(100);
+    // A flag listed as missing is new: add it to KNOWN_FLAGS if a user can give it to Charter, else to FOREIGN_FLAGS.
+    expect(written.filter((flag) => !KNOWN_FLAGS.has(flag) && !FOREIGN_FLAGS.has(flag))).toEqual([]);
+    expect([...KNOWN_FLAGS, ...FOREIGN_FLAGS].filter((flag) => !written.includes(flag))).toEqual([]);
+  });
+
+  it('does not count a flag the code parses as another program\'s', () => {
+    const parsed = all(code(), /(?:getFlag(?:Values)?\(\s*[\w.]+,\s*|\bargs\.(?:includes|indexOf)\(\s*)['"](--?[a-zA-Z][\w-]*)['"]/g);
+    expect(parsed.length).toBeGreaterThan(70);
+    expect(parsed.filter((flag) => FOREIGN_FLAGS.has(flag) || !KNOWN_FLAGS.has(flag))).toEqual([]);
   });
 
   it('has every flag the help text names', () => {
@@ -150,7 +167,7 @@ describe('task words (#507)', () => {
     expect(resolution()?.unmatchedKeywordsOmitted).toBe(1); // "use"
     expect(resolution()?.triggerMatches).toEqual([
       { module: 'security.adf', trigger: 'password', matched: true, matchedKeywords: ['password'], loadReason: 'trigger' },
-      { module: 'security.adf', trigger: 'rotate', matched: false, matchedKeywords: [], loadReason: 'trigger' },
+      { module: 'security.adf', trigger: 'Rotate', matched: false, matchedKeywords: [], loadReason: 'trigger' },
     ]);
   });
 
@@ -208,6 +225,33 @@ describe('adf suggest (#507)', () => {
     const text = suggest('text');
     expect(text).toContain('Not counted here: 3 uses of a word that matched no trigger');
     expect(text).toContain('"keepUnmatchedKeywords": true');
+  });
+
+  it('does not count a word that a capitalized trigger matched as unmatched', async () => {
+    for (let i = 0; i < 3; i++) await run(['adf', 'bundle', '--task', 'rotate']);
+    expect(resolution()?.keywords).toEqual(['rotate']);
+    expect(JSON.parse(suggest('json'))).toMatchObject({ nearMissKeywords: [], unmatchedKeywordsOmitted: 0 });
+  });
+
+  it('does not report an old unmatched word that a trigger added since matches', async () => {
+    keepUnmatched(true);
+    for (let i = 0; i < 3; i++) await run(['adf', 'bundle', '--task', 'password invoices widget']);
+    expect((JSON.parse(suggest('json')) as { nearMissKeywords: Array<{ keyword: string }> }).nearMissKeywords.map((f) => f.keyword)).toEqual(['invoices', 'widget']);
+    keepUnmatched(false);
+    fs.writeFileSync(path.join('.ai', 'manifest.adf'), MANIFEST.replace('password,', 'password, Invoice,'));
+    await run(['adf', 'bundle', '--task', 'password invoices widget']);
+    const report = JSON.parse(suggest('json')) as { nearMissKeywords: Array<{ keyword: string }>; coOccurrenceCandidates: Array<{ keyword: string }> };
+    expect(report.nearMissKeywords.map((f) => f.keyword)).toEqual(['widget']);
+    expect(report.coOccurrenceCandidates.map((c) => c.keyword)).toEqual(['widget']);
+  });
+
+  it('does not tell a project that keeps the words to turn that on', async () => {
+    await run(['adf', 'bundle', '--task', 'rotate widget']);
+    keepUnmatched(true);
+    const text = suggest('text');
+    expect(text).toContain('Not counted here: 1 use of a word');
+    expect(text).toContain('left out while "keepUnmatchedKeywords" was off');
+    expect(text).not.toContain('To record them');
   });
 
   it('finds the missing trigger once the project keeps unmatched words', async () => {

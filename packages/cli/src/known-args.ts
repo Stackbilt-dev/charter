@@ -3,7 +3,9 @@
  * telemetry log may store (#507). Anything else is free text. `--task "- rotate key hunter2"` has a value
  * that looks like a flag, and `charter hunter2` a secret where the command goes.
  *
- * telemetry-contents.test.ts fails when the code parses a flag, or dispatches a command, that is missing here.
+ * A name missing here is left out of the log, or stored as `unknown`. telemetry-contents.test.ts looks for that:
+ * it compares the commands with the ones dispatched, and fails on a quoted '--flag' in the source that is
+ * neither listed here nor in its list of other programs' flags. It reads text, so a flag built at run time escapes it.
  */
 
 export const KNOWN_COMMANDS: ReadonlySet<string> = new Set([

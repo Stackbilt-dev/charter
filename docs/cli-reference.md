@@ -400,6 +400,8 @@ names:
 - every command records its name, flag names, output format, duration and exit code. Only names that Charter defines are
   stored: any other flag value, an unknown flag and any other argument are left out, and an unknown command or format is
   stored as `unknown`;
+- every event also stores the value of the environment variable `CHARTER_SESSION_ID` as given, if it is set, so that the
+  events of one session can be joined. Do not put anything secret in it;
 - `adf bundle`, `adf context` and the `charter serve` tool `getProjectContext` also record which triggers the task or
   keywords, and the file names, matched, and how many words matched none (`unmatchedKeywordsOmitted`: distinct words,
   without words like "the" and "for"). The trigger is stored, not the word that matched it, because `Password123` matches
@@ -407,8 +409,9 @@ names:
   `.charter/config.json`. `charter adf suggest` needs the words to find missing triggers; they can include a password or a
   name.
 
-Up to 3.0.1, every word was recorded, and so was any argument that starts with a dash, such as `--flag=value`. To clear what an older version recorded, delete
-`.charter/telemetry/events.ndjson`; if it was committed, remove it from git too (`charter doctor` reports that).
+Up to 3.0.1, every word was recorded, and so was any argument that starts with a dash, such as `--flag=value`. To clear
+what an older version recorded, delete `.charter/telemetry/events.ndjson`; if it was committed, remove it from git too
+(`charter doctor` reports that).
 
 ```bash
 npx charter telemetry report                  # default: last 7d

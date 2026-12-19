@@ -3,7 +3,8 @@
  *
  * Writes command execution metadata to .charter/telemetry/events.ndjson.
  * It stores no file contents and no free text from the command line: only the
- * command, subcommand and flag names Charter defines (known-args.ts). ADF
+ * command, subcommand and flag names Charter defines (known-args.ts). From the
+ * environment it stores CHARTER_SESSION_ID, as given. ADF
  * resolution events store the triggers the task, keywords and file names
  * matched, not the words themselves; every word only when `.charter/config.json`
  * sets `telemetry.keepUnmatchedKeywords` (#507), since a task can name a
