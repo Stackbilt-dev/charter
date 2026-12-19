@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { detectRepoConfig } from '../detect';
-import { patchFloatingActionPins } from '../patch';
+import { isResolvableActionRef, patchFloatingActionPins } from '../patch';
 import { generateCallerWorkflow, generateCharterConfigPatch } from '../generate';
 import { applyPolicies, PolicyGovernanceGate } from '../index';
 
@@ -23,19 +23,27 @@ function makeTempRepo(files: Record<string, string>): string {
 
 const FAKE_SHA = 'a'.repeat(40);
 
-// Mock child_process.exec so tests never hit GitHub.
+// Mock child_process.execFile so tests never hit GitHub, and record every call.
 // Returns a line for each ref type so both tag (@vN) and branch (@main) lookups resolve.
+const gitCalls = vi.hoisted(() => [] as Array<{ file: string; args: string[]; opts: Record<string, unknown> }>);
 vi.mock('node:child_process', () => ({
-  exec: (
-    cmd: string,
-    _opts: unknown,
+  execFile: (
+    file: string,
+    args: string[],
+    opts: Record<string, unknown>,
     cb: (err: null, stdout: string) => void,
   ) => {
-    const tagM = cmd.match(/"refs\/tags\/([^"^]+)"/);
-    const branchM = cmd.match(/"refs\/heads\/([^"]+)"/);
+    gitCalls.push({ file, args, opts });
+    // Answer only the one command Charter should run; anything else fails, as real git would.
+    if (file !== 'git' || args[0] !== 'ls-remote' || !/^https:\/\/github\.com\/[^/]+\/[^/]+$/.test(args[1] ?? '')) {
+      (cb as unknown as (err: Error, stdout: string) => void)(new Error(`unexpected command: ${file} ${args.join(' ')}`), '');
+      return;
+    }
+    const tag = args.find((a) => a.startsWith('refs/tags/') && !a.endsWith('^{}'))?.slice('refs/tags/'.length);
+    const branch = args.find((a) => a.startsWith('refs/heads/'))?.slice('refs/heads/'.length);
     const lines: string[] = [];
-    if (tagM) lines.push(`${FAKE_SHA}\trefs/tags/${tagM[1]}`);
-    if (branchM) lines.push(`${FAKE_SHA}\trefs/heads/${branchM[1]}`);
+    if (tag) lines.push(`${FAKE_SHA}\trefs/tags/${tag}`);
+    if (branch) lines.push(`${FAKE_SHA}\trefs/heads/${branch}`);
     cb(null, (lines.length ? lines.join('\n') : `${FAKE_SHA}\trefs/tags/v4`) + '\n');
   },
 }));
@@ -136,6 +144,74 @@ describe('patchFloatingActionPins', () => {
     ].join('\n');
     const { replacements } = await patchFloatingActionPins(content);
     expect(replacements).toHaveLength(0);
+  });
+
+  it('runs git with an argument list, never a shell command', async () => {
+    gitCalls.length = 0;
+    await patchFloatingActionPins(`  - uses: actions/checkout@v4\n`);
+    expect(gitCalls).toEqual([{
+      file: 'git',
+      args: ['ls-remote', 'https://github.com/actions/checkout', 'refs/tags/v4', 'refs/tags/v4^{}', 'refs/heads/v4'],
+      opts: expect.not.objectContaining({ shell: expect.anything() }),
+    }]);
+  });
+
+  // GHSA-6pg6-263j-q9vp: the repository being stamped must not configure the lookup.
+  it('runs git outside the repository, with prompts off and no repository variables', async () => {
+    const saved = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE };
+    process.env.GIT_DIR = path.join(os.tmpdir(), 'some-repo', '.git');
+    process.env.GIT_WORK_TREE = path.join(os.tmpdir(), 'some-repo');
+    try {
+      gitCalls.length = 0;
+      await patchFloatingActionPins(`  - uses: actions/checkout@v4\n`);
+      expect(gitCalls).toHaveLength(1);
+      const { opts } = gitCalls[0];
+      expect(opts.cwd).toBe(os.tmpdir());
+      const env = opts.env as Record<string, string | undefined>;
+      expect(env.GIT_TERMINAL_PROMPT).toBe('0');
+      expect(env.GCM_INTERACTIVE).toBe('never');
+      expect(Object.keys(env).filter((k) => /^GIT_(DIR|WORK_TREE)$/i.test(k))).toEqual([]);
+      expect(env.PATH ?? env.Path).toBe(process.env.PATH);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+    }
+  });
+
+  // GHSA-6pg6-263j-q9vp: the action and tag come from the repository's own workflow files.
+  it.each([
+    ['tag', 'actions/checkout@v4";echo${IFS}INJECTED>/tmp/x;"'],
+    ['tag', 'actions/checkout@v4$(id)'],
+    ['tag', 'actions/checkout@`id`'],
+    ['tag', 'actions/checkout@v4|calc'],
+    ['tag', 'actions/checkout@v4&calc'],
+    ['tag', 'actions/checkout@-v4'],
+    ['tag', 'actions/checkout@v4/../../x'],
+    ['action', 'actions/check"out;calc;"@v4'],
+    ['action', 'actions/$(id)@v4'],
+    ['action', 'actions/../../evil@v4'],
+    ['action', '-u/x@v4'],
+  ])('leaves a line whose %s is not a plain name unchanged, and never calls git for it: %s', async (_part, uses) => {
+    gitCalls.length = 0;
+    const content = `steps:\n  - uses: ${uses}\n`;
+    const { patched, replacements } = await patchFloatingActionPins(content);
+    expect(replacements).toHaveLength(0);
+    expect(patched).toBe(content);
+    expect(gitCalls).toEqual([]);
+  });
+
+  it.each([
+    ['actions/checkout', 'v4', true],
+    ['actions/setup-node', 'v4.1.0', true],
+    ['github/codeql-action/init', 'v3', true],
+    ['some-org/repo.name_x', 'release/2024-01+build', true],
+    ['actions/checkout', 'v4"', false],
+    ['actions', 'v4', false],
+    ['-org/repo', 'v4', false],
+    ['actions/checkout', '', false],
+  ])('isResolvableActionRef(%s, %s) → %s', (action, tag, expected) => {
+    expect(isResolvableActionRef(action, tag)).toBe(expected);
   });
 });
 
