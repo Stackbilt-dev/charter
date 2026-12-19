@@ -556,7 +556,7 @@ npx charter adf fmt .ai/core.adf --write   # reformat in-place
 npx charter adf fmt .ai/core.adf --check   # CI: exit 1 if not canonical
 ```
 
-A module that `adf fmt --write`, `adf patch`, `adf tidy` or `adf migrate` has just written passes `--check`.
+A module that `adf fmt --write`, `adf patch`, `adf tidy` or `adf migrate` has just written passes `--check`, unless `adf patch` added a section whose header cannot be read back. Use an uppercase key, such as `SETUP NOTES`, and an emoji that is one code point: not a flag, a keycap, or one with a skin tone or joined parts. `adf fmt --write` adds a section with any other header to the one above it, or drops it if it comes first.
 
 ### charter adf patch
 

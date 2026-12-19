@@ -33,7 +33,11 @@ export const STANDARD_DECORATIONS: Record<string, string> = {
 export function canonicalDecoration(key: string, decoration: string): string {
   const standard = Object.prototype.hasOwnProperty.call(STANDARD_DECORATIONS, key) ? STANDARD_DECORATIONS[key] : undefined;
   const bare = (d: string): string => d.replace(/\u{FE0F}/gu, '');
-  return standard !== undefined && bare(standard) === bare(decoration) ? standard : decoration.replace(/\u{FE0F}+$/u, '');
+  if (standard !== undefined && bare(standard) === bare(decoration)) return standard;
+  // A loop: /\u{FE0F}+$/ is quadratic on a long run that something else follows.
+  let end = decoration.length;
+  while (end > 0 && decoration[end - 1] === '\u{FE0F}') end--;
+  return decoration.slice(0, end);
 }
 
 export const CANONICAL_KEY_ORDER: string[] = [

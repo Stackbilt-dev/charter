@@ -36,7 +36,9 @@ describe('formatAdf is a fixed point', () => {
   it('for a line break in a map key or a metric unit, whose later lines stay in the section', () => {
     for (const content of [
       { type: 'map', entries: [{ key: 'A\r\nB', value: 'x' }] },
+      { type: 'map', entries: [{ key: 'A\rB', value: 'x' }] },
       { type: 'metric', entries: [{ key: 'loc', value: 1, ceiling: 2, unit: 'l\nM: 1' }] },
+      { type: 'metric', entries: [{ key: 'loc', value: 1, ceiling: 2, unit: 'l\rM: 1' }] },
     ] satisfies AdfContent[]) {
       const once = formatAdf(context(content));
       expect(parseAdf(once).sections.map(s => s.key)).toEqual(['CONTEXT']);
@@ -61,9 +63,20 @@ describe('formatAdf is a fixed point', () => {
     expect(reformat(once)).toBe(once);
   });
 
-  it('writes a section whose key the parser cannot read as given, rather than dropping it', () => {
-    const doc: AdfDocument = { version: '0.1', sections: [{ key: 'notes', decoration: null, content: { type: 'list', items: ['keep me'] } }] };
-    expect(formatAdf(doc)).toBe('ADF: 0.1\n\nnotes:\n  - keep me\n');
+  // Read back, part of each of these would be gone.
+  it.each<[string, string, string | null, string]>([
+    ['a key the parser cannot read', 'notes', null, 'notes:'],
+    ['a key that reads back as another key', 'X\nY', null, 'X\nY:'],
+    ['a header that reads back as several, the first with the same key', 'CONTEXT', 'CONTEXT:\nRULES: b\n\u{26A0}', 'CONTEXT:\nRULES: b\n\u{26A0} CONTEXT:'],
+  ])('writes a section with %s as given', (_name, key, decoration, header) => {
+    const doc: AdfDocument = { version: '0.1', sections: [{ key, decoration, content: { type: 'list', items: ['keep me'] } }] };
+    expect(formatAdf(doc)).toBe(`ADF: 0.1\n\n${header}\n  - keep me\n`);
+  });
+
+  it('gives a section with an empty decoration the standard one, as it reads back', () => {
+    const once = formatAdf(context({ type: 'list', items: ['x'] }, { decoration: '' }));
+    expect(once).toBe('ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  - x\n');
+    expect(reformat(once)).toBe(once);
   });
 
   it('does not change the document it is given', () => {
@@ -150,5 +163,11 @@ describe('parseAdf and formatAdf take linear time', () => {
     expect(parseAdf(run).sections).toHaveLength(1);
     expect(parseAdf(each).sections).toHaveLength(1);
     expect(Date.now() - start).toBeLessThan(5000); // was over 30 s
+  });
+
+  it('on a long run of U+FE0F in a decoration', () => {
+    const start = Date.now();
+    formatAdf(context({ type: 'list', items: ['x'] }, { decoration: `${'\u{FE0F}'.repeat(200_000)}x` }));
+    expect(Date.now() - start).toBeLessThan(2000); // a regular expression took about 20 s
   });
 });
