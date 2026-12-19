@@ -4,6 +4,8 @@
  * charter CLI entrypoint
  */
 
+// First, before any module that might start a program: see program-search.ts.
+import './program-search';
 import { CLIError, EXIT_CODE, run } from './index';
 
 run(process.argv.slice(2))
