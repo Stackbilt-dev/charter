@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { COPILOT_INSTRUCTIONS_FILE, copilotPointer, isGithubCopilotFile, isProtectedCopilotAlias } from './copilot-pointer';
 import {
   parseAdf,
+  formatAdf,
   applyPatches,
   parseManifest,
   parseMarkdownSections,
@@ -22,7 +23,7 @@ import type { AdfDocument, PatchOperation, MigrationItem, MigrationPlan, Trigger
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
-import { formatAdfCanonical, formatItemForAdf, stayItemText, unseen } from './code-block-text';
+import { formatItemForAdf, stayItemText, unseen } from './code-block-text';
 import { POINTER_CLAUDE_MD_HYBRID, pointerTemplateFor } from './pointer-templates';
 import { withoutPreflightLines } from './preflight-block';
 import {
@@ -521,7 +522,7 @@ function applyMigrationToModule(
     }
   }
 
-  fs.writeFileSync(modulePath, formatAdfCanonical(doc));
+  fs.writeFileSync(modulePath, formatAdf(doc));
 }
 
 // ============================================================================

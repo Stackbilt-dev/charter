@@ -166,7 +166,7 @@ describe('formatAdf indents the later lines of a list item', () => {
     expect(reformat(once)).toBe(once);
   });
 
-  it('after adf patch or the MCP patch tool adds a bullet to a text section or a map', () => {
+  it('after adf patch adds a bullet to a text section or a map', () => {
     const text = parseAdf('ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  The repo is a pnpm workspace.\n  IMPORTANT: run the full suite.\n\n\u{1F9E0} STATE:\n  CURRENT: Active\n');
     const patched = formatAdf(applyPatches(text, [
       { op: 'ADD_BULLET', section: 'CONTEXT', value: 'The build uses tsc.' },
@@ -182,11 +182,10 @@ describe('formatAdf indents the later lines of a list item', () => {
   it('always, so an item reads back exactly as written, indent and all', () => {
     for (const item of ['```sh\n    make deploy\n\n    ```', 'Run this:\n    if x:\n        deploy()\n    cleanup()', 'a\n  b\nc']) {
       const once = doc(['First', item]);
-      expect(once).toContain(`  - ${item.replace(/\n(?=.)/g, '\n  ')}\n`);
+      // Every later line is two spaces in, a blank one too, as a text section writes it (#499)
+      expect(once).toContain(`  - ${item.replace(/\n/g, '\n  ')}\n`);
       expect(parseAdf(once).sections[0].content).toEqual({ type: 'text', value: `- First\n- ${item}` });
-      // Read back it is a text section: the same lines, a blank one written as two spaces
-      expect(reformat(once)).toBe(once.replace('deploy\n\n', 'deploy\n  \n'));
-      expect(reformat(reformat(once))).toBe(reformat(once));
+      expect(reformat(once)).toBe(once);
     }
   });
 

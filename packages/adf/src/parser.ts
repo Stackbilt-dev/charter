@@ -11,10 +11,12 @@ import { AdfParseError } from './errors';
 // Matches section headers: optional emoji + uppercase key (including words): optional inline value
 // Optional weight annotation: [load-bearing] or [advisory]
 // Emoji is any Emoji_Presentation or Extended_Pictographic codepoint
-const SECTION_HEADER_RE = /^(?:(\p{Emoji_Presentation}|\p{Extended_Pictographic})\uFE0F*\s+)?([A-Z][A-Z0-9_]*(?:[ \t]+[A-Z0-9_]+)*)\s*(?:\[(load-bearing|advisory)\]\s*)?:\s*(.*)$/u;
+// The s flag, here and below: a line can hold U+2028 or U+2029, which `.` does not match without it, so a
+// header with one in its text was not read as a header and the section was lost on the next rewrite (#499).
+const SECTION_HEADER_RE = /^(?:(\p{Emoji_Presentation}|\p{Extended_Pictographic})\uFE0F*\s+)?([A-Z][A-Z0-9_]*(?:[ \t]+[A-Z0-9_]+)*)\s*(?:\[(load-bearing|advisory)\]\s*)?:\s*(.*)$/su;
 const VERSION_RE = /^ADF\s*:\s*(.+)$/i;
-const LIST_ITEM_RE = /^\s*-\s+(.*)$/;
-const MAP_ENTRY_RE = /^\s*([A-Z][A-Z0-9_]*)\s*:\s*(.*)$/;
+const LIST_ITEM_RE = /^\s*-\s+(.*)$/s;
+const MAP_ENTRY_RE = /^\s*([A-Z][A-Z0-9_]*)\s*:\s*(.*)$/s;
 const METRIC_ENTRY_RE = /^\s*([a-z][a-z0-9_]*)\s*:\s*(-?[\d.]+)\s*\/\s*(-?[\d.]+)\s*\[([^\]]+)\]\s*$/;
 
 export function parseAdf(input: string): AdfDocument {
@@ -65,6 +67,14 @@ function parseSections(lines: string[], startIndex: number): AdfSection[] {
   const rawSections: RawSection[] = [];
   let current: RawSection | null = null;
 
+  // The next line after each one that is not blank. Looked up from the end, once, since a search from every
+  // blank line is quadratic (#499).
+  const nextNonBlank: Array<string | undefined> = new Array(lines.length);
+  for (let i = lines.length - 1, next: string | undefined; i >= startIndex; i--) {
+    nextNonBlank[i] = next;
+    if (lines[i].trim() !== '') next = lines[i];
+  }
+
   for (let i = startIndex; i < lines.length; i++) {
     const line = lines[i];
 
@@ -92,12 +102,12 @@ function parseSections(lines: string[], startIndex: number): AdfSection[] {
     if (current !== null) {
       if (line.trim() === '') {
         // Blank line: could be section separator. Peek ahead to decide.
-        const nextNonBlank = lines.slice(i + 1).find(l => l.trim() !== '');
-        if (nextNonBlank && SECTION_HEADER_RE.test(nextNonBlank)) {
+        const next = nextNonBlank[i];
+        if (next && SECTION_HEADER_RE.test(next)) {
           // Next non-blank is a header — this blank line ends the current section
           rawSections.push(current);
           current = null;
-        } else if (nextNonBlank) {
+        } else if (next) {
           // Next non-blank is indented content — keep blank in body
           current.bodyLines.push('');
         } else {

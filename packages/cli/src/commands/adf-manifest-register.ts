@@ -338,7 +338,7 @@ const SECTION_DECORATION: Record<LoadPolicy, string> = { DEFAULT_LOAD: '\u{1F4E6
 
 // Same header/version grammar as @stackbilt/adf's parser, so the text edit finds
 // exactly the sections parseAdf sees.
-const SECTION_HEADER_RE = /^(?:(\p{Emoji_Presentation}|\p{Extended_Pictographic})️?\s+)?([A-Z][A-Z0-9_]*)\s*(?:\[(load-bearing|advisory)\]\s*)?:\s*(.*)$/u;
+const SECTION_HEADER_RE = /^(?:(\p{Emoji_Presentation}|\p{Extended_Pictographic})️?\s+)?([A-Z][A-Z0-9_]*)\s*(?:\[(load-bearing|advisory)\]\s*)?:\s*(.*)$/su;
 const VERSION_RE = /^ADF\s*:\s*(.+)$/i;
 const LIST_ITEM_PREFIX_RE = /^(\s*-\s+)\S/;
 
