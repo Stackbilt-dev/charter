@@ -212,7 +212,7 @@ export function resolveModules(manifest: Manifest, taskKeywords: string[]): stri
 
 /**
  * Check if a single trigger matches a single keyword via exact or prefix stemming.
- * Prefix match requires minimum 4 chars and >=66% length ratio.
+ * Prefix match requires minimum 4 chars and >=66% length ratio. Both must already be lowercase.
  */
 export function isKeywordMatch(trigger: string, keyword: string): boolean {
   if (keyword === trigger) return true;

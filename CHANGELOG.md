@@ -6,6 +6,10 @@ The format is based on Keep a Changelog and follows Semantic Versioning.
 
 ## [Unreleased]
 
+### Security
+
+- **The local telemetry log no longer stores flag values or task words** ([#507](https://github.com/Stackbilt-dev/charter/issues/507)). `.charter/telemetry/events.ndjson` kept every argument that starts with a dash whole (`--token=SECRET`, or the value in `--task "- rotate key SECRET"`), an unknown command or `--format` value, and every word of an `adf bundle --task`, `adf context --keywords` or `--files`, or MCP `getProjectContext` task, so a password or token typed there was stored. A command event now holds only command, subcommand, flag and format names that Charter defines; an unknown command, subcommand or format is stored as `unknown`, and any other argument is left out. (`CHARTER_SESSION_ID` is still stored as given, if it is set.) A resolution event holds the triggers that were matched, not the words (`Password123` matches the trigger `password`), and `unmatchedKeywordsOmitted` counts the distinct words that matched none. `charter adf suggest` needs the words to find missing triggers; set `"telemetry": { "keepUnmatchedKeywords": true }` in `.charter/config.json` to record every word as typed again. Without it, the report says how many were left out. The log never left the machine, but words already in it stay until you delete `.charter/telemetry/events.ndjson`. If it was committed (`charter doctor` reports this), remove it from git and treat anything secret typed into a task or flag as exposed to everyone who can read the history.
+
 ## [3.0.1] - 2026-12-19
 
 ### Security

@@ -131,6 +131,17 @@ describe('buildSuggestReport', () => {
     expect(report.nearMissKeywords.find((f) => f.keyword === 'audit')).toBeUndefined();
   });
 
+  it('excludes a word that a trigger which fired elsewhere matches, but not one whose trigger never fired', () => {
+    const words = () => resolutionEvent({ keywords: ['invoices'], triggerMatches: [] });
+    const later = (fired: boolean) => resolutionEvent({
+      keywords: fired ? ['invoice'] : [],
+      triggerMatches: [{ module: 'billing.adf', trigger: 'Invoice', matched: fired, matchedKeywords: fired ? ['invoice'] : [], loadReason: 'trigger' }],
+    });
+    const nearMisses = (fired: boolean) => buildSuggestReport([words(), words(), words(), later(fired)], [], 3, 60, 'events.ndjson').nearMissKeywords.map((f) => f.keyword);
+    expect(nearMisses(true)).toEqual([]);
+    expect(nearMisses(false)).toEqual(['invoices']);
+  });
+
   it('joins a resolution to a same-session failing command and counts it as a correlated failure', () => {
     const now = new Date();
     const res = resolutionEvent({
