@@ -2,9 +2,11 @@
  * CLI telemetry (local-first, append-only).
  *
  * Writes command execution metadata to .charter/telemetry/events.ndjson.
- * It stores no file contents, but it does store flags as typed (a
- * `--flag=value` keeps its value) and, for ADF resolution events, the
- * distinct words of the task or keywords and of the requested file names.
+ * It stores no file contents and no flag values: a flag is stored by name
+ * (`--flag=value` as `--flag`). ADF resolution events store the words of the
+ * task, keywords and file names that matched a trigger; the others only when
+ * `.charter/config.json` sets `telemetry.keepUnmatchedKeywords` (#507), since a
+ * task can name a password or a customer.
  */
 
 import * as fs from 'node:fs';
@@ -41,7 +43,10 @@ export interface AdfResolutionEvent {
   sessionId: string | null;
   resolutionId: string;
   source: 'bundle' | 'context' | 'mcp.getProjectContext';
+  /** The words that matched a trigger; every word only with `telemetry.keepUnmatchedKeywords`. */
   keywords: string[];
+  /** How many words matched no trigger and were left out (absent when none were). */
+  unmatchedKeywordsOmitted?: number;
   candidateModules: string[];
   resolvedModules: string[];
   triggerMatches: BundleResult['triggerMatches'];
@@ -234,7 +239,7 @@ export function recordAdfResolutionEvent(configPath: string, input: RecordAdfRes
       sessionId: input.sessionId ?? getSessionId() ?? null,
       resolutionId: randomUUID(),
       source: input.source,
-      keywords: input.keywords,
+      ...recordedKeywords(configPath, input.keywords, input.triggerMatches),
       candidateModules: input.candidateModules,
       resolvedModules: input.resolvedModules,
       triggerMatches: input.triggerMatches,
@@ -245,6 +250,32 @@ export function recordAdfResolutionEvent(configPath: string, input: RecordAdfRes
   } catch {
     // Telemetry is best-effort and must never block command execution.
   }
+}
+
+/**
+ * Whether `<configPath>/config.json` sets `telemetry.keepUnmatchedKeywords` to true. Read here, not with
+ * loadConfig, which warns on a bad file: `charter serve` speaks MCP on stdout and telemetry must stay silent.
+ */
+export function keepsUnmatchedKeywords(configPath: string): boolean {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(configPath, 'config.json'), 'utf-8')) as { telemetry?: { keepUnmatchedKeywords?: unknown } };
+    return parsed?.telemetry?.keepUnmatchedKeywords === true;
+  } catch {
+    return false;
+  }
+}
+
+/** The words to store for a resolution: those that matched a trigger, unless the project keeps them all. */
+export function recordedKeywords(
+  configPath: string,
+  keywords: string[],
+  triggerMatches: BundleResult['triggerMatches'],
+): Pick<AdfResolutionEvent, 'keywords' | 'unmatchedKeywordsOmitted'> {
+  if (keepsUnmatchedKeywords(configPath)) return { keywords };
+  const matched = new Set(triggerMatches.flatMap((tm) => tm.matchedKeywords.map((k) => k.toLowerCase())));
+  const kept = keywords.filter((k) => matched.has(k.toLowerCase()));
+  const omitted = keywords.length - kept.length;
+  return omitted > 0 ? { keywords: kept, unmatchedKeywordsOmitted: omitted } : { keywords: kept };
 }
 
 export function inferCommandPath(args: string[]): string {
@@ -259,11 +290,13 @@ export function inferCommandPath(args: string[]): string {
   return command;
 }
 
-function extractFlagNames(args: string[]): string[] {
+/** The flags given, by name only: `--token=SECRET` is stored as `--token` (#507). */
+export function extractFlagNames(args: string[]): string[] {
   const flags: string[] = [];
   for (const arg of args) {
     if (arg.startsWith('-')) {
-      flags.push(arg);
+      const equals = arg.indexOf('=');
+      flags.push(equals === -1 ? arg : arg.slice(0, equals));
     }
   }
   return [...new Set(flags)];

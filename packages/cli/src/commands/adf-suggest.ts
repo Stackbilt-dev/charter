@@ -92,6 +92,11 @@ export interface SuggestReport {
   nearMissKeywords: NearMissKeywordFinding[];
   loadedButViolated: LoadedButViolatedFinding[];
   coOccurrenceCandidates: CoOccurrenceCandidate[];
+  /**
+   * Words that matched no trigger and were not recorded (#507): only `telemetry.keepUnmatchedKeywords` in
+   * `.charter/config.json` records them, and without them there are no near misses or co-occurrence candidates.
+   */
+  unmatchedKeywordsOmitted: number;
   sourceFile: string;
 }
 
@@ -507,6 +512,7 @@ export function buildSuggestReport(
     nearMissKeywords,
     loadedButViolated,
     coOccurrenceCandidates,
+    unmatchedKeywordsOmitted: resolutionEvents.reduce((sum, res) => sum + (res.unmatchedKeywordsOmitted ?? 0), 0),
     sourceFile: sourceFile.replace(/\\/g, '/'),
   };
 }
@@ -541,6 +547,12 @@ function printReport(report: SuggestReport): void {
       console.log(`    [?] "${f.keyword}" — seen ${f.occurrences}x${corr}`);
     }
     console.log('    Note: failure correlation alone never attributes a keyword to a module — see co-occurrence candidates below for the (weaker) heuristic that does.');
+  }
+  if (report.unmatchedKeywordsOmitted > 0) {
+    const n = report.unmatchedKeywordsOmitted;
+    console.log(`    ${n} word${n === 1 ? '' : 's'} that matched no trigger ${n === 1 ? 'was' : 'were'} not recorded, so ${n === 1 ? 'it is' : 'they are'} not counted here.`);
+    console.log('    To record them, set "telemetry": { "keepUnmatchedKeywords": true } in .charter/config.json.');
+    console.log('    They are whatever was typed in a task, which can include a password or a name.');
   }
   console.log('');
 

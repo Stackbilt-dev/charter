@@ -68,6 +68,15 @@ export interface CharterConfig {
   };
 
   /**
+   * Local telemetry (`.charter/telemetry/events.ndjson`). `keepUnmatchedKeywords: true` also records the
+   * task words that matched no trigger, which `charter adf suggest` needs to find missing triggers. Off by
+   * default: they are whatever was typed in a task (#507). Read by `keepsUnmatchedKeywords` in telemetry.ts.
+   */
+  telemetry?: {
+    keepUnmatchedKeywords?: boolean;
+  };
+
+  /**
    * Ontology / typed-data-access policy settings.
    * Used by `charter validate --policy typed-data-access` to load a data
    * registry file that declares canonical business concepts, sensitivity
@@ -216,6 +225,7 @@ export function loadConfig(configPath: string): CharterConfig {
           requiredSections: parsed.audit?.policyCoverage?.requiredSections || DEFAULT_CONFIG.audit.policyCoverage.requiredSections,
         },
       },
+      telemetry: parsed.telemetry,
       ontology: parsed.ontology,
       locBudgets: parsed.locBudgets,
       packages: parsed.packages,

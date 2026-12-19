@@ -397,10 +397,15 @@ Reports local command telemetry. Reads `<configPath>/telemetry/events.ndjson`, w
 appends to on every run unless it is turned off (below). No file contents are stored, but the log is more than command
 names:
 
-- every command records its name, flags, duration and exit code. Flags are stored as typed, so `--flag=value` keeps its
-  value;
-- `adf bundle`, `adf context` and the `charter serve` tool `getProjectContext` also record the distinct words of the task
-  or keywords, and of the file names, they are given.
+- every command records its name, flag names, duration and exit code. A flag is stored by name only: `--flag=value` is
+  stored as `--flag`;
+- `adf bundle`, `adf context` and the `charter serve` tool `getProjectContext` also record the words of the task or
+  keywords, and of the file names, that matched a trigger, and how many did not (`unmatchedKeywordsOmitted`). To record
+  those too, set `"telemetry": { "keepUnmatchedKeywords": true }` in `.charter/config.json`. `charter adf suggest` needs
+  them to find missing triggers; they are whatever was typed, which can include a password or a name.
+
+Up to 3.0.1, every word and every flag value was recorded. To clear what an older version recorded, delete
+`.charter/telemetry/events.ndjson`; if it was committed, remove it from git too (`charter doctor` reports that).
 
 ```bash
 npx charter telemetry report                  # default: last 7d
@@ -899,6 +904,8 @@ Without `--files` none of them appear. Existing keys, their order and exit codes
 ### charter adf suggest
 
 Diagnostics over `.charter/telemetry/events.ndjson`: dead modules, recurring unmatched keywords, and modules that load while a downstream command still fails. Report-only — no module attribution is guessed and nothing is applied automatically.
+
+Recurring unmatched keywords and `--emit-ops` candidates need the words that matched no trigger, which are recorded only when `.charter/config.json` sets `"telemetry": { "keepUnmatchedKeywords": true }` (see [charter telemetry](#charter-telemetry)). Without it, the report says how many such words were left out (`unmatchedKeywordsOmitted` in JSON).
 
 ```bash
 npx charter adf suggest
