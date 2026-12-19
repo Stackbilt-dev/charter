@@ -35,7 +35,7 @@ describe('formatAdf', () => {
     expect(output).toContain('\u{1F3AF} TASK: Build it');
   });
 
-  it('preserves custom decoration', () => {
+  it('preserves custom decoration, without the U+FE0F the parser drops (#499)', () => {
     const doc: AdfDocument = {
       version: '0.1',
       sections: [
@@ -43,7 +43,8 @@ describe('formatAdf', () => {
       ],
     };
     const output = formatAdf(doc);
-    expect(output).toContain('\u{2699}\uFE0F CONTEXT: Custom');
+    expect(output).toContain('\u{2699} CONTEXT: Custom');
+    expect(formatAdf(parseAdf(output))).toBe(output);
   });
 
   it('formats list items with 2-space indent', () => {
@@ -253,6 +254,7 @@ describe('formatAdf decorations round-trip (#351)', () => {
     expect(canonicalDecoration('CONSTRAINTS', '\u{1F512}')).toBe('\u{1F512}');
     expect(canonicalDecoration('VENDORS', '\u{1F3F7}\u{FE0F}')).toBe('\u{1F3F7}');
     expect(canonicalDecoration('UNKNOWN', '\u{26A0}')).toBe('\u{26A0}');
+    expect(canonicalDecoration('UNKNOWN', '\u{26A0}\u{FE0F}')).toBe('\u{26A0}');
     expect(canonicalDecoration('constructor', 'x')).toBe('x');
   });
 });

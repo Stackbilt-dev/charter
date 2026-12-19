@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { copilotPointer, isGithubCopilotFile } from './copilot-pointer';
 import {
   parseAdf,
+  formatAdf,
   applyPatches,
   parseManifest,
   parseMarkdownSections,
@@ -26,7 +27,7 @@ import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag, getFlagValues } from '../flags';
 import { POINTER_MARKERS } from './adf';
-import { formatAdfCanonical, formatItemForAdf, stayItemText, unseen } from './code-block-text';
+import { formatItemForAdf, stayItemText, unseen } from './code-block-text';
 import { editedSessionStart, pointerTemplateFor } from './pointer-templates';
 import { splitPreflightBlock, withEditedBlocks, withoutPristineBlocks } from './preflight-block';
 import { discoverAgentConfigFiles, fileIdentity } from './adf-migrate';
@@ -644,7 +645,7 @@ function applyMigrationToModule(
     }
   }
 
-  fs.writeFileSync(modulePath, formatAdfCanonical(doc));
+  fs.writeFileSync(modulePath, formatAdf(doc));
 }
 
 

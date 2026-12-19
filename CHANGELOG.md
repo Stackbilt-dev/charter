@@ -6,6 +6,12 @@ The format is based on Keep a Changelog and follows Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A module that `charter adf patch` or the MCP patch tool writes passes `charter adf fmt --check`** ([#499](https://github.com/Stackbilt-dev/charter/issues/499)). After a bullet that spans lines was added, with a blank line, trailing spaces or a nested bullet in it, such as a code block, the check failed until `adf fmt --write` was run. In `@stackbilt/adf`, `formatAdf` now writes any document as it would write it after reading it back, so formatting twice gives the same text. Files do not need reformatting: for a document that `parseAdf` returned, the output is the same as before, apart from the next entry and a metric that cannot be read back as one, such as one with a blank unit (`loc: 1 / 2 [ ]`). For one built in memory, a blank line in a list item is written with the section's indent, spaces at line ends are trimmed, and a nested bullet becomes an item of its own at once, when every line of the section is an item, instead of on the next rewrite. An emoji decoration other than the section's standard one is written without its U+FE0F variation selector, which the parser always dropped. A section key the parser cannot read, such as `notes`, is written as given.
+- **A section is no longer lost when its header line holds U+2028 or U+2029** ([#499](https://github.com/Stackbilt-dev/charter/issues/499)). Text pasted from a web page or a word processor can hold these invisible line separators. `parseAdf` did not read `CONTEXT: text` as a header when the text held one, so the section's rules were not loaded, and the next rewrite deleted the section or joined it to the one before. A list item or map value that holds one is now read as an item or value too, instead of turning its section into text.
+- **`parseAdf` takes linear time on a file with many blank lines** ([#499](https://github.com/Stackbilt-dev/charter/issues/499)). It searched the rest of the file again at each one: about 4 s for 20,000.
+
 ## [3.0.2] - 2026-12-19
 
 ### Security

@@ -58,6 +58,21 @@ DECISIONS:
   - Prefer immutability
 `;
 
+describe('adf patch and adf fmt --check (#499)', () => {
+  it.each([
+    ['a code block with a blank line', { op: 'ADD_BULLET', section: 'DECISIONS', value: '```sh\n  pnpm build\n\n  pnpm test\n  ```' }, ['pnpm build', 'pnpm test']],
+    ['a nested bullet and trailing spaces', { op: 'ADD_BULLET', section: 'DECISIONS', value: 'Deploy  \n  - on Mondays' }, ['Deploy', 'on Mondays']],
+    ['a new section with a decoration of its own', { op: 'ADD_SECTION', key: 'SETUP', decoration: '\u{2699}\u{FE0F}', content: { type: 'list', items: ['Run\n\nthis'] } }, ['Run', 'this']],
+  ])('adf fmt --check passes after a patch adds %s', async (_name, op, kept) => {
+    const file = path.join(tmpDir(), 'core.adf');
+    fs.writeFileSync(file, LIST_ADF);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    expect(await adfCommand(baseOptions, ['patch', file, '--ops', JSON.stringify([op])])).toBe(0);
+    for (const text of kept) expect(fs.readFileSync(file, 'utf-8')).toContain(text);
+    expect(await adfCommand(baseOptions, ['fmt', file, '--check'])).toBe(0);
+  });
+});
+
 describe('adf patch JSON changes array', () => {
   it('UPDATE_METRIC: captures before and after values', async () => {
     const dir = tmpDir();

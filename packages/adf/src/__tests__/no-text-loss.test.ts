@@ -182,11 +182,10 @@ describe('formatAdf indents the later lines of a list item', () => {
   it('always, so an item reads back exactly as written, indent and all', () => {
     for (const item of ['```sh\n    make deploy\n\n    ```', 'Run this:\n    if x:\n        deploy()\n    cleanup()', 'a\n  b\nc']) {
       const once = doc(['First', item]);
-      expect(once).toContain(`  - ${item.replace(/\n(?=.)/g, '\n  ')}\n`);
+      // Every later line is two spaces in, a blank one too, as a text section writes it (#499)
+      expect(once).toContain(`  - ${item.replace(/\n/g, '\n  ')}\n`);
       expect(parseAdf(once).sections[0].content).toEqual({ type: 'text', value: `- First\n- ${item}` });
-      // Read back it is a text section: the same lines, a blank one written as two spaces
-      expect(reformat(once)).toBe(once.replace('deploy\n\n', 'deploy\n  \n'));
-      expect(reformat(reformat(once))).toBe(reformat(once));
+      expect(reformat(once)).toBe(once);
     }
   });
 

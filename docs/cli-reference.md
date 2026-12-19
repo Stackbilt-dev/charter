@@ -556,6 +556,8 @@ npx charter adf fmt .ai/core.adf --write   # reformat in-place
 npx charter adf fmt .ai/core.adf --check   # CI: exit 1 if not canonical
 ```
 
+A module that `adf fmt --write`, `adf patch`, `adf tidy` or `adf migrate` has just written passes `--check`.
+
 ### charter adf patch
 
 Applies typed delta operations to ADF files. Agents issue patches instead of rewriting entire files — preventing silent memory corruption.
