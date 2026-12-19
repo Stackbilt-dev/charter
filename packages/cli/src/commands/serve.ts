@@ -42,6 +42,7 @@ import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import { detectTsconfigAliases } from './blast';
 import { getSessionId, recordAdfResolutionEvent } from '../telemetry';
+import { refreshBeforeEachCall } from '../network-link-guard';
 
 // ============================================================================
 // Constants
@@ -106,10 +107,10 @@ export async function serveCommand(options: CLIOptions, args: string[]): Promise
     import('@modelcontextprotocol/sdk/server/stdio.js'),
   ]);
 
-  const server = new McpServerClass({
+  const server = refreshBeforeEachCall(new McpServerClass({
     name: projectName,
     version: '1.0.0',
-  });
+  }));
 
   registerTools(server, aiDir, options, sessionId);
   registerResources(server, aiDir);

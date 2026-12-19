@@ -6,6 +6,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import Module, { builtinModules } from 'node:module';
 import { GENERATED_CONTEXT_FILES, isGeneratedContextModule, manifestRegistersContextModule, REPO_INTEL_DIR, stripGeneratedPointerSession } from './generated-context';
 import { withoutPreflightLines } from './preflight-block';
 import type { CLIOptions } from '../index';
@@ -598,6 +599,58 @@ function hookAlreadyCheckedBloat(): boolean {
   }
 }
 
+/** An npm package name: optionally scoped, no path separators, no leading dot or underscore. */
+const NPM_PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/i;
+
+/** The part of Yarn Plug'n'Play's runtime API that `isPackageInstalled` uses. */
+export interface PnpApi {
+  /** Where `request` is for a file in `issuer`; throws if it is not a dependency there. */
+  resolveToUnqualified(request: string, issuer: string): string | null;
+}
+
+/** Yarn's Plug'n'Play API, when Charter runs under it (`yarn charter`), else null. */
+function loadPnpApi(): PnpApi | null {
+  if (!process.versions.pnp) return null;
+  try {
+    return require('pnpapi') as PnpApi;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether `name` is installed where require.resolve would have found it: in a node_modules folder at or
+ * above `from`, in a folder on NODE_PATH or Node's global folders, or, under Yarn Plug'n'Play, among the
+ * dependencies Yarn's runtime knows. The names come from the repository's .charter/config.json, so this
+ * looks with fs (which Charter's network-link guard checks), or asks Plug'n'Play, which answers from its
+ * own data without reading files, rather than through require.resolve, whose own reads follow any link
+ * and whose package.json `main` can name any path (GHSA-rrrw-2w54-j7hr). A name that is not a plain
+ * package name is not installed.
+ */
+export function isPackageInstalled(
+  name: string,
+  from: string,
+  where: { pnp?: PnpApi | null; globalPaths?: readonly string[] } = {},
+): boolean {
+  // Node's own modules are always there, as require.resolve found them.
+  if (builtinModules.includes(name.replace(/^node:/, ''))) return true;
+  if (!NPM_PACKAGE_NAME.test(name)) return false;
+  const pnp = where.pnp === undefined ? loadPnpApi() : where.pnp;
+  if (pnp) {
+    try {
+      if (pnp.resolveToUnqualified(name, path.resolve(from) + path.sep) !== null) return true;
+    } catch {
+      // Not a dependency of the project: look where Node would.
+    }
+  }
+  for (let dir = path.resolve(from); ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, 'node_modules', name, 'package.json'))) return true;
+    if (path.dirname(dir) === dir) break;
+  }
+  const globalPaths = where.globalPaths ?? ((Module as unknown as { globalPaths?: string[] }).globalPaths ?? []);
+  return globalPaths.some((dir) => fs.existsSync(path.join(dir, name, 'package.json')));
+}
+
 export async function doctorCommand(options: CLIOptions, args: string[] = []): Promise<number> {
   const checks: DoctorResult['checks'] = [];
   const adfOnly = args.includes('--adf-only');
@@ -1067,11 +1120,7 @@ export async function doctorCommand(options: CLIOptions, args: string[] = []): P
   if (pkgEntries.length > 0) {
     const missing: string[] = [];
     for (const [pkgName] of pkgEntries) {
-      try {
-        require.resolve(pkgName, { paths: [process.cwd()] });
-      } catch {
-        missing.push(pkgName);
-      }
+      if (!isPackageInstalled(pkgName, process.cwd())) missing.push(pkgName);
     }
     checks.push({
       name: 'packages',

@@ -9,6 +9,8 @@ import {
   HOOK_CLI,
   HOOK_CLI_PROBE_BLOCK,
   HOOK_CLI_RESOLVE_BLOCK,
+  HOOK_NO_LINK_BLOCK,
+  HOOK_NO_LINK_MARKER,
   HOOK_TIDY_BLOCK_TEMPLATE,
   hookCommand,
   PRE_COMMIT_GATE_SCOPE_MARKER,
@@ -21,6 +23,7 @@ import {
   renderHookTidyBlock,
 } from '../commands/hook';
 import { doctorCommand } from '../commands/doctor';
+import { DOCTOR_NO_LINK_HOOK_MSG } from '../commands/doctor-gate-enforcement';
 import type { CLIOptions } from '../index';
 
 const baseOptions: CLIOptions = {
@@ -327,6 +330,41 @@ fi
       fs.writeFileSync(path.join(dir, 'pre-commit'), content);
     }
 
+    it('GHSA-rrrw-2w54-j7hr: INFO on Windows for a hook without the link check, gone after reinstall; no row elsewhere', async () => {
+      writeHook(path.join(tempDir, '.git', 'hooks'), PRE_COMMIT_HOOK_CONTENT.split(`${HOOK_NO_LINK_MARKER}\n`).join(''));
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform') as PropertyDescriptor;
+      try {
+        Object.defineProperty(process, 'platform', { value: 'linux' });
+        expect((await doctorChecks()).some(c => c.name === 'pre-commit hook')).toBe(false);
+        Object.defineProperty(process, 'platform', { value: 'win32' });
+        expect((await doctorChecks()).filter(c => c.name === 'pre-commit hook')).toEqual([{
+          name: 'pre-commit hook',
+          status: 'INFO',
+          details: DOCTOR_NO_LINK_HOOK_MSG.replace('{hookPath}', '.git/hooks/pre-commit'),
+        }]);
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        expect(await hookCommand(baseOptions, ['install', '--pre-commit'])).toBe(0);
+        vi.restoreAllMocks();
+        expect((await doctorChecks()).some(c => c.name === 'pre-commit hook')).toBe(false);
+      } finally {
+        Object.defineProperty(process, 'platform', platform);
+      }
+    });
+
+    it('GHSA-rrrw-2w54-j7hr: every hook tests repository paths only through the link check', async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      expect(await hookCommand(baseOptions, ['install', '--pre-commit', '--commit-msg'])).toBe(0);
+      vi.restoreAllMocks();
+      const repoHook = fs.readFileSync(path.resolve(__dirname, '../../../../.githooks/pre-commit'), 'utf-8').replace(/\r\n/g, '\n');
+      for (const name of ['pre-commit', 'commit-msg']) {
+        const hook = fs.readFileSync(path.join(tempDir, '.git', 'hooks', name), 'utf-8');
+        expect(hook).toContain(HOOK_NO_LINK_BLOCK);
+        expect(hook.split(HOOK_NO_LINK_BLOCK).join('')).not.toMatch(/\[ !? ?-[fedsLr] /);
+      }
+      expect(repoHook).toContain(HOOK_NO_LINK_BLOCK);
+      expect(repoHook.split(HOOK_NO_LINK_BLOCK).join('')).not.toMatch(/\[ !? ?-[fedsLr] /);
+    });
+
     it('INV-P4-8: INFO, naming the hook and the fix, for a pre-#320 Charter hook', async () => {
       writeHook(path.join(tempDir, '.git', 'hooks'), OLD_HOOK);
       const rows = (await doctorChecks()).filter(c => c.name === 'pre-commit hook');
@@ -432,7 +470,7 @@ fi
       expect(gate).toContain(PRE_COMMIT_GATE_SCOPE_MARKER);
       expect(gate).toContain(PRE_COMMIT_VERIFY_SCOPE_MARKER);
       const doctorAt = gate.indexOf('  charter_cli doctor --adf-only --ci --staged --tidy-skipped "$TIDY_SKIPPED" --format text || {');
-      const branchAt = gate.indexOf(`if [ -f "package.json" ] && grep -q '"verify:adf"' package.json; then`);
+      const branchAt = gate.indexOf(`if charter_file "package.json" && grep -q '"verify:adf"' package.json; then`);
       // The scoped doctor runs before, and outside, the verify:adf branch.
       expect(doctorAt).toBeGreaterThan(-1);
       expect(branchAt).toBeGreaterThan(doctorAt);

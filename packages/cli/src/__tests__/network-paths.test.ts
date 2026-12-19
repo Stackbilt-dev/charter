@@ -1,6 +1,6 @@
 /**
  * On Windows, touching `\\host\share` or `//host/share` contacts that host. A network path in the
- * committed files below must not make Charter do that (a committed symlink to a share is not covered).
+ * committed files below must not make Charter do that. (Links to a share: network-link-guard.test.ts.)
  * Lookups are stubbed, so a regression fails here without contacting anything. CI runs on Linux, where
  * only the `//` form is a network path, so each guard is also tested with that form where it can be.
  */
