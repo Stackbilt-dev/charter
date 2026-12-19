@@ -166,7 +166,7 @@ describe('formatAdf indents the later lines of a list item', () => {
     expect(reformat(once)).toBe(once);
   });
 
-  it('after adf patch or the MCP patch tool adds a bullet to a text section or a map', () => {
+  it('after adf patch adds a bullet to a text section or a map', () => {
     const text = parseAdf('ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  The repo is a pnpm workspace.\n  IMPORTANT: run the full suite.\n\n\u{1F9E0} STATE:\n  CURRENT: Active\n');
     const patched = formatAdf(applyPatches(text, [
       { op: 'ADD_BULLET', section: 'CONTEXT', value: 'The build uses tsc.' },
