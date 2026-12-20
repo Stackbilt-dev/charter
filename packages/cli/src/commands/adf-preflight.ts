@@ -16,7 +16,7 @@ import { parseAdf, resolveModules } from '@stackbilt/adf';
 import type { Manifest, AdfSection } from '@stackbilt/adf';
 import { computeFileCeilings, displayFrom } from './adf-ceilings';
 import type { FileCeiling } from './adf-ceilings';
-import { sectionHeaders } from './adf-manifest-register';
+import { sectionIndex } from './adf-manifest-register';
 import { aiParentDir, fileRoutingKeywords, relativizeFilePath, resolvePathTokenRoot } from './adf-path-tokens';
 import { computePreflightParts, formatPreflightParts, preflightNextActions } from './adf-preflight-parts';
 import type { PreflightParts } from './adf-preflight-parts';
@@ -86,13 +86,13 @@ function sectionItems(section: AdfSection): string[] {
  * 1-based line of each item in the `occurrence`-th section headed `key`;
  * an item not found falls back to the header line, or to 0 if there is no such
  * section. A section's body runs until the next header, so column-0 list items
- * (`- item`, which the parser accepts) stay inside their section.
+ * (`- item`, which the parser accepts) stay inside their section. For several sections of one file, pass its `index`
+ * so that the file is scanned once.
  */
-export function locate(lines: string[], key: string, items: string[], occurrence = 0): number[] {
-  const { headers, own } = sectionHeaders(lines, key);
-  const header = own[occurrence];
+export function locate(lines: string[], key: string, items: string[], occurrence = 0, index = sectionIndex(lines)): number[] {
+  const header = index.filter(s => s.key === key)[occurrence]?.line;
   if (header === undefined) return items.map(() => 0);
-  const end = headers.find(i => i > header) ?? lines.length;
+  const end = index.find(s => s.line > header)?.line ?? lines.length;
   let cursor = header + 1;
   return items.map((item) => {
     for (let i = cursor; i < end; i++) {
@@ -149,13 +149,14 @@ export function readBindingRules(
       continue;
     }
     const lines = raw.replace(/\r\n/g, '\n').split('\n');
+    const index = sectionIndex(lines);
     const seen = new Map<string, number>();
     for (const section of sections) {
       const occurrence = seen.get(section.key) ?? 0;
       seen.set(section.key, occurrence + 1);
       if (section.weight !== 'load-bearing') continue;
       const items = sectionItems(section);
-      const at = locate(lines, section.key, items, occurrence);
+      const at = locate(lines, section.key, items, occurrence, index);
       items.forEach((rule, i) => out.rules.push({ module: mod, section: section.key, rule, file, line: at[i] }));
     }
   }

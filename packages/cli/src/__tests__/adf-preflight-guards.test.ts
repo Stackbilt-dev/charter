@@ -10,10 +10,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { parseAdf, parseManifest } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { adfContextCommand, filePathToKeywords as contextFilePathToKeywords } from '../commands/adf-context';
 import { filePathToKeywords } from '../commands/adf-path-tokens';
-import { locate, readFailureReason } from '../commands/adf-preflight';
+import { locate, readBindingRules, readFailureReason } from '../commands/adf-preflight';
 import type { BindingRule, UnreadableModule } from '../commands/adf-preflight';
 import type { FileCeiling } from '../commands/adf-ceilings';
 import { registerTools } from '../commands/serve';
@@ -292,6 +293,19 @@ describe('rule source lines match the real section header', () => {
     for (const header of ['CONSTRAINTS:', 'CONSTRAINTS [load-bearing]:', '📐 CONSTRAINTS [advisory]:']) expect(at(header), header).toEqual([3]);
     for (const other of ['TASK: fix CONSTRAINTS: now', 'MY_CONSTRAINTS:', 'CONSTRAINTS_X:', 'MY CONSTRAINTS:']) expect(at(other), other).toEqual([5]);
     expect(locate(['ADF: 0.1', 'AxB:', '  - r'], 'A.B', ['r'])).toEqual([0]);
+  });
+
+  it('gives the line of every rule in a module with many sections, scanning it once (#520)', () => {
+    const body = Array.from({ length: 300 }, (_, s) => ['', 'CONSTRAINTS [load-bearing]:', ...Array.from({ length: 60 }, (_u, r) => `  - rule ${s}.${r}: x`)]).flat();
+    const lines = ['ADF: 0.1', ...body];
+    setupRepo();
+    fs.writeFileSync(path.join('.ai', 'billing.adf'), lines.join('\n'));
+    const manifest = parseManifest(parseAdf(fs.readFileSync(path.join('.ai', 'manifest.adf'), 'utf-8')));
+    const start = Date.now();
+    const { rules } = readBindingRules('.ai', manifest, ['billing.adf']);
+    expect(Date.now() - start).toBeLessThan(2000);
+    expect(rules).toHaveLength(18000);
+    for (const r of rules) if (lines[r.line - 1] !== `  - ${r.rule}`) expect(lines[r.line - 1]).toBe(`  - ${r.rule}`);
   });
 
   it('locate stops at the next header, also one with a key of several words', () => {

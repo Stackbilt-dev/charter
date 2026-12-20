@@ -353,18 +353,21 @@ function sectionKeyOf(line: string): string | null {
   return parseAdf(`ADF: 0.1\n${line.split('\r', 1)[0]}`).sections[0]?.key ?? null;
 }
 
+/** Line index and key of every section header. */
+export function sectionIndex(lines: readonly string[]): Array<{ line: number; key: string }> {
+  const start = lines.length > 0 && VERSION_RE.test(cleanLine(lines[0])) ? 1 : 0;
+  const index: Array<{ line: number; key: string }> = [];
+  for (let line = start; line < lines.length; line++) {
+    const key = sectionKeyOf(lines[line]);
+    if (key !== null) index.push({ line, key });
+  }
+  return index;
+}
+
 /** Line indexes of every section header, and of the `key` headers among them. */
 export function sectionHeaders(lines: readonly string[], key: string): { headers: number[]; own: number[] } {
-  const start = lines.length > 0 && VERSION_RE.test(cleanLine(lines[0])) ? 1 : 0;
-  const headers: number[] = [];
-  const own: number[] = [];
-  for (let i = start; i < lines.length; i++) {
-    const found = sectionKeyOf(lines[i]);
-    if (found === null) continue;
-    headers.push(i);
-    if (found === key) own.push(i);
-  }
-  return { headers, own };
+  const index = sectionIndex(lines);
+  return { headers: index.map(s => s.line), own: index.filter(s => s.key === key).map(s => s.line) };
 }
 
 /**

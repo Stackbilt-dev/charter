@@ -527,3 +527,42 @@ describe.each([['U+2028', '\u2028'], ['U+2029', '\u2029']])('parseManifest reads
     expect(manifest.sync).toEqual([{ source: 'core.adf', target: `a${sep}b.md` }, { source: `c${sep}d.adf`, target: 'e.md' }]);
   });
 });
+
+describe('parseManifest splits an entry where the pattern it replaced did (#520)', () => {
+  const read = (key: string, item: string) =>
+    parseManifest({ version: '0.1', sections: [{ key, decoration: null, content: { type: 'list', items: [item] } }] });
+
+  it.each<[string, string, string[], number?]>([
+    ['a.adf (Triggers on: x) (Triggers on: y)', 'a.adf', ['x) (Triggers on: y']],
+    ['a (old).adf (Trigger: x (y), z)', 'a (old).adf', ['x (y)', 'z']],
+    ['a.adf(TRIGGERS ON:x)[BUDGET:5]', 'a.adf', ['x'], 5],
+    [' a.adf (Triggers on: x) ', 'a.adf', ['x']],
+    ['a.adf (Triggers on: x) [budget: 5] ', 'a.adf', ['x'], 5],
+    ['a.adf (Triggers on: , )', 'a.adf', []],
+    ['a.adf (Triggers:)', 'a.adf (Triggers:)', []],
+    ['a.adf (Triggers on: x) later', 'a.adf (Triggers on: x) later', []],
+    ['(Triggers on: x)', '(Triggers on: x)', []],
+    ['a.adf [budget: 5] [budget: 6]', 'a.adf [budget: 5]', [], 6],
+    ['a.adf [budget: x]', 'a.adf [budget: x]', []],
+  ])('ON_DEMAND %j', (item, path, triggers, tokenBudget) => {
+    expect(read('ON_DEMAND', item).onDemand).toEqual([{ path, triggers, loadPolicy: 'ON_DEMAND', ...(tokenBudget ? { tokenBudget } : {}) }]);
+  });
+
+  it.each<[string, Array<{ source: string; target: string }>]>([
+    ['a->b', [{ source: 'a', target: 'b' }]],
+    ['a -> b -> c', [{ source: 'a', target: 'b -> c' }]],
+    ['->a -> b', [{ source: '->a', target: 'b' }]],
+    ['a ->', []], ['-> b', []], ['a b', []],
+  ])('SYNC %j', (item, sync) => {
+    expect(read('SYNC', item).sync).toEqual(sync);
+  });
+
+  it('in linear time on long runs', () => {
+    const start = Date.now();
+    for (const run of [' ', '\u2028', '->', '(Trigger:', '(Trigger ', '[budget ', '[budget:1']) {
+      const long = run.repeat(100_000);
+      for (const item of [`a${long}b`, `a(Trigger:${long}b`, `a->${long}`, `a${long})`]) { read('ON_DEMAND', item); read('SYNC', item); }
+    }
+    expect(Date.now() - start).toBeLessThan(4000);
+  });
+});
