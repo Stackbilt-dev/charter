@@ -16,6 +16,8 @@ All packages under `packages/*` ship together at the same version. There is no p
 
 `.github/workflows/release.yml` — `publish-npm` job, "Verify tag and workspace versions" step — enforces this at release time. It loops over every `packages/*/package.json` and fails the build if any version does not match the tag.
 
+For a pushed tag, the `check-scaffold-pins` job also checks that `STACKBILT_CLI_RANGE` is `^` plus the tag's version, before anything is released. A `workflow_dispatch` run skips that job.
+
 ## Migration note
 
 If Charter ever adopts independent per-package versioning, the enforcement step must be reworked before the first diverging release. Each package would need its own expected version source (e.g. the package's own `package.json` rather than the global tag). See [#122](https://github.com/Stackbilt-dev/charter/issues/122) for the original discussion.

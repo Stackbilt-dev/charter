@@ -217,6 +217,8 @@ After successful publish:
 2. Publish release notes summarizing user-visible changes.
 3. Update `CHANGELOG.md`.
 
+If the `release.yml` run for the pushed tag stops at `check-scaffold-pins` after Phase 4 published to npm (for example, a package released from another repo published a version its pin doesn't take since Phase 1), npm has the packages but there is no GitHub Release. To finish the release, run the Release workflow by hand (`workflow_dispatch`) with the tag: it skips that check, and `publish-npm` skips packages already published at the version. Raise the pin in the next release.
+
 ## Rollback
 
 If a bad version ships:
