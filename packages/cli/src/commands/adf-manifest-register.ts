@@ -336,22 +336,34 @@ function summarizeSources(sources: readonly TriggerInferenceSource[]): string {
 
 const SECTION_DECORATION: Record<LoadPolicy, string> = { DEFAULT_LOAD: '\u{1F4E6}', ON_DEMAND: '\u{1F4C2}' };
 
-// Same header/version grammar as @stackbilt/adf's parser, so the text edit finds
-// exactly the sections parseAdf sees.
-const SECTION_HEADER_RE = /^(?:(\p{Emoji_Presentation}|\p{Extended_Pictographic})️?\s+)?([A-Z][A-Z0-9_]*)\s*(?:\[(load-bearing|advisory)\]\s*)?:\s*(.*)$/su;
+// Same version grammar as @stackbilt/adf's parser.
 const VERSION_RE = /^ADF\s*:\s*(.+)$/i;
 const LIST_ITEM_PREFIX_RE = /^(\s*-\s+)\S/;
 
 const cleanLine = (line: string) => line.replace(/\r$/, '').trimEnd();
 
+/**
+ * The section key of a header line, or null for any other line. parseAdf itself
+ * reads the line, so a text edit finds the sections parseAdf sees: a copy of its
+ * pattern missed keys of several words (#520). Only the text before a lone \r
+ * counts, since callers split on \n and parseAdf also ends a line there.
+ */
+function sectionKeyOf(line: string): string | null {
+  if (!line.includes(':')) return null;
+  return parseAdf(`ADF: 0.1\n${line.split('\r', 1)[0]}`).sections[0]?.key ?? null;
+}
+
 /** Line indexes of every section header, and of the `key` headers among them. */
 export function sectionHeaders(lines: readonly string[], key: string): { headers: number[]; own: number[] } {
   const start = lines.length > 0 && VERSION_RE.test(cleanLine(lines[0])) ? 1 : 0;
   const headers: number[] = [];
+  const own: number[] = [];
   for (let i = start; i < lines.length; i++) {
-    if (SECTION_HEADER_RE.test(cleanLine(lines[i]))) headers.push(i);
+    const found = sectionKeyOf(lines[i]);
+    if (found === null) continue;
+    headers.push(i);
+    if (found === key) own.push(i);
   }
-  const own = headers.filter(i => cleanLine(lines[i]).match(SECTION_HEADER_RE)?.[2] === key);
   return { headers, own };
 }
 

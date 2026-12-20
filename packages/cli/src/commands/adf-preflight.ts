@@ -16,6 +16,7 @@ import { parseAdf, resolveModules } from '@stackbilt/adf';
 import type { Manifest, AdfSection } from '@stackbilt/adf';
 import { computeFileCeilings, displayFrom } from './adf-ceilings';
 import type { FileCeiling } from './adf-ceilings';
+import { sectionHeaders } from './adf-manifest-register';
 import { aiParentDir, fileRoutingKeywords, relativizeFilePath, resolvePathTokenRoot } from './adf-path-tokens';
 import { computePreflightParts, formatPreflightParts, preflightNextActions } from './adf-preflight-parts';
 import type { PreflightParts } from './adf-preflight-parts';
@@ -81,46 +82,20 @@ function sectionItems(section: AdfSection): string[] {
   return [];
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/**
- * Matches the section header line for `key` the way the ADF parser reads one
- * (SECTION_HEADER_RE): optional emoji, the key, optional
- * `[load-bearing]`/`[advisory]`, then `:`. Other text that merely mentions
- * the key never matches.
- */
-export function sectionHeaderRe(key: string): RegExp {
-  return new RegExp(
-    `^(?:(?:\\p{Emoji_Presentation}|\\p{Extended_Pictographic})\\uFE0F*\\s+)?${escapeRegExp(key)}\\s*(?:\\[(?:load-bearing|advisory)\\]\\s*)?:`,
-    'u',
-  );
-}
-
-/**
- * Any section header, as the ADF parser's SECTION_HEADER_RE reads one. A
- * section's body runs until the next such line, so column-0 list items
- * (`- item`, which the parser accepts) stay inside their section.
- */
-const ANY_SECTION_HEADER_RE =
-  /^(?:(?:\p{Emoji_Presentation}|\p{Extended_Pictographic})️*\s+)?[A-Z][A-Z0-9_]*(?:[ \t]+[A-Z0-9_]+)*\s*(?:\[(?:load-bearing|advisory)\]\s*)?:/u;
-
 /**
  * 1-based line of each item in the `occurrence`-th section headed `key`;
- * an item not found falls back to the header line.
+ * an item not found falls back to the header line, or to 0 if there is no such
+ * section. A section's body runs until the next header, so column-0 list items
+ * (`- item`, which the parser accepts) stay inside their section.
  */
 export function locate(lines: string[], key: string, items: string[], occurrence = 0): number[] {
-  const headerRe = sectionHeaderRe(key);
-  let header = -1;
-  for (let i = 0, seen = 0; i < lines.length; i++) {
-    if (!headerRe.test(lines[i])) continue;
-    if (seen++ === occurrence) { header = i; break; }
-  }
+  const { headers, own } = sectionHeaders(lines, key);
+  const header = own[occurrence];
+  if (header === undefined) return items.map(() => 0);
+  const end = headers.find(i => i > header) ?? lines.length;
   let cursor = header + 1;
   return items.map((item) => {
-    for (let i = cursor; i < lines.length; i++) {
-      if (ANY_SECTION_HEADER_RE.test(lines[i])) break;
+    for (let i = cursor; i < end; i++) {
       if (lines[i].includes(item)) {
         cursor = i + 1;
         return i + 1;

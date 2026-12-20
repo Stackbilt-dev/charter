@@ -511,3 +511,19 @@ ON_DEMAND:
     }
   });
 });
+
+describe.each([['U+2028', '\u2028'], ['U+2029', '\u2029']])('parseManifest reads an entry that holds %s (#520)', (_name, sep) => {
+  const onDemand = (entry: string) => parseManifest(parseAdf(`ADF: 0.1\n\nON_DEMAND:\n  - ${entry}\n`)).onDemand;
+
+  it('ON_DEMAND, with its triggers and budget', () => {
+    const ui = { path: 'ui.adf', triggers: ['React', 'CSS'], loadPolicy: 'ON_DEMAND' };
+    expect(onDemand(`ui.adf (Triggers on: React,${sep}CSS)`)).toEqual([ui]);
+    expect(onDemand(`ui.adf${sep}(Triggers on:${sep}React, CSS${sep})${sep}[budget: 1200]`)).toEqual([{ ...ui, tokenBudget: 1200 }]);
+    expect(onDemand(`u${sep}i.adf (Triggers on: React, CSS)`)).toEqual([{ ...ui, path: `u${sep}i.adf` }]);
+  });
+
+  it('SYNC, in the source or the target', () => {
+    const manifest = parseManifest(parseAdf(`ADF: 0.1\n\nSYNC:\n  - core.adf -> a${sep}b.md\n  - c${sep}d.adf -> e.md\n`));
+    expect(manifest.sync).toEqual([{ source: 'core.adf', target: `a${sep}b.md` }, { source: `c${sep}d.adf`, target: 'e.md' }]);
+  });
+});

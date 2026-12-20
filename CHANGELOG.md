@@ -6,6 +6,11 @@ The format is based on Keep a Changelog and follows Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A manifest entry that holds U+2028 or U+2029 keeps its triggers** ([#520](https://github.com/Stackbilt-dev/charter/issues/520)). Text pasted from a web page or a word processor can hold these invisible line separators. With one in an `ON_DEMAND` entry, such as between two triggers, the whole entry was read as a path with no triggers, so `charter adf bundle` did not load the module and gave no warning. A `SYNC` entry with one was dropped. `charter adf create` also did not recognize such an entry, and added a second one for the same module.
+- **Charter can edit an ADF file that has a section name of several words** ([#520](https://github.com/Stackbilt-dev/charter/issues/520)). With a section such as `MY NOTES` directly after `ON_DEMAND` in the manifest, `charter adf migrate` wrote a new module but could not register it, and warned that the manifest "could not be updated without changing its other entries". The same was true of a section whose emoji has more than one U+FE0F after it, and of the other commands that edit a file in place, such as `charter adf vendor set`. They now find sections with `parseAdf` instead of a pattern of their own.
+
 ## [3.0.3] - 2026-12-20
 
 ### Fixed

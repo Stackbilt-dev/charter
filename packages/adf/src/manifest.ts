@@ -116,9 +116,11 @@ export function parseManifest(doc: AdfDocument): Manifest {
 /**
  * Parse a SYNC entry like:
  *   "governance.adf -> src/adf-read.ts"
+ * The s flag, here and in parseTriggerEntry: an item can hold U+2028 or U+2029, which `.` does not match
+ * without it, so the entry was dropped, or read as a path with no triggers (#520).
  */
 function parseSyncEntry(entry: string): SyncEntry | null {
-  const match = entry.match(/^(.+?)\s*->\s*(.+)$/);
+  const match = entry.match(/^(.+?)\s*->\s*(.+)$/s);
   if (!match) return null;
   return { source: match[1].trim(), target: match[2].trim() };
 }
@@ -153,7 +155,7 @@ function parseTriggerEntry(entry: string): ManifestModule {
     remaining = remaining.slice(0, budgetMatch.index!).trim();
   }
 
-  const triggerMatch = remaining.match(/^(.+?)\s*\(Triggers?(?:\s+on)?\s*:\s*(.+)\)\s*$/i);
+  const triggerMatch = remaining.match(/^(.+?)\s*\(Triggers?(?:\s+on)?\s*:\s*(.+)\)\s*$/is);
   if (triggerMatch) {
     const path = triggerMatch[1].trim();
     const triggers = triggerMatch[2]

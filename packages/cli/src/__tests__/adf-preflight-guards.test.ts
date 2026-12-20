@@ -13,7 +13,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CLIOptions } from '../index';
 import { adfContextCommand, filePathToKeywords as contextFilePathToKeywords } from '../commands/adf-context';
 import { filePathToKeywords } from '../commands/adf-path-tokens';
-import { locate, readFailureReason, sectionHeaderRe } from '../commands/adf-preflight';
+import { locate, readFailureReason } from '../commands/adf-preflight';
 import type { BindingRule, UnreadableModule } from '../commands/adf-preflight';
 import type { FileCeiling } from '../commands/adf-ceilings';
 import { registerTools } from '../commands/serve';
@@ -287,16 +287,15 @@ describe('rule source lines match the real section header', () => {
     expect((out.rules as BindingRule[]).map(r => r.line)).toEqual([8, 11]);
   });
 
-  it('sectionHeaderRe escapes the key and accepts only header forms', () => {
-    const re = sectionHeaderRe('CONSTRAINTS');
-    expect(re.test('CONSTRAINTS:')).toBe(true);
-    expect(re.test('CONSTRAINTS [load-bearing]:')).toBe(true);
-    expect(re.test('📐 CONSTRAINTS [advisory]:')).toBe(true);
-    expect(re.test('TASK: fix CONSTRAINTS: now')).toBe(false);
-    expect(re.test('MY_CONSTRAINTS:')).toBe(false);
-    expect(re.test('CONSTRAINTS_X:')).toBe(false);
-    expect(sectionHeaderRe('A.B').test('AxB:')).toBe(false);
-    expect(locate(['ADF: 0.1', 'TASK: CONSTRAINTS: x', 'CONSTRAINTS:', '  - r'], 'CONSTRAINTS', ['r'])).toEqual([4]);
+  it('locate finds a section by its header line, not by text that mentions the key', () => {
+    const at = (line: string) => locate(['ADF: 0.1', line, '  - r', 'CONSTRAINTS:', '  - r'], 'CONSTRAINTS', ['r']);
+    for (const header of ['CONSTRAINTS:', 'CONSTRAINTS [load-bearing]:', '📐 CONSTRAINTS [advisory]:']) expect(at(header), header).toEqual([3]);
+    for (const other of ['TASK: fix CONSTRAINTS: now', 'MY_CONSTRAINTS:', 'CONSTRAINTS_X:', 'MY CONSTRAINTS:']) expect(at(other), other).toEqual([5]);
+    expect(locate(['ADF: 0.1', 'AxB:', '  - r'], 'A.B', ['r'])).toEqual([0]);
+  });
+
+  it('locate stops at the next header, also one with a key of several words', () => {
+    expect(locate(['ADF: 0.1', 'CONSTRAINTS:', '  - a', 'MY NOTES:', '  - r'], 'CONSTRAINTS', ['a', 'r'])).toEqual([3, 2]);
   });
 });
 

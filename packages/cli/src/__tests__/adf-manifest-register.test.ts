@@ -14,6 +14,7 @@ import {
   planModuleRegistration,
   registerManifestModules,
   registerModules,
+  sectionHeaders,
   tokenizeTriggerText,
   toRegisterAction,
 } from '../commands/adf-manifest-register';
@@ -186,6 +187,29 @@ describe('planModuleRegistration', () => {
   });
 });
 
+describe('sectionHeaders finds the sections parseAdf reads (#520)', () => {
+  // Each way to write a header, and lines that are close to one
+  const decorations = ['', '\u{1F4CB} ', '\u2699\uFE0F ', '\u2699\uFE0F\uFE0F\t', '\u{1F4CB}', '\u2605 ', '1\uFE0F\u20E3 ', '\u{1F1E8}\u{1F1E6} ', ' ', '- '];
+  const keys = ['A', 'SETUP', 'MY NOTES', 'MY\tOWN  NOTES 2', 'A_1', 'ADF', 'notes', 'SET-UP', '2FA', 'My NOTES', ''];
+  const ends = [':', ' :', ': text', ':\u2028text', ': a: b', ': a\rb', ' [load-bearing]:', '[advisory] : x', ' [other]:', '', ' text'];
+  const lines = decorations.flatMap(d => keys.flatMap(k => ends.map(e => d + k + e)));
+
+  it.each([['LF', '\n'], ['CRLF', '\r\n']])('with %s line endings', (_name, eol) => {
+    const text = ['ADF: 0.1', ...lines, ''].join(eol);
+    const keysRead = parseAdf(text).sections.map(s => s.key);
+    const split = text.split('\n');
+    expect(sectionHeaders(split, '').headers).toHaveLength(keysRead.length);
+    for (const key of new Set(keysRead)) {
+      expect(sectionHeaders(split, key).own, key).toHaveLength(keysRead.filter(k => k === key).length);
+    }
+    expect(new Set(keysRead)).toEqual(new Set(['A', 'SETUP', 'MY NOTES', 'MY\tOWN  NOTES 2', 'A_1', 'ADF']));
+  });
+
+  it('counts a header only before a lone carriage return, where callers do not split', () => {
+    expect(sectionHeaders(['ADF: 0.1', 'text\rSETUP:', 'SETUP: a\rNOTES:'], 'SETUP')).toEqual({ headers: [2], own: [2] });
+  });
+});
+
 describe('registerManifestModules', () => {
   let tempDir: string;
   let manifestPath: string;
@@ -255,6 +279,20 @@ describe('registerManifestModules', () => {
     fs.writeFileSync(manifestPath, original);
     registerManifestModules(manifestPath, [plan('core.adf')], { onWarning });
     expect(fs.readFileSync(manifestPath, 'utf-8')).toBe(`${original}\n\u{1F4E6} DEFAULT_LOAD:\n  - core.adf\n`);
+  });
+
+  it.each([
+    ['a key of several words', 'MY NOTES:'],
+    ['a key of several words, a decoration and a weight', '\u{1F4DD} MY OWN NOTES 2 [advisory]:'],
+    ['two U+FE0F after its emoji', '\u2699\uFE0F\uFE0F NOTES:'],
+  ])('registers under ON_DEMAND when the next section has %s (#520)', (_name, header) => {
+    const original = `${MANIFEST}\n${header}\n  - Keep this.\n`;
+    fs.writeFileSync(manifestPath, original);
+    const result = registerManifestModules(manifestPath, [plan('infra.adf')], { onWarning });
+    expect(result.registrations[0].status).toBe('added');
+    expect(warnings).toEqual([]);
+    const frontend = '  - frontend.adf (Triggers on: React, CSS, UI)\n';
+    expect(fs.readFileSync(manifestPath, 'utf-8')).toBe(original.replace(frontend, `${frontend}  - infra.adf (Triggers on: deployment)\n`));
   });
 
   it('registers into an empty section header (an empty list)', () => {
