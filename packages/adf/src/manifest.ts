@@ -116,11 +116,14 @@ export function parseManifest(doc: AdfDocument): Manifest {
 /**
  * Parse a SYNC entry like:
  *   "governance.adf -> src/adf-read.ts"
+ * Split at the first arrow that has text before it. Not one pattern, here and in parseTriggerEntry: `.`
+ * does not match U+2028 or U+2029, so an entry with one was dropped, or read as a path with no triggers,
+ * and a pattern for the whole entry is quadratic on a long run of spaces (#520).
  */
 function parseSyncEntry(entry: string): SyncEntry | null {
-  const match = entry.match(/^(.+?)\s*->\s*(.+)$/);
-  if (!match) return null;
-  return { source: match[1].trim(), target: match[2].trim() };
+  const arrow = entry.indexOf('->', 1);
+  if (arrow === -1 || arrow + 2 === entry.length) return null;
+  return { source: entry.slice(0, arrow).trim(), target: entry.slice(arrow + 2).trim() };
 }
 
 /** `<file>: <mode>`. Anything else keeps its raw text with null file and mode. */
@@ -137,6 +140,9 @@ function parseVendorEntry(entry: string): ManifestVendorEntry {
   return match ? { raw, file: match[1], mode: match[2] } : { raw, file: null, mode: null };
 }
 
+const BUDGET_SUFFIX_RE = /\[budget\s*:\s*(\d+)\]$/i;
+const TRIGGERS_OPEN_RE = /\(Triggers?(?:\s+on)?\s*:/i;
+
 /**
  * Parse a single ON_DEMAND entry like:
  *   "frontend.adf (Triggers on: React, CSS, UI)"
@@ -145,18 +151,20 @@ function parseVendorEntry(entry: string): ManifestVendorEntry {
  */
 function parseTriggerEntry(entry: string): ManifestModule {
   // Extract optional [budget: N] suffix first
-  let remaining = entry;
+  let remaining = entry.trimEnd();
   let tokenBudget: number | undefined;
-  const budgetMatch = remaining.match(/\s*\[budget\s*:\s*(\d+)\]\s*$/i);
+  const budgetMatch = remaining.match(BUDGET_SUFFIX_RE);
   if (budgetMatch) {
     tokenBudget = parseInt(budgetMatch[1], 10);
     remaining = remaining.slice(0, budgetMatch.index!).trim();
   }
 
-  const triggerMatch = remaining.match(/^(.+?)\s*\(Triggers?(?:\s+on)?\s*:\s*(.+)\)\s*$/i);
-  if (triggerMatch) {
-    const path = triggerMatch[1].trim();
-    const triggers = triggerMatch[2]
+  // The text before the first "(Triggers on:" is the path; the triggers run to the last ")"
+  const open = remaining.endsWith(')') ? remaining.slice(1).match(TRIGGERS_OPEN_RE) : null;
+  const inner = open ? remaining.slice(1 + open.index! + open[0].length, -1) : '';
+  if (open && inner) {
+    const path = remaining.slice(0, 1 + open.index!).trim();
+    const triggers = inner
       .split(',')
       .map(t => t.trim())
       .filter(t => t.length > 0);
