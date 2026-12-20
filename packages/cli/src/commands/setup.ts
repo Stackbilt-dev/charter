@@ -133,9 +133,11 @@ ${installStep}
             git push
           fi
 
-      # Last, so a score below the minimum still refreshes the badge first.
+      # Last, so a score below the minimum still refreshes the badge first. Only with
+      # .ai/, like the ADF steps: a repo set up without one has no rules yet and scores low.
       - name: Governance Score
         run: ${cli} score --ci --format text
+        if: hashFiles('.ai/manifest.adf') != ''
 `;
 }
 

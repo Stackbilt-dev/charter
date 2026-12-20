@@ -90,6 +90,18 @@ describe('score --ci minimum (#497)', () => {
     await expect(run(['score', '--ci', '--format', 'json'])).rejects.toMatchObject({ name: 'CLIError', exitCode: 2, message: expect.stringContaining('score.minimum') });
   });
 
+  it('rejects --min without --ci with exit 2, rather than ignoring it', async () => {
+    await expect(run(['score', '--min', '90'])).rejects.toMatchObject({ name: 'CLIError', exitCode: 2, message: expect.stringContaining('only applies with --ci') });
+  });
+
+  it('rejects a .charter/config.json that is not valid JSON with exit 2 under --ci, instead of using 60', async () => {
+    fs.mkdirSync('.charter', { recursive: true });
+    fs.writeFileSync('.charter/config.json', '{ "score": { "minimum": 0 }, }');
+    await expect(run(['score', '--ci', '--format', 'json'])).rejects.toMatchObject({ name: 'CLIError', exitCode: 2, message: expect.stringContaining('could not be read as JSON') });
+    // --min does not need the file.
+    expect(await run(['score', '--ci', '--min', '0', '--format', 'json'])).toBe(0);
+  });
+
   it('ignores score.minimum without --ci, so a bad value cannot break a plain report or the badge', async () => {
     config({ minimum: 'high' });
     expect(await run(['score', '--format', 'json'])).toBe(0);
@@ -107,9 +119,26 @@ describe('generated governance workflow (#497)', () => {
     expect(yaml).toContain(
       `      - name: Vendor Files Match .ai\n        run: ${cli} adf compile --target all --check --format text\n        if: hashFiles('.ai/manifest.adf') != ''\n`,
     );
-    expect(yaml).toContain(`      - name: Governance Score\n        run: ${cli} score --ci --format text\n`);
+    expect(yaml).toContain(
+      `      - name: Governance Score\n        run: ${cli} score --ci --format text\n        if: hashFiles('.ai/manifest.adf') != ''\n`,
+    );
     // Last, after the badge is refreshed and committed, so a drop below the minimum shows on the badge.
     expect(yaml.indexOf('Governance Score')).toBeGreaterThan(yaml.indexOf('Commit Score Badge'));
-    expect(yaml.trimEnd().endsWith('score --ci --format text')).toBe(true);
+    expect(yaml.trimEnd().endsWith("score --ci --format text\n        if: hashFiles('.ai/manifest.adf') != ''")).toBe(true);
+  });
+
+  it('a repo set up with charter setup alone, without .ai/, skips both new steps: it would fail score --ci', async () => {
+    expect(await run(['setup', '--ci', 'github', '--yes', '--no-dependency-sync'])).toBe(0);
+    expect(fs.existsSync('.ai/manifest.adf')).toBe(false);
+    const lines = fs.readFileSync('.github/workflows/charter-governance.yml', 'utf-8').split(/\r?\n/);
+    const guarded = (command: string): void => {
+      const at = lines.findIndex(l => l.includes(command));
+      expect(at, command).toBeGreaterThan(-1);
+      expect(lines[at + 1].trim(), command).toBe("if: hashFiles('.ai/manifest.adf') != ''");
+    };
+    guarded('adf compile --target all --check');
+    guarded('score --ci');
+    out = [];
+    expect(await run(['score', '--ci', '--format', 'json'])).toBe(1);
   });
 });

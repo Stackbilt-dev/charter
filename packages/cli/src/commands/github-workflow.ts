@@ -27,7 +27,7 @@ export const TEMPLATE_PERMISSIONS =
 const PM_CLI_CHANGES = 'runs Charter as pnpm exec charter (pnpm) or npm exec --no --package=@stackbilt/cli -- charter (npm) instead of npx charter';
 
 /** What refreshing a #409 template to the current one changes. Permissions and triggers are the same, so it is safe. */
-const CI_CHECKS_CHANGES = 'adds the adf compile --target all --check and score --ci steps, which can fail CI (#497)';
+const CI_CHECKS_CHANGES = 'adds the adf compile --target all --check and score --ci steps, run when .ai/manifest.adf exists, which can fail CI (#497)';
 
 /** What refreshing any pre-badge template (contents: read, pull_request only) to the current one changes. */
 const PRE_BADGE_CHANGES = 'contents: read → write; adds push and workflow_dispatch triggers; adds a step that commits and pushes to the repo';
@@ -58,9 +58,9 @@ export interface KnownWorkflow {
  * the old templates to the history fixture.
  */
 export const KNOWN_WORKFLOWS: readonly KnownWorkflow[] = [
-  { hash: 'deb6ac41e91058e0e9b3cdbd0a1725dd4badf9b3f96e2678942161f4b4d8f9a6', origin: '#497, current (adf compile --check and score --ci steps)', packageManager: 'npm', safe: true, refreshChanges: '' },
-  { hash: 'df5412556bc0213b140e62414d4ace7f04414a89e36718ba0c0b318a5787c57c', origin: '#497, current (adf compile --check and score --ci steps)', packageManager: 'pnpm', safe: true, refreshChanges: '' },
-  { hash: 'b8dd57b462eb751a57a9eac1d223dadd8545f5eee901e5e2882272505ceb8ed0', origin: '#497, current (pnpm pinned; adf compile --check and score --ci steps)', packageManager: 'pnpm', safe: true, refreshChanges: '' },
+  { hash: 'a39a85f34b883f3e4b328eddea488d35bb20f970c33235b2ef981c986fbddec6', origin: '#497, current (adf compile --check and score --ci steps, with .ai/)', packageManager: 'npm', safe: true, refreshChanges: '' },
+  { hash: '021d7bb968b05f53354df18a604962895e9166867b18ee060d8ca70eb7b0e7f1', origin: '#497, current (adf compile --check and score --ci steps, with .ai/)', packageManager: 'pnpm', safe: true, refreshChanges: '' },
+  { hash: '1dd6ec66c36e8ec7e8bb91fed0875835a8fcc60b08f8abe560e8e6d4a558ced5', origin: '#497, current (pnpm pinned; adf compile --check and score --ci steps, with .ai/)', packageManager: 'pnpm', safe: true, refreshChanges: '' },
   { hash: '2aff571396e8bdbcf3f67380c9dd19d70fc8b05b9c73d4f68fc07834452f7877', origin: '#409 (npm event commit range)', packageManager: 'npm', safe: true, refreshChanges: CI_CHECKS_CHANGES },
   { hash: 'c0cc7675b7bcc0103088a8edd02df00b1eac46a23dbd679ac4c58d9f03d8ff0b', origin: '#409 (pnpm event commit range)', packageManager: 'pnpm', safe: true, refreshChanges: CI_CHECKS_CHANGES },
   { hash: 'b98ff9e499bca77656aa220863f2e7b79136aee805f0b63ea87b315ff6b897f2', origin: '#409 (pnpm pinned event commit range)', packageManager: 'pnpm', safe: true, refreshChanges: CI_CHECKS_CHANGES },

@@ -33,9 +33,9 @@ On every push and pull request, the CI workflow runs:
 5. `charter adf compile --target all --check` — fails when `CLAUDE.md`, `AGENTS.md`, `.cursorrules` or `GEMINI.md` no longer matches `.ai/`: a compiled file that is stale, a pointer that has grown content, or a recorded file that is missing (when `.ai/manifest.adf` is present; [#497](https://github.com/Stackbilt-dev/charter/issues/497))
 6. `charter audit --format json` — captures governance posture snapshot
 7. `charter score --badge --write` — refreshes `.charter/badge.json` on pushes to the default branch
-8. `charter score --ci` — fails when the score is below the minimum: 60 unless `score.minimum` in `.charter/config.json` says otherwise ([#497](https://github.com/Stackbilt-dev/charter/issues/497)). It runs last, so the badge still shows a drop below the minimum.
+8. `charter score --ci` — fails when the score is below the minimum (when `.ai/manifest.adf` is present): 60 unless `score.minimum` in `.charter/config.json` says otherwise ([#497](https://github.com/Stackbilt-dev/charter/issues/497)). It runs last, so the badge still shows a drop below the minimum.
 
-If any step exits `1`, the check fails and the merge is blocked. Steps 5 and 8 are new in 3.0.0. Re-running `charter setup --ci github` or `charter bootstrap --ci github` adds them to a workflow Charter generated earlier, without `--force`, because they change neither permissions nor triggers; they can fail CI in a repo whose vendor files have drifted or whose score is below the minimum. To fix a vendor file, see the output of `adf compile --check`; to change the minimum, set `"score": { "minimum": 50 }` in `.charter/config.json`.
+If any step exits `1`, the check fails and the merge is blocked. Steps 5 and 8 were added after 3.0.3 ([#497](https://github.com/Stackbilt-dev/charter/issues/497)). Re-running `charter setup --ci github` or `charter bootstrap --ci github` adds them to a workflow Charter generated earlier, without `--force`, because they change neither permissions nor triggers; they can fail CI in a repo with `.ai/` whose vendor files have drifted or whose score is below the minimum. To fix a vendor file, see the output of `adf compile --check`; to change the minimum, set `"score": { "minimum": 50 }` in `.charter/config.json`.
 
 ### Drift violations and the score threshold
 
