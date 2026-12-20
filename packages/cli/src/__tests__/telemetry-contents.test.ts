@@ -123,7 +123,9 @@ describe('known-args.ts', () => {
     entry.isDirectory() ? (entry.name === '__tests__' ? [] : sources(`${dir}${entry.name}/`)) : entry.name.endsWith('.ts') ? [`${dir}${entry.name}`] : []);
   const code = (): string => sources('').filter((file) => file !== 'known-args.ts').map(read).join('\n');
 
-  it('has every flag written in the source, however it is parsed, and no other', () => {
+  // Not seen: a flag in backticks, and one in FOREIGN_FLAGS that Charter starts to parse in a way the next test does
+  // not look for (`a === '--json'`). Such a flag is only left out of the log.
+  it('has every flag written in quotes in the source, unless it is listed as another program\'s, and no other', () => {
     const written = all(code(), /['"](--?[a-zA-Z][\w-]*)=?['"]/g);
     expect(written.length).toBeGreaterThan(100);
     // A flag listed as missing is new: add it to KNOWN_FLAGS if a user can give it to Charter, else to FOREIGN_FLAGS.
@@ -131,7 +133,7 @@ describe('known-args.ts', () => {
     expect([...KNOWN_FLAGS, ...FOREIGN_FLAGS].filter((flag) => !written.includes(flag))).toEqual([]);
   });
 
-  it('does not count a flag the code parses as another program\'s', () => {
+  it('does not count a flag read with getFlag or args.includes as another program\'s', () => {
     const parsed = all(code(), /(?:getFlag(?:Values)?\(\s*[\w.]+,\s*|\bargs\.(?:includes|indexOf)\(\s*)['"](--?[a-zA-Z][\w-]*)['"]/g);
     expect(parsed.length).toBeGreaterThan(70);
     expect(parsed.filter((flag) => FOREIGN_FLAGS.has(flag) || !KNOWN_FLAGS.has(flag))).toEqual([]);
@@ -243,6 +245,46 @@ describe('adf suggest (#507)', () => {
     const report = JSON.parse(suggest('json')) as { nearMissKeywords: Array<{ keyword: string }>; coOccurrenceCandidates: Array<{ keyword: string }> };
     expect(report.nearMissKeywords.map((f) => f.keyword)).toEqual(['widget']);
     expect(report.coOccurrenceCandidates.map((c) => c.keyword)).toEqual(['widget']);
+  });
+
+  // The steps of #515, with the real commands.
+  describe('compares words with the triggers in the manifest now (#515)', () => {
+    const setTriggers = (billing: string): void => fs.writeFileSync(path.join('.ai', 'manifest.adf'),
+      MANIFEST.replace('security.adf (Triggers on: password, Rotate)', `billing.adf (Triggers on: ${billing})\n  - audit.adf (Triggers on: ledger)`));
+    const bundle = async (task: string, times: number): Promise<void> => {
+      for (let i = 0; i < times; i++) expect(await run(['adf', 'bundle', '--task', task])).toBe(0);
+    };
+    const reported = (): { words: string[]; candidates: string[] } => {
+      const report = JSON.parse(suggest('json')) as { nearMissKeywords: Array<{ keyword: string; occurrences: number }>; coOccurrenceCandidates: Array<{ keyword: string; module: string }> };
+      return { words: report.nearMissKeywords.map((f) => `${f.keyword} ${f.occurrences}x`), candidates: report.coOccurrenceCandidates.map((c) => `${c.keyword} -> ${c.module}`) };
+    };
+    beforeEach(() => {
+      for (const name of ['billing.adf', 'audit.adf']) fs.writeFileSync(path.join('.ai', name), MODULE);
+      keepUnmatched(true);
+    });
+
+    it('reports a word that only a removed trigger would match', async () => {
+      setTriggers('payment, Invoice');
+      await bundle('invoice', 1);
+      setTriggers('payment');
+      await bundle('invoices ledger', 3);
+      expect(reported()).toEqual({ words: ['invoices 3x'], candidates: ['invoices -> audit.adf'] });
+    });
+
+    it('does not report a word that a trigger matches which has not fired yet', async () => {
+      setTriggers('payment');
+      await bundle('invoices ledger', 3);
+      setTriggers('payment, Invoice');
+      expect(reported()).toEqual({ words: [], candidates: [] });
+    });
+
+    it.each([true, false])('does not count the matches of a removed trigger as misses (words kept: %s)', async (kept) => {
+      keepUnmatched(kept);
+      setTriggers('payment, Invoice');
+      await bundle('invoice ledger', 3);
+      setTriggers('payment');
+      expect(reported()).toEqual({ words: [], candidates: [] });
+    });
   });
 
   it('does not tell a project that keeps the words to turn that on', async () => {

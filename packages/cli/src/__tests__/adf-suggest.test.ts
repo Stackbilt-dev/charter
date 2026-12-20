@@ -142,6 +142,19 @@ describe('buildSuggestReport', () => {
     expect(nearMisses(false)).toEqual(['invoices']);
   });
 
+  it('compares words with the current triggers when it is given them, in any case, not with those that fired', () => {
+    const fired = resolutionEvent({
+      keywords: ['react'],
+      triggerMatches: [{ module: 'frontend.adf', trigger: 'React', matched: true, matchedKeywords: ['react'], loadReason: 'trigger' }],
+    });
+    const missed = resolutionEvent({ keywords: ['react', 'invoices'] });
+    const nearMisses = (triggers?: string[]) => buildSuggestReport([fired, missed, missed, missed], [], 3, 60, 'events.ndjson', [], triggers)
+      .nearMissKeywords.map((f) => `${f.keyword} ${f.occurrences}x`);
+    expect(nearMisses()).toEqual(['invoices 3x']);
+    expect(nearMisses(['INVOICE'])).toEqual(['react 3x']);
+    expect(nearMisses([])).toEqual(['react 3x', 'invoices 3x']);
+  });
+
   it('joins a resolution to a same-session failing command and counts it as a correlated failure', () => {
     const now = new Date();
     const res = resolutionEvent({
@@ -643,6 +656,28 @@ describe('adfSuggestCommand', () => {
     const report = JSON.parse(logs[0]) as { skippedCandidates: Array<{ reason: string }> };
     expect(report.skippedCandidates.length).toBe(2);
     expect(report.skippedCandidates.every((s) => s.reason.includes('ambiguous'))).toBe(true);
+  });
+
+  it.each([
+    ['is missing', undefined, /^manifest\.adf not found at /],
+    ['cannot be parsed', 'ADF: 9.9\n', /could not be parsed: .*Unsupported ADF version/],
+  ])('falls back to the triggers that fired and proposes no op when the manifest %s', (_name, manifest, reason) => {
+    const tmp = tmpDir();
+    process.chdir(tmp);
+    fs.mkdirSync(path.join(tmp, '.ai'), { recursive: true });
+    if (manifest !== undefined) fs.writeFileSync(path.join(tmp, '.ai', 'manifest.adf'), manifest);
+
+    const triggerMatches = [{ module: 'frontend.adf', trigger: 'react', matched: true, matchedKeywords: ['react'], loadReason: 'trigger' as const }];
+    writeTelemetry(tmp, Array.from({ length: 3 }, () => resolutionEvent({ keywords: ['react', 'reacts', 'widget'], triggerMatches })));
+
+    const logs: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((msg: string) => logs.push(msg));
+    expect(adfSuggestCommand(baseOptions, ['--emit-ops', 'ops.json'])).toBe(0);
+
+    const report = JSON.parse(logs[0]) as { nearMissKeywords: Array<{ keyword: string }>; skippedCandidates: Array<{ keyword: string; reason: string }> };
+    expect(report.nearMissKeywords.map((f) => f.keyword)).toEqual(['widget']);
+    expect(report.skippedCandidates).toEqual([{ keyword: 'widget', module: 'frontend.adf', reason: expect.stringMatching(reason) as string }]);
+    expect(JSON.parse(fs.readFileSync('ops.json', 'utf-8'))).toEqual([]);
   });
 
   it('does not write an ops file when --emit-ops is not passed, only shows the preview', () => {

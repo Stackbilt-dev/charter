@@ -12,6 +12,8 @@ The format is based on Keep a Changelog and follows Semantic Versioning.
 - **A section is no longer lost when its header line holds U+2028 or U+2029** ([#499](https://github.com/Stackbilt-dev/charter/issues/499)). Text pasted from a web page or a word processor can hold these invisible line separators. `parseAdf` did not read `CONTEXT: text` as a header when the text held one, so the section's rules were not loaded, and the next rewrite deleted the section or joined it to the one before. A list item or map value that holds one is now read as an item or value too, instead of turning its section into text. A first line such as `ADF: 0.1` with more text after one of them is kept as a section named `ADF`; it was dropped.
 - **`parseAdf` takes linear time on a file with many blank lines** ([#499](https://github.com/Stackbilt-dev/charter/issues/499)). It searched the rest of the file again at each one: about 4 s for 20,000.
 
+- **`charter adf suggest` compares words with the triggers in the current manifest** ([#515](https://github.com/Stackbilt-dev/charter/issues/515)). It compared them with the triggers that had matched something in the telemetry log. So it left out a word that only a removed trigger matched, and reported a word that a new trigger already covers, with an op that could add it to the wrong module. The earlier matches of a removed trigger are not reported as unmatched. Without a readable manifest it works as before, and a manifest of an unsupported ADF version no longer makes the command fail. This affects only projects with `keepUnmatchedKeywords` on and logs written by 3.0.1 or earlier, because others hold no unmatched words.
+
 ## [3.0.2] - 2026-12-19
 
 ### Security
