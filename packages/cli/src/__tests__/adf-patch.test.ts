@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { CLIOptions } from '../index';
+import { EXIT_CODE, type CLIOptions } from '../index';
 import { adfCommand } from '../commands/adf';
 
 const baseOptions: CLIOptions = {
@@ -57,6 +57,42 @@ DECISIONS:
   - Use pnpm
   - Prefer immutability
 `;
+
+describe('adf patch and adf fmt --check (#499)', () => {
+  it.each([
+    ['a code block with a blank line', { op: 'ADD_BULLET', section: 'DECISIONS', value: '```sh\n  pnpm build\n\n  pnpm test\n  ```' }, ['pnpm build', 'pnpm test']],
+    ['a nested bullet and trailing spaces', { op: 'ADD_BULLET', section: 'DECISIONS', value: 'Deploy  \n  - on Mondays' }, ['Deploy', 'on Mondays']],
+    ['a new section with a decoration of its own', { op: 'ADD_SECTION', key: 'SETUP', decoration: '\u{2699}\u{FE0F}', content: { type: 'list', items: ['Run\n\nthis'] } }, ['Run', 'this']],
+  ])('adf fmt --check passes after a patch adds %s', async (_name, op, kept) => {
+    const file = path.join(tmpDir(), 'core.adf');
+    fs.writeFileSync(file, LIST_ADF);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    expect(await adfCommand(baseOptions, ['patch', file, '--ops', JSON.stringify([op])])).toBe(0);
+    for (const text of kept) expect(fs.readFileSync(file, 'utf-8')).toContain(text);
+    expect(await adfCommand(baseOptions, ['fmt', file, '--check'])).toBe(0);
+  });
+});
+
+describe('adf patch rejects a section whose header cannot be read back (#519)', () => {
+  const bullet = { op: 'ADD_BULLET', section: 'DECISIONS', value: 'valid, but in the same patch' };
+  it.each([
+    ['key', { key: 'notes' }, 'Key "notes" cannot be read back'],
+    ['decoration', { key: 'SETUP', decoration: '\u{1F468}\u200D\u{1F4BB}' }, 'Decoration "\u{1F468}\u200D\u{1F4BB}" of section "SETUP" cannot be read back'],
+  ])('for its %s, and leaves the file unchanged', async (_name, header, message) => {
+    const file = path.join(tmpDir(), 'core.adf');
+    fs.writeFileSync(file, LIST_ADF);
+    const ops = JSON.stringify([bullet, { op: 'ADD_SECTION', ...header, content: { type: 'list', items: ['x'] } }]);
+
+    const result = await captureJson(() => adfCommand(baseOptions, ['patch', file, '--ops', ops])) as Record<string, unknown>;
+    expect(result).toEqual({ file, patched: false, error: expect.stringContaining(message) });
+
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await adfCommand({ ...baseOptions, format: 'text' }, ['patch', file, '--ops', ops])).toBe(EXIT_CODE.RUNTIME_ERROR);
+    expect(stderr.mock.calls.flat().join('\n')).toContain(message);
+
+    expect(fs.readFileSync(file, 'utf-8')).toBe(LIST_ADF);
+  });
+});
 
 describe('adf patch JSON changes array', () => {
   it('UPDATE_METRIC: captures before and after values', async () => {

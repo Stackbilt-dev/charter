@@ -19,7 +19,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
-import { HOOK_CLI, HOOK_CLI_RESOLVE_BLOCK, HOOK_SCOPED_DOCTOR_FILE, PRE_COMMIT_HOOK_CONTENT } from '../../commands/hook';
+import { HOOK_CLI, HOOK_CLI_RESOLVE_BLOCK, HOOK_NO_LINK_BLOCK, HOOK_SCOPED_DOCTOR_FILE, PRE_COMMIT_HOOK_CONTENT } from '../../commands/hook';
 import { BLOAT_SCOPE_MSG } from '../../commands/doctor';
 import { copilotPointer } from '../../commands/copilot-pointer';
 import { getGithubWorkflow, workflowCharterCommand } from '../../commands/setup';
@@ -1085,7 +1085,8 @@ describe('a failing ceiling prints the same repair block from the hook and from 
     const repo = writeHookFixtureRepo('own-gate');
     breach(repo.dir);
     const here = (text: string): string => text.split(cli).join(`node "${posix(CLI_BIN)}"`);
-    const hook = sh(here(gate), repo.dir);
+    // The gate tests files with the hook's link check, defined earlier in the hook.
+    const hook = sh(here(`${HOOK_NO_LINK_BLOCK}\n${gate}`), repo.dir);
     const workflow = sh(here(ci), repo.dir);
     expect([hook.status, workflow.status]).toEqual([1, 1]);
     expect(block(hook.output)).toContain('app_loc 6/5 [lines]');

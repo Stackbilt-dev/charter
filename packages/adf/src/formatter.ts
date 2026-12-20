@@ -4,34 +4,58 @@
  * Strict emission: auto-injects standard emoji decorations,
  * sorts sections by canonical key order, uses 2-space indent.
  * Normalizes structural artifacts from migrate/tidy (#75).
+ * What it writes is a fixed point: parsed and formatted again, it does not
+ * change (#499).
  */
 
 import type { AdfDocument, AdfSection, AdfContent } from './types';
 import { STANDARD_DECORATIONS, CANONICAL_KEY_ORDER, canonicalDecoration } from './types';
+import { parseAdf } from './parser';
 
 export function formatAdf(doc: AdfDocument): string {
   const lines: string[] = [];
 
   lines.push(`ADF: ${doc.version}`);
 
-  const sorted = sortSections(doc.sections).map(normalizeSection);
-
-  for (let i = 0; i < sorted.length; i++) {
-    lines.push('');
-    const section = sorted[i];
-    const decoration = section.decoration
-      ? canonicalDecoration(section.key, section.decoration)
-      : section.decoration ?? STANDARD_DECORATIONS[section.key] ?? null;
-    const header = formatHeader(section.key, decoration, section.content, section.weight, section.inline);
-    lines.push(header);
-
-    const bodyLines = formatBody(section.content);
-    for (const bodyLine of bodyLines) {
-      lines.push(bodyLine);
-    }
+  for (const section of sortSections(doc.sections)) {
+    lines.push('', settledSection(section));
   }
 
   return lines.join('\n') + '\n';
+}
+
+/**
+ * The section as it is still written after it is read back (#499). An item or
+ * value that spans lines can read back as another type: a list that holds a
+ * code block is a text section, which indents blank lines, and a later `- x`
+ * line can be an item of its own. So the section is parsed and written again
+ * until it stops changing. That is nearly always one round; a metric given a
+ * unit of spaces takes two, since `[ ]` is then written `[]`, which is no
+ * metric. The limit only rules out an endless loop. A file that one round leaves as it
+ * is stays as it is, so this does not change what `adf fmt --check` accepts.
+ *
+ * A header the parser cannot read (a key such as `notes`) is written as given:
+ * read back, the section would be gone.
+ */
+function settledSection(section: AdfSection): string {
+  let text = formatSection(section);
+  for (let round = 0; round < 10; round++) {
+    const { sections } = parseAdf(`ADF: 0.1\n\n${text}\n`);
+    if (sections.length !== 1 || sections[0].key !== section.key) break;
+    const next = formatSection(sections[0]);
+    if (next === text) break;
+    text = next;
+  }
+  return text;
+}
+
+function formatSection(raw: AdfSection): string {
+  const section = normalizeSection(raw);
+  const decoration = section.decoration
+    ? canonicalDecoration(section.key, section.decoration)
+    : section.decoration ?? STANDARD_DECORATIONS[section.key] ?? null;
+  const header = formatHeader(section.key, decoration, section.content, section.weight, section.inline);
+  return [header, ...formatBody(section.content)].join('\n');
 }
 
 function sortSections(sections: AdfSection[]): AdfSection[] {
@@ -69,8 +93,8 @@ function formatHeader(
   // on one line: each run of whitespace that holds a line break becomes one
   // space. Split and trim rather than /\s*\n\s*/g, which is quadratic on a
   // long run of spaces with no line break.
-  const after = inline
-    ?.split('\n')
+  const after = lf(inline ?? '')
+    .split('\n')
     .map((part) => part.trim())
     .filter((part) => part.length > 0)
     .join(' ');
@@ -96,19 +120,19 @@ function formatBody(content: AdfContent): string[] {
       return content.items.map(item => `  - ${indentContinuation(item)}`);
     }
     case 'map': {
-      return content.entries.map(entry => `  ${entry.key}: ${indentContinuation(entry.value)}`);
+      return content.entries.map(entry => `  ${indentContinuation(`${entry.key}: ${entry.value}`)}`);
     }
     case 'metric': {
       return content.entries.map(entry =>
-        `  ${entry.key}: ${entry.value} / ${entry.ceiling} [${entry.unit}]`
+        `  ${indentContinuation(`${entry.key}: ${entry.value} / ${entry.ceiling} [${entry.unit}]`)}`
       );
     }
   }
 }
 
 /**
- * A list item or map value that spans lines, every later line indented two
- * spaces under it. Unindented, a line that looks like a header, such as
+ * A list item, or a map or metric entry, that spans lines, every later line
+ * indented two spaces under it. Unindented, a line that looks like a header, such as
  * `IMPORTANT: run the suite`, becomes a section of its own, split off from
  * its item (before 3.0.0 its text could then be lost on the next rewrite,
  * #448). The parser takes the two spaces off again,
@@ -117,7 +141,7 @@ function formatBody(content: AdfContent): string[] {
  * whitespace is trimmed.
  */
 function indentContinuation(item: string): string {
-  return item.replace(/\n(?=[^\n])/g, '\n  ');
+  return lf(item).replace(/\n(?=[^\n])/g, '\n  ');
 }
 
 // ============================================================================

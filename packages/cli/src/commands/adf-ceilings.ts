@@ -130,7 +130,8 @@ export function computeFileCeilings(
   const modules = [...new Set([...manifest.defaultLoad, ...manifest.onDemand.map((m) => m.path)])];
   const docs: Array<{ module: string; doc: ReturnType<typeof parseAdf> }> = [];
   for (const mod of modules) {
-    const modPath = path.resolve(cwd, aiDir, mod);
+    // join, not resolve: a module path from the manifest must not leave the disk (`//host/x.adf`).
+    const modPath = path.join(path.resolve(cwd, aiDir), mod);
     if (!fs.existsSync(modPath)) continue;
     try {
       docs.push({ module: mod, doc: parseAdf(fs.readFileSync(modPath, 'utf-8')) });

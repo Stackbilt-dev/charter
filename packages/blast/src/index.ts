@@ -187,8 +187,8 @@ export function resolveSpecifier(
     return resolveWithExtensions(base, extensions);
   }
 
-  // Absolute path (rare)
-  if (path.isAbsolute(specifier)) {
+  // Absolute path (rare). A network path is not looked up: that would contact a host the source chose.
+  if (path.isAbsolute(specifier) && !/^[\\/]{2}/.test(specifier)) {
     return resolveWithExtensions(specifier, extensions);
   }
 

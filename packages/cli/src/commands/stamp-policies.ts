@@ -11,7 +11,8 @@
  * All output commits should carry: Governed-By: Stackbilt-dev/stackbilt_llc#11
  */
 
-import { exec } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import * as os from 'node:os';
 import type { CLIOptions } from '../index';
 import { EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
@@ -124,9 +125,18 @@ export async function stampPoliciesCommand(options: CLIOptions, args: string[]):
 
 function resolveStackbiltLlcRef(): Promise<string | null> {
   return new Promise((resolve) => {
-    exec(
-      'git ls-remote https://github.com/Stackbilt-dev/stackbilt_llc HEAD',
-      { timeout: 20000 },
+    // No shell, and run from the temporary folder with prompts off, as @stackbilt/policies does
+    // for action pins: the repository being stamped must not decide what this git call runs.
+    const env: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (!/^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)$/i.test(key)) env[key] = value;
+    }
+    env.GIT_TERMINAL_PROMPT = '0';
+    env.GCM_INTERACTIVE = 'never';
+    execFile(
+      'git',
+      ['ls-remote', 'https://github.com/Stackbilt-dev/stackbilt_llc', 'HEAD'],
+      { cwd: os.tmpdir(), env, timeout: 20000, windowsHide: true },
       (err, stdout) => {
         if (err || !stdout.trim()) { resolve(null); return; }
         const sha = stdout.trim().split('\t')[0];

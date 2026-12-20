@@ -132,12 +132,12 @@ interface HookRun {
 /** The four lines of the PM cascade that pick yarn for PnP and pnpm for pnpm-lock.yaml. */
 const PNP_THEN_PNPM = `if [ "$CHARTER_PNP" = "1" ] && command -v yarn >/dev/null 2>&1; then
   PM=yarn
-elif [ -f "pnpm-lock.yaml" ] && command -v pnpm >/dev/null 2>&1; then
+elif charter_file "pnpm-lock.yaml" && command -v pnpm >/dev/null 2>&1; then
   PM=pnpm
 `;
-const PNPM_THEN_YARN_LOCK = `elif [ -f "pnpm-lock.yaml" ] && command -v pnpm >/dev/null 2>&1; then
+const PNPM_THEN_YARN_LOCK = `elif charter_file "pnpm-lock.yaml" && command -v pnpm >/dev/null 2>&1; then
   PM=pnpm
-elif [ -f "yarn.lock" ] && command -v yarn >/dev/null 2>&1; then
+elif charter_file "yarn.lock" && command -v yarn >/dev/null 2>&1; then
   PM=yarn
 `;
 
@@ -273,7 +273,7 @@ describe.skipIf(!shAvailable)('pre-commit hook resolves Charter through the pack
 
     it('mutation: swapping the PnP and pnpm-lock.yaml branches changes the PnP-plus-pnpm result', () => {
       expect(PRE_COMMIT_HOOK_CONTENT).toContain(PNP_THEN_PNPM);
-      const swapped = PRE_COMMIT_HOOK_CONTENT.replace(PNP_THEN_PNPM, `if [ -f "pnpm-lock.yaml" ] && command -v pnpm >/dev/null 2>&1; then
+      const swapped = PRE_COMMIT_HOOK_CONTENT.replace(PNP_THEN_PNPM, `if charter_file "pnpm-lock.yaml" && command -v pnpm >/dev/null 2>&1; then
   PM=pnpm
 elif [ "$CHARTER_PNP" = "1" ] && command -v yarn >/dev/null 2>&1; then
   PM=yarn
@@ -284,9 +284,9 @@ elif [ "$CHARTER_PNP" = "1" ] && command -v yarn >/dev/null 2>&1; then
 
     it('mutation: swapping the pnpm-lock.yaml and yarn.lock branches changes the two-lockfile result', () => {
       expect(PRE_COMMIT_HOOK_CONTENT).toContain(PNPM_THEN_YARN_LOCK);
-      const swapped = PRE_COMMIT_HOOK_CONTENT.replace(PNPM_THEN_YARN_LOCK, `elif [ -f "yarn.lock" ] && command -v yarn >/dev/null 2>&1; then
+      const swapped = PRE_COMMIT_HOOK_CONTENT.replace(PNPM_THEN_YARN_LOCK, `elif charter_file "yarn.lock" && command -v yarn >/dev/null 2>&1; then
   PM=yarn
-elif [ -f "pnpm-lock.yaml" ] && command -v pnpm >/dev/null 2>&1; then
+elif charter_file "pnpm-lock.yaml" && command -v pnpm >/dev/null 2>&1; then
   PM=pnpm
 `);
       const run = runHook({ files: { 'pnpm-lock.yaml': '', 'yarn.lock': '' }, hook: swapped });
@@ -499,7 +499,7 @@ elif [ -f "pnpm-lock.yaml" ] && command -v pnpm >/dev/null 2>&1; then
 
   describe('one PnP source for the hook and doctor', () => {
     it('the hook text is built from PNP_MARKER_FILES and YARNRC_PNP_LINKER_ERE', () => {
-      for (const f of PNP_MARKER_FILES) expect(HOOK_CLI_RESOLVE_BLOCK).toContain(`[ -f "${f}" ]`);
+      for (const f of PNP_MARKER_FILES) expect(HOOK_CLI_RESOLVE_BLOCK).toContain(`charter_file "${f}"`);
       const escaped = YARNRC_PNP_LINKER_ERE.replace(/[\\"$`]/g, ch => `\\${ch}`);
       expect(HOOK_CLI_RESOLVE_BLOCK).toContain(`grep -E "${escaped}" .yarnrc.yml`);
     });

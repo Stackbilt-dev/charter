@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
+import fsModule from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as path from 'path';
 import * as os from 'os';
 import {
@@ -11,6 +13,7 @@ import {
   BlastInputSchema,
   BlastOutputSchema,
   DEFAULT_MAX_DEPTH,
+  resolveSpecifier,
 } from '../index';
 
 let tmpRoot: string;
@@ -317,5 +320,28 @@ describe('analyze', () => {
 
     expect(fromAnalyze.affected.sort()).toEqual(fromLowLevel.affected.sort());
     expect(fromAnalyze.summary.totalAffected).toBe(fromLowLevel.summary.totalAffected);
+  });
+});
+
+describe('resolveSpecifier with a network path', () => {
+  // On Windows, looking up \`//host/share\` contacts that host, and source files come from the repo.
+  it.each(['//host.invalid/s/a', '\\\\host.invalid\\s\\a', '/\\host.invalid/s/a'])('does not look up %j', (specifier) => {
+    const target = fsModule as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const looked: string[] = [];
+    const originals = { existsSync: target.existsSync, statSync: target.statSync };
+    for (const [name, real] of Object.entries(originals)) {
+      target[name] = (p: unknown, ...rest: unknown[]) => {
+        if (/host\.invalid/.test(String(p))) { looked.push(String(p)); throw new Error('looked up'); }
+        return real(p, ...rest);
+      };
+    }
+    syncBuiltinESMExports();
+    try {
+      expect(resolveSpecifier(specifier, path.join(tmpRoot, 'src', 'a.ts'), tmpRoot, ['.ts'], {})).toBeNull();
+    } finally {
+      Object.assign(target, originals);
+      syncBuiltinESMExports();
+    }
+    expect(looked).toEqual([]);
   });
 });
