@@ -9,7 +9,9 @@
 //   node scripts/check-scaffold-pins.mjs --latest @stackbilt/contracts@0.15.0 [--latest ...]
 //                                                           # uses the given versions; npm for the rest
 //
-// Exit codes: 0 every pin takes its latest, 1 one does not, 2 could not check.
+// Exit codes: 0 every pin takes its latest, 1 one does not or is above it, 2 could
+// not check. A pin below the latest that names an unpublished version is not
+// caught: the range still installs the latest.
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -86,7 +88,7 @@ for (const [constant, pkg] of PINS) {
   if (caretSatisfies(range, latest)) {
     console.log(`check-scaffold-pins: ${pin} takes ${pkg} ${latest.join(".")}.`);
   } else if (compare(latest, range) < 0) {
-    console.error(`check-scaffold-pins: scaffolds pin ${pkg} ${pin}, but npm's latest is ${latest.join(".")}: the pinned version is not published.`);
+    console.error(`check-scaffold-pins: scaffolds pin ${pkg} ${pin}, but npm's latest is ${latest.join(".")}, which is older: check that the pinned version is published.`);
     stale = true;
   } else {
     console.error(

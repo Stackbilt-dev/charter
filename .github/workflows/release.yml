@@ -151,7 +151,8 @@ jobs:
       - name: Build
         run: pnpm run build
 
-      # Enforces unified workspace versioning: every packages/*/package.json must match the tag.
+      # Enforces unified workspace versioning: every packages/*/package.json must match the tag,
+      # and scaffolds must pin @stackbilt/cli at it (#496; PUBLISHING.md, Phase 2).
       # If Charter adopts independent package versions, replace this with per-package release metadata.
       - name: Verify tag and workspace versions
         shell: bash
@@ -172,6 +173,12 @@ jobs:
               FAIL=1
             fi
           done
+          PINS=packages/scaffold-core/src/first-party-versions.ts
+          PIN=$(sed -n "s/^export const STACKBILT_CLI_RANGE = '\([^']*\)';$/\1/p" "$PINS")
+          if [[ "$PIN" != "^$EXPECTED" ]]; then
+            echo "::error::STACKBILT_CLI_RANGE in $PINS is '$PIN'; scaffolds must pin ^$EXPECTED"
+            FAIL=1
+          fi
           if [[ $FAIL -ne 0 ]]; then exit 1; fi
 
       - name: Verify packed manifests

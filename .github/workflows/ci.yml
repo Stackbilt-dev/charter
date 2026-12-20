@@ -7,6 +7,22 @@ on:
     branches: [main]
 
 jobs:
+  # Scaffold pins against npm (#496). Its own job, so that when another repo
+  # publishes a version a pin doesn't take, or npm is down, the tests still run.
+  # On main only: a contributor's pull request should not fail for it.
+  scaffold-pins:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '20'
+      - name: Verify scaffold pins take the latest versions on npm
+        run: node scripts/check-scaffold-pins.mjs
+
   build-and-test:
     runs-on: ubuntu-latest
     steps:
@@ -23,11 +39,6 @@ jobs:
       # change to the script can't first fail at release time.
       - name: Verify packed packages are publishable
         run: pnpm run publish:check
-      # Scaffold pins against npm (#496). On main only: its answer changes when another
-      # repo publishes, which a contributor's pull request should not be failed for.
-      - name: Verify scaffold pins take the latest versions on npm
-        run: pnpm run pins:check
-        if: github.event_name == 'push'
       - name: Verify context routing benchmark
         run: pnpm run benchmark:context
       - name: Measure brief token budget
