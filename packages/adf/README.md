@@ -180,7 +180,7 @@ Immutable patcher. Returns a new document; the original is never mutated. Suppor
 | `ADD_BULLET` | list/map section | Append an item or entry |
 | `REPLACE_BULLET` | list/map section | Replace item at index |
 | `REMOVE_BULLET` | list/map section | Remove item at index |
-| `ADD_SECTION` | document | Add new section (throws if duplicate) |
+| `ADD_SECTION` | document | Add new section (throws if duplicate, or if `parseAdf` could not read its header back) |
 | `REPLACE_SECTION` | document | Replace entire section content |
 | `REMOVE_SECTION` | document | Remove section by key |
 | `UPDATE_METRIC` | metric section | Update value by key (ceiling/unit immutable) |

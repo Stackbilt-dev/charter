@@ -10,6 +10,8 @@
 
 import type { AdfContent, AdfDocument, AdfMapEntry, AdfSection, PatchOperation } from './types';
 import { AdfPatchError } from './errors';
+import { formatAdf } from './formatter';
+import { parseAdf } from './parser';
 
 // ============================================================================
 // Dispatch
@@ -149,6 +151,37 @@ function removeBullet(doc: AdfDocument, sectionKey: string, index: number): AdfD
   return doc;
 }
 
+/**
+ * A header is read back with parseAdf itself, not checked with a copy of its
+ * pattern, so the two cannot drift apart. One that does not come back as given
+ * would turn the section into text of the one above, or lose it, on the next
+ * rewrite (#519).
+ */
+function headerReadsBack(key: string, decoration: string | null): boolean {
+  const text = formatAdf({ version: '0.1', sections: [{ key, decoration, content: { type: 'text', value: '' } }] });
+  const section = parseAdf(text).sections[0];
+  if (section?.key !== key) return false;
+  // The parser leaves out U+FE0F. No decoration reads back as the standard one, if the key has one.
+  return !decoration || section.decoration === decoration.replace(/\uFE0F/g, '').trim();
+}
+
+function checkHeader(key: string, decoration: string | null): void {
+  if (!headerReadsBack(key, null)) {
+    throw new AdfPatchError(
+      `Key ${JSON.stringify(key)} cannot be read back as a section header. Use one or more words of A-Z, 0-9 and _, the first starting with a letter, such as "SETUP NOTES"`,
+      'ADD_SECTION',
+      key
+    );
+  }
+  if (!headerReadsBack(key, decoration)) {
+    throw new AdfPatchError(
+      `Decoration ${JSON.stringify(decoration)} of section "${key}" cannot be read back. Use one emoji that is not a flag or a keycap and has no skin tone or joined parts, or leave the decoration out`,
+      'ADD_SECTION',
+      key
+    );
+  }
+}
+
 function addSection(
   doc: AdfDocument,
   key: string,
@@ -160,6 +193,7 @@ function addSection(
   if (existing) {
     throw new AdfPatchError(`Section "${key}" already exists`, 'ADD_SECTION', key);
   }
+  checkHeader(key, decoration);
 
   const section: AdfSection = { key, decoration, content };
   if (weight) {
