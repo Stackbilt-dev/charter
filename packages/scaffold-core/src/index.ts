@@ -59,6 +59,7 @@ import { buildGovernance } from './governance/index';
 import { generateFiles, addGovernanceFiles } from './codegen/index';
 import { materializeScaffold } from './materializer/index';
 import { inferBindings } from './classify/bindings';
+import { STACKBILT_CONTRACTS_RANGE, ZOD_RANGE } from './first-party-versions';
 
 const MAX_SLUG_LENGTH = 40;
 const FALLBACK_SLUG = 'scaffold-app';
@@ -168,8 +169,8 @@ export function buildScaffold(
           const pkg = JSON.parse(f.content) as { dependencies?: Record<string, string> };
           pkg.dependencies = {
             ...pkg.dependencies,
-            zod: '^4.6.6',
-            '@stackbilt/contracts': '^0.8.0',
+            zod: ZOD_RANGE,
+            '@stackbilt/contracts': STACKBILT_CONTRACTS_RANGE,
           };
           return { ...f, content: JSON.stringify(pkg, null, 2) };
         } catch {

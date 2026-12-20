@@ -25,6 +25,7 @@
     "docs:oss:auto": "node scripts/docs-oss-auto-sync.mjs --config .docsync.oss.json",
     "docs:oss:auto:dry-run": "node scripts/docs-oss-auto-sync.mjs --config .docsync.oss.json --dry-run --no-push",
     "publish:check": "node scripts/assert-packages-publishable.mjs",
+    "pins:check": "node scripts/check-scaffold-pins.mjs",
     "install:smoke": "node scripts/install-smoke.mjs",
     "supply-chain:check": "pnpm audit --json",
     "verify:adf": "bash -lc \"node packages/cli/dist/bin.js doctor --adf-only --ci --format json && node packages/cli/dist/bin.js adf evidence --auto-measure --ci --format text\"",
