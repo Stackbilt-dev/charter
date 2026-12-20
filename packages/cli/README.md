@@ -4,7 +4,7 @@
 
 > **This is the only package most users need.** One install gives you the full Charter Kit toolkit.
 
-Start with a read-only audit. It changes no tracked project files and requires no account. Like every Charter command, it logs its name, flag names (not their values), duration and exit code to `.charter/telemetry/` on your machine, and `adf bundle`, `adf context` and `charter serve` also log which of your manifest's triggers the task, keywords and file names matched. To turn that off, set `CHARTER_TELEMETRY=0` or `DO_NOT_TRACK=1`, or pass `--no-telemetry` (3.0.0 and later; earlier versions have no opt-out):
+Start with a read-only audit. It changes no tracked project files and requires no account. Like every Charter command, it logs its name, flag names (not their values), duration and exit code to `.charter/telemetry/` on your machine, and `adf bundle`, `adf context` and `charter serve` also log your manifest's triggers and module file names, and which triggers the task, keywords and file names matched. `adf evidence` logs the module and metric name of each metric over its ceiling. To turn that off, set `CHARTER_TELEMETRY=0` or `DO_NOT_TRACK=1`, or pass `--no-telemetry` (3.0.0 and later; earlier versions have no opt-out):
 
 ```bash
 npx @stackbilt/cli score
@@ -393,7 +393,7 @@ charter telemetry report --period 7d --format json
 ```
 
 - `report`: aggregates events over a time window (`--period` supports `s|m|h|d`, for example `30m`, `24h`, `7d`).
-- Privacy: the log stays on your machine, and no file contents are captured. Only command, subcommand, flag and output format names that Charter defines are stored, never any other value or argument. The environment variable `CHARTER_SESSION_ID` is stored as given, if it is set. `adf bundle`, `adf context` and the `charter serve` tool `getProjectContext` also store which triggers the task or keywords, and the file names, matched, with a count of the words that matched none. To store every word as typed, which `charter adf suggest` needs to find missing triggers, set `"telemetry": { "keepUnmatchedKeywords": true }` in `.charter/config.json`; those words can include a password or a name. Up to 3.0.1, every word was stored, and so was any argument that starts with a dash, such as `--flag=value`.
+- Privacy: the log stays on your machine, and no source code is captured. Of the command line, only command, subcommand, flag and output format names that Charter defines are stored, never any other value or argument. The environment variable `CHARTER_SESSION_ID` is stored as given, if it is set. `adf bundle`, `adf context` and the `charter serve` tool `getProjectContext` also store which triggers the task or keywords, and the file names, matched, with a count of the words that matched none, and module file names and triggers from the manifest. `adf evidence` stores the module file name and metric name of each metric over its ceiling. To store every word as typed, which `charter adf suggest` needs to find missing triggers, set `"telemetry": { "keepUnmatchedKeywords": true }` in `.charter/config.json`; those words can include a password or a name. Up to 3.0.1, every word was stored, and so was any argument that starts with a dash, such as `--flag=value`.
 - Opt out (3.0.0 and later): pass `--no-telemetry`, or set `CHARTER_TELEMETRY=0` or `DO_NOT_TRACK=1`.
 
 #### Evidence Example (from Charter's own repo)

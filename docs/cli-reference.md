@@ -394,7 +394,7 @@ so dependencies and build output cannot resolve a reference.
 ### charter telemetry
 
 Reports local command telemetry. Reads `<configPath>/telemetry/events.ndjson`, which Charter
-appends to on every run unless it is turned off (below). No file contents are stored, but the log is more than command
+appends to on every run unless it is turned off (below). No source code is stored, but the log is more than command
 names:
 
 - every command records its name, flag names, output format, duration and exit code. Only names that Charter defines are
@@ -407,7 +407,10 @@ names:
   without words like "the" and "for"). The trigger is stored, not the word that matched it, because `Password123` matches
   the trigger `password`. To record every word as typed, set `"telemetry": { "keepUnmatchedKeywords": true }` in
   `.charter/config.json`. `charter adf suggest` needs the words to find missing triggers; they can include a password or a
-  name.
+  name. These events also store, from `.ai/manifest.adf`, the file names of the on-demand modules with all their triggers,
+  and the file names of the modules that were loaded;
+- `adf evidence` also records an `adf.constraint` event for each metric that is over its ceiling, with the file name of the
+  module that sets the ceiling, the metric's name and the status `fail`.
 
 Up to 3.0.1, every word was recorded, and so was any argument that starts with a dash, such as `--flag=value`. To clear
 what an older version recorded, delete `.charter/telemetry/events.ndjson`; if it was committed, remove it from git too
@@ -914,6 +917,8 @@ Without `--files` none of them appear. Existing keys, their order and exit codes
 Diagnostics over `.charter/telemetry/events.ndjson`: dead modules, recurring unmatched keywords, and modules that load while a downstream command still fails. Report-only — no module attribution is guessed and nothing is applied automatically.
 
 Recurring unmatched keywords and `--emit-ops` candidates need the words that matched no trigger, which are recorded only when `.charter/config.json` sets `"telemetry": { "keepUnmatchedKeywords": true }` (see [charter telemetry](#charter-telemetry)). Without it, the report says how many were left out (`unmatchedKeywordsOmitted` in JSON), counting a word once for each task it was in.
+
+A use of a word counts as unmatched if no trigger matched it when it was recorded and no on-demand trigger in `manifest.adf` would match it now. So a word that a trigger added since covers is not reported, and removing a trigger does not turn its earlier matches into unmatched words. Likewise, a word is proposed only for a module with a current trigger that matches another word of the same tasks. If the manifest is missing or cannot be parsed, a warning on stderr says so, the triggers that matched something in the log are used instead, and no ops are proposed. There is also a warning if the manifest has no on-demand triggers but the log was recorded with some, because a damaged `ON_DEMAND` section reads as empty.
 
 ```bash
 npx charter adf suggest

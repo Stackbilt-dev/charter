@@ -2,13 +2,15 @@
  * CLI telemetry (local-first, append-only).
  *
  * Writes command execution metadata to .charter/telemetry/events.ndjson.
- * It stores no file contents and no free text from the command line: only the
+ * It stores no source code and no free text from the command line: only the
  * command, subcommand and flag names Charter defines (known-args.ts). From the
  * environment it stores CHARTER_SESSION_ID, as given. ADF
  * resolution events store the triggers the task, keywords and file names
  * matched, not the words themselves; every word only when `.charter/config.json`
  * sets `telemetry.keepUnmatchedKeywords` (#507), since a task can name a
- * password or a customer.
+ * password or a customer. From the project's `.ai/` files they also store
+ * module file names and triggers, and ADF constraint events store the module
+ * and metric name of a failed ceiling.
  */
 
 import * as fs from 'node:fs';
