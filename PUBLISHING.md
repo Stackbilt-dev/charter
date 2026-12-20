@@ -73,7 +73,7 @@ sed -i "s/STACKBILT_CLI_RANGE = '\^[^']*'/STACKBILT_CLI_RANGE = '^0.4.0'/" packa
 pnpm exec vitest run packages/scaffold-core/src/__tests__/first-party-versions.test.ts
 ```
 
-The release workflow also refuses to publish to npm when the pin doesn't match the tag.
+For a pushed tag, the release workflow releases nothing (no GitHub Release, no npm publish) when the pin doesn't match it.
 
 > **Note:** Published package `dependencies` must not contain `workspace:`
 > protocol specifiers. Use concrete semver ranges (for example, `"^0.4.0"`).

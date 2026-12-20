@@ -19,11 +19,12 @@ permissions:
 jobs:
   # Scaffolds pin Stackbilt packages released from other repos with a caret,
   # which never takes a new minor on 0.x or a new major on 1.x and later (#496).
-  # The answer depends on npm, not on the tag, so it runs before anything is
-  # released, and only for a pushed tag: a workflow_dispatch re-run or backfill
-  # of an existing tag skips it, so a release published since cannot block one.
-  # The release jobs run only when this job succeeded or was skipped, so a failed
-  # or cancelled check releases nothing.
+  # It also checks that scaffolds pin @stackbilt/cli at the tag's version. It runs
+  # before anything is released, and only for a pushed tag: a workflow_dispatch
+  # re-run or backfill of an existing tag skips it, so neither a release published
+  # since nor a tag older than these pins can block one. The release jobs run only
+  # when this job succeeded or was skipped, so a failed or cancelled check
+  # releases nothing: no GitHub Release and no npm publish.
   check-scaffold-pins:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -31,6 +32,23 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # PUBLISHING.md, Phase 2: each release raises STACKBILT_CLI_RANGE to its version.
+      - name: Verify scaffolds pin @stackbilt/cli at the tag's version
+        shell: bash
+        run: |
+          EXPECTED="${GITHUB_REF_NAME#v}"
+          PINS=packages/scaffold-core/src/first-party-versions.ts
+          if [[ ! -f "$PINS" ]]; then
+            echo "::error::$PINS, which holds STACKBILT_CLI_RANGE, is missing"
+            exit 1
+          fi
+          PIN=$(sed -n "s/^export const STACKBILT_CLI_RANGE = '\([^']*\)';$/\1/p" "$PINS")
+          if [[ "$PIN" != "^$EXPECTED" ]]; then
+            echo "::error::STACKBILT_CLI_RANGE in $PINS is '$PIN'; scaffolds must pin ^$EXPECTED"
+            exit 1
+          fi
+          echo "STACKBILT_CLI_RANGE is $PIN"
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -151,8 +169,7 @@ jobs:
       - name: Build
         run: pnpm run build
 
-      # Enforces unified workspace versioning: every packages/*/package.json must match the tag,
-      # and scaffolds must pin @stackbilt/cli at it (#496; PUBLISHING.md, Phase 2).
+      # Enforces unified workspace versioning: every packages/*/package.json must match the tag.
       # If Charter adopts independent package versions, replace this with per-package release metadata.
       - name: Verify tag and workspace versions
         shell: bash
@@ -173,12 +190,6 @@ jobs:
               FAIL=1
             fi
           done
-          PINS=packages/scaffold-core/src/first-party-versions.ts
-          PIN=$(sed -n "s/^export const STACKBILT_CLI_RANGE = '\([^']*\)';$/\1/p" "$PINS")
-          if [[ "$PIN" != "^$EXPECTED" ]]; then
-            echo "::error::STACKBILT_CLI_RANGE in $PINS is '$PIN'; scaffolds must pin ^$EXPECTED"
-            FAIL=1
-          fi
           if [[ $FAIL -ne 0 ]]; then exit 1; fi
 
       - name: Verify packed manifests
