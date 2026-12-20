@@ -918,7 +918,7 @@ Diagnostics over `.charter/telemetry/events.ndjson`: dead modules, recurring unm
 
 Recurring unmatched keywords and `--emit-ops` candidates need the words that matched no trigger, which are recorded only when `.charter/config.json` sets `"telemetry": { "keepUnmatchedKeywords": true }` (see [charter telemetry](#charter-telemetry)). Without it, the report says how many were left out (`unmatchedKeywordsOmitted` in JSON), counting a word once for each task it was in.
 
-A use of a word counts as unmatched if no trigger matched it when it was recorded and no on-demand trigger in `manifest.adf` would match it now. So a word that a trigger added since covers is not reported, and removing a trigger does not turn its earlier matches into unmatched words. If the manifest is missing or cannot be parsed, words are compared with the triggers that matched something in the log instead, and no ops are proposed.
+A use of a word counts as unmatched if no trigger matched it when it was recorded and no on-demand trigger in `manifest.adf` would match it now. So a word that a trigger added since covers is not reported, and removing a trigger does not turn its earlier matches into unmatched words. Likewise, a word is proposed only for a module with a current trigger that matches another word of the same tasks. If the manifest is missing or cannot be parsed, a warning on stderr says so, the triggers that matched something in the log are used instead, and no ops are proposed.
 
 ```bash
 npx charter adf suggest

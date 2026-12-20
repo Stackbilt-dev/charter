@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CLIOptions } from '../index';
+import { parseAdf, parseManifest } from '@stackbilt/adf';
 import { adfSuggestCommand, buildSuggestReport } from '../commands/adf-suggest';
 import type { AdfConstraintEvent, AdfResolutionEvent, CliTelemetryEvent } from '../telemetry';
 
@@ -68,6 +69,8 @@ function constraintEvent(overrides: Partial<AdfConstraintEvent> = {}): AdfConstr
     ...overrides,
   };
 }
+
+const manifest = (onDemand: string) => parseManifest(parseAdf(`ADF: 0.1\n\n📦 DEFAULT_LOAD:\n  - core.adf\n\n📂 ON_DEMAND:\n${onDemand}\n`));
 
 describe('buildSuggestReport', () => {
   it('flags a dead module once it appears enough times with zero matches', () => {
@@ -142,17 +145,30 @@ describe('buildSuggestReport', () => {
     expect(nearMisses(false)).toEqual(['invoices']);
   });
 
-  it('compares words with the current triggers when it is given them, in any case, not with those that fired', () => {
+  it('compares words with the triggers of the manifest it is given, in any case, not with those that fired', () => {
     const fired = resolutionEvent({
       keywords: ['react'],
       triggerMatches: [{ module: 'frontend.adf', trigger: 'React', matched: true, matchedKeywords: ['react'], loadReason: 'trigger' }],
     });
     const missed = resolutionEvent({ keywords: ['react', 'invoices'] });
-    const nearMisses = (triggers?: string[]) => buildSuggestReport([fired, missed, missed, missed], [], 3, 60, 'events.ndjson', [], triggers)
+    const nearMisses = (items?: string) => buildSuggestReport([fired, missed, missed, missed], [], 3, 60, 'events.ndjson', [], items === undefined ? undefined : manifest(items))
       .nearMissKeywords.map((f) => `${f.keyword} ${f.occurrences}x`);
     expect(nearMisses()).toEqual(['invoices 3x']);
-    expect(nearMisses(['INVOICE'])).toEqual(['react 3x']);
-    expect(nearMisses([])).toEqual(['react 3x', 'invoices 3x']);
+    expect(nearMisses('  - other.adf (Triggers on: ledger)\n  - billing.adf (Triggers on: payment, INVOICE)')).toEqual(['react 3x']);
+    expect(nearMisses('  - other.adf (Triggers on: ledger)')).toEqual(['react 3x', 'invoices 3x']);
+  });
+
+  it('looks for the module in the manifest it is given too, and leaves out one that loads by default', () => {
+    const res = resolutionEvent({
+      keywords: ['Invoice', 'widget'],
+      triggerMatches: [{ module: 'billing.adf', trigger: 'invoice', matched: true, matchedKeywords: ['invoice'], loadReason: 'trigger' }],
+    });
+    const modules = (items?: string) => buildSuggestReport([res, res, res], [], 3, 60, 'events.ndjson', [], items === undefined ? undefined : manifest(items))
+      .coOccurrenceCandidates.map((c) => `${c.keyword} -> ${c.module}`);
+    expect(modules()).toEqual(['widget -> billing.adf']);
+    expect(modules('  - billing.adf (Triggers on: payment)\n  - audit.adf (Triggers on: ledger, invoice)')).toEqual(['widget -> audit.adf']);
+    expect(modules('  - billing.adf (Triggers on: payment)')).toEqual([]);
+    expect(modules('  - core.adf (Triggers on: invoice)')).toEqual([]);
   });
 
   it('joins a resolution to a same-session failing command and counts it as a correlated failure', () => {
@@ -558,7 +574,7 @@ describe('adfSuggestCommand', () => {
     fs.writeFileSync(path.join(tmp, '.ai', 'manifest.adf'), MANIFEST_ADF);
 
     const res = resolutionEvent({
-      keywords: ['widget'],
+      keywords: ['react', 'widget'],
       triggerMatches: [
         { module: 'frontend.adf', trigger: 'react', matched: true, matchedKeywords: ['react'], loadReason: 'trigger' },
       ],
@@ -587,7 +603,7 @@ describe('adfSuggestCommand', () => {
     // applying two separate REPLACE_BULLET ops at the same index in sequence
     // would make the second clobber the first (this regressed once already).
     const res = resolutionEvent({
-      keywords: ['gizmo', 'widget'],
+      keywords: ['react', 'gizmo', 'widget'],
       triggerMatches: [
         { module: 'frontend.adf', trigger: 'react', matched: true, matchedKeywords: ['react'], loadReason: 'trigger' },
       ],
@@ -612,7 +628,7 @@ describe('adfSuggestCommand', () => {
     fs.writeFileSync(path.join(tmp, '.ai', 'manifest.adf'), MANIFEST_ADF);
 
     const res = resolutionEvent({
-      keywords: ['widget'],
+      keywords: ['api', 'widget'],
       triggerMatches: [
         { module: 'backend.adf', trigger: 'api', matched: true, matchedKeywords: ['api'], loadReason: 'trigger' },
       ],
@@ -635,7 +651,7 @@ describe('adfSuggestCommand', () => {
     fs.writeFileSync(path.join(tmp, '.ai', 'manifest.adf'), MANIFEST_ADF);
 
     const res = resolutionEvent({
-      keywords: ['widget'],
+      keywords: ['react', 'api', 'widget'],
       triggerMatches: [
         { module: 'frontend.adf', trigger: 'react', matched: true, matchedKeywords: ['react'], loadReason: 'trigger' },
         { module: 'backend.adf', trigger: 'api', matched: true, matchedKeywords: ['api'], loadReason: 'trigger' },
@@ -672,7 +688,9 @@ describe('adfSuggestCommand', () => {
 
     const logs: string[] = [];
     vi.spyOn(console, 'log').mockImplementation((msg: string) => logs.push(msg));
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
     expect(adfSuggestCommand(baseOptions, ['--emit-ops', 'ops.json'])).toBe(0);
+    expect(warn.mock.calls.map(([msg]) => (msg as string).replace(/^Warning: /, ''))).toEqual([expect.stringMatching(reason)]);
 
     const report = JSON.parse(logs[0]) as { nearMissKeywords: Array<{ keyword: string }>; skippedCandidates: Array<{ keyword: string; reason: string }> };
     expect(report.nearMissKeywords.map((f) => f.keyword)).toEqual(['widget']);
@@ -687,7 +705,7 @@ describe('adfSuggestCommand', () => {
     fs.writeFileSync(path.join(tmp, '.ai', 'manifest.adf'), MANIFEST_ADF);
 
     const res = resolutionEvent({
-      keywords: ['widget'],
+      keywords: ['react', 'widget'],
       triggerMatches: [
         { module: 'frontend.adf', trigger: 'react', matched: true, matchedKeywords: ['react'], loadReason: 'trigger' },
       ],
@@ -710,7 +728,7 @@ describe('adfSuggestCommand', () => {
     fs.writeFileSync(path.join(tmp, 'custom-ai', 'manifest.adf'), MANIFEST_ADF);
 
     const res = resolutionEvent({
-      keywords: ['widget'],
+      keywords: ['react', 'widget'],
       triggerMatches: [
         { module: 'frontend.adf', trigger: 'react', matched: true, matchedKeywords: ['react'], loadReason: 'trigger' },
       ],

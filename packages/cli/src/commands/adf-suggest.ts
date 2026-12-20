@@ -28,14 +28,14 @@
  * ever applied automatically. Ambiguous candidates (tied top module) are
  * reported but never turned into an op.
  *
- * Which words are unmatched depends on the triggers in manifest.adf as it is
- * now (#515); the triggers that fired in the log stand in for them only when
- * the manifest cannot be read.
+ * Which words are unmatched, and which modules they appear alongside, depends
+ * on the triggers in manifest.adf as it is now (#515); the triggers that fired
+ * in the log stand in for them only when the manifest cannot be read.
  */
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { parseAdf, parseManifest, formatTriggerEntry, isKeywordMatch } from '@stackbilt/adf';
+import { parseAdf, parseManifest, buildTriggerReport, formatTriggerEntry, isKeywordMatch } from '@stackbilt/adf';
 import type { AdfDocument, Manifest, PatchOperation } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { EXIT_CODE } from '../index';
@@ -73,8 +73,8 @@ export interface LoadedButViolatedFinding {
 
 /**
  * A candidate trigger-keyword-to-module pairing based purely on
- * co-occurrence: `keyword` never matches any trigger itself, but shows up
- * in the same task alongside a keyword that already triggers `module`.
+ * co-occurrence: `keyword` matches no trigger in the manifest, but shows up
+ * in the same task alongside a keyword that does trigger `module`.
  * Heuristic, not failure-backed — see file header. `ambiguous` is true
  * when another module tied for the top co-occurrence count, in which case
  * no op is ever generated for this candidate.
@@ -121,8 +121,10 @@ export function adfSuggestCommand(options: CLIOptions, args: string[]): number {
   const telemetryFile = path.join(options.configPath, 'telemetry', 'events.ndjson');
   const { resolutionEvents, commandEvents, constraintEvents } = readEvents(telemetryFile);
   const current = readManifest(path.join(aiDir, 'manifest.adf'));
-  const currentTriggers = 'problem' in current ? undefined : current.manifest.onDemand.flatMap((m) => m.triggers);
-  const report = buildSuggestReport(resolutionEvents, commandEvents, minOccurrences, windowMinutes, telemetryFile, constraintEvents, currentTriggers);
+  if ('problem' in current && resolutionEvents.length > 0) {
+    console.error(`Warning: ${current.problem}. Task words are compared with the triggers that matched in the log instead, and no op is proposed.`);
+  }
+  const report = buildSuggestReport(resolutionEvents, commandEvents, minOccurrences, windowMinutes, telemetryFile, constraintEvents, 'problem' in current ? undefined : current.manifest);
   const emitResult = buildEmitOps(report.coOccurrenceCandidates, current);
 
   if (emitOpsFile) {
@@ -137,7 +139,7 @@ export function adfSuggestCommand(options: CLIOptions, args: string[]): number {
       skippedCandidates: emitResult.skipped,
     }, null, 2));
   } else {
-    printReport(report, keepsUnmatchedKeywords(options.configPath));
+    printReport(report, keepsUnmatchedKeywords(options.configPath), 'problem' in current ? 'trigger that matched in the log' : 'trigger in the manifest');
     printEmitOpsSection(emitResult, emitOpsFile);
   }
 
@@ -331,7 +333,7 @@ interface LoadedModuleStats {
   exactFailures: number;
 }
 
-/** `currentTriggers` are the on-demand triggers in the manifest now; leave it out when there is no manifest to read. */
+/** `currentManifest` is the manifest as it is now; leave it out when it cannot be read. */
 export function buildSuggestReport(
   resolutionEvents: AdfResolutionEvent[],
   commandEvents: CliTelemetryEvent[],
@@ -339,7 +341,7 @@ export function buildSuggestReport(
   windowMinutes: number,
   sourceFile: string,
   constraintEvents: AdfConstraintEvent[] = [],
-  currentTriggers?: readonly string[],
+  currentManifest?: Manifest,
 ): SuggestReport {
   const moduleOccurrences = new Map<string, number>();
   const moduleMatched = new Map<string, number>();
@@ -401,18 +403,22 @@ export function buildSuggestReport(
   // A use that matched a trigger removed since is not a miss, or removing one would bring it straight back as a
   // candidate for the module it was removed from, on the evidence of its own matches.
   // Without a manifest, the triggers that fired stand in for the current ones.
-  const triggers = currentTriggers ? [...new Set(currentTriggers.map((t) => t.toLowerCase()))] : [...firedTriggers];
-  const coveredNow = (kw: string): boolean => triggers.some((t) => isKeywordMatch(t, kw));
+  const firedTriggerMatches = (kw: string): boolean => [...firedTriggers].some((t) => isKeywordMatch(t, kw));
 
   // Second pass: needs firedTriggers fully populated first.
   for (const res of resolutionEvents) {
     const failed = hasCorrelatedFailure(res, failedCommandEvents, windowMinutes);
 
-    // Modules genuinely triggered on-demand in this event (excludes
+    // What the triggers in the manifest now match in this event.
+    const matchesNow = currentManifest && buildTriggerReport(currentManifest, [], res.keywords);
+    const matchedNow = matchesNow && new Set(matchesNow.flatMap((tm) => tm.matchedKeywords));
+    const coveredNow = (kw: string): boolean => matchedNow ? matchedNow.has(kw) : firedTriggerMatches(kw);
+
+    // Modules genuinely triggered on-demand by this event's words (excludes
     // default-load modules, which "resolve" regardless of keywords and so
     // can't be evidence of a keyword/module co-occurrence).
     const triggeredModulesThisEvent = new Set(
-      res.triggerMatches.filter((tm) => tm.matched && tm.loadReason === 'trigger').map((tm) => tm.module),
+      (matchesNow ?? res.triggerMatches).filter((tm) => tm.matched && tm.loadReason === 'trigger').map((tm) => tm.module),
     );
 
     // A single task can repeat a word (or an upstream producer can hand back
@@ -537,7 +543,7 @@ export function buildSuggestReport(
   };
 }
 
-function printReport(report: SuggestReport, keepsWords: boolean): void {
+function printReport(report: SuggestReport, keepsWords: boolean, comparedWith: string): void {
   console.log('');
   console.log('  charter adf suggest — diagnostics over ADF module resolution telemetry');
   console.log('');
@@ -558,7 +564,7 @@ function printReport(report: SuggestReport, keepsWords: boolean): void {
   }
   console.log('');
 
-  console.log('  Recurring unmatched keywords (no trigger, anywhere, matches this keyword):');
+  console.log(`  Recurring unmatched keywords (no ${comparedWith} matches this keyword):`);
   if (report.nearMissKeywords.length === 0) {
     console.log('    (none)');
   } else {

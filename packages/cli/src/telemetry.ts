@@ -8,7 +8,9 @@
  * resolution events store the triggers the task, keywords and file names
  * matched, not the words themselves; every word only when `.charter/config.json`
  * sets `telemetry.keepUnmatchedKeywords` (#507), since a task can name a
- * password or a customer.
+ * password or a customer. From the project's `.ai/` files they also store
+ * module file names and triggers, and ADF constraint events store the module
+ * and metric name of a failed ceiling.
  */
 
 import * as fs from 'node:fs';

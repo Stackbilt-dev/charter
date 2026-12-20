@@ -249,8 +249,8 @@ describe('adf suggest (#507)', () => {
 
   // The steps of #515, with the real commands.
   describe('compares words with the triggers in the manifest now (#515)', () => {
-    const setTriggers = (billing: string): void => fs.writeFileSync(path.join('.ai', 'manifest.adf'),
-      MANIFEST.replace('security.adf (Triggers on: password, Rotate)', `billing.adf (Triggers on: ${billing})\n  - audit.adf (Triggers on: ledger)`));
+    const setTriggers = (billing: string, audit = 'ledger'): void => fs.writeFileSync(path.join('.ai', 'manifest.adf'),
+      MANIFEST.replace('security.adf (Triggers on: password, Rotate)', `billing.adf (Triggers on: ${billing})\n  - audit.adf (Triggers on: ${audit})`));
     const bundle = async (task: string, times: number): Promise<void> => {
       for (let i = 0; i < times; i++) expect(await run(['adf', 'bundle', '--task', task])).toBe(0);
     };
@@ -276,6 +276,24 @@ describe('adf suggest (#507)', () => {
       await bundle('invoices ledger', 3);
       setTriggers('payment, Invoice');
       expect(reported()).toEqual({ words: [], candidates: [] });
+    });
+
+    it('does not report a word that a trigger of another module than the first matches', async () => {
+      setTriggers('payment');
+      await bundle('invoices payment', 3);
+      setTriggers('payment', 'ledger, invoice');
+      expect(reported()).toEqual({ words: [], candidates: [] });
+    });
+
+    it.each([
+      ['the module a trigger was moved to', 'ledger, invoice', ['widget -> audit.adf']],
+      ['no module when the trigger was removed', 'ledger', []],
+    ])('proposes a word for %s', async (_name, audit, candidates) => {
+      setTriggers('payment, invoice');
+      await bundle('invoice widget', 3);
+      setTriggers('payment', audit);
+      expect(reported()).toEqual({ words: ['widget 3x'], candidates });
+      expect(console.error).not.toHaveBeenCalledWith(expect.stringContaining('Warning: '));
     });
 
     it.each([true, false])('does not count the matches of a removed trigger as misses (words kept: %s)', async (kept) => {

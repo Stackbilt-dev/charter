@@ -187,6 +187,8 @@ function printHelp(): void {
   console.log('    - adf bundle, adf context and charter serve also record which triggers the task, keywords and file names');
   console.log('      matched; the words themselves only with "telemetry": { "keepUnmatchedKeywords": true }');
   console.log('      in .charter/config.json (adf suggest needs them to find missing triggers)');
+  console.log('    - These also record module file names and triggers from the manifest, and adf evidence records the module and');
+  console.log('      metric name of each metric over its ceiling');
   console.log('    - Local only. Turn it off with --no-telemetry, CHARTER_TELEMETRY=0 or DO_NOT_TRACK=1');
   console.log('');
 }
