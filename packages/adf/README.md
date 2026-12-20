@@ -180,7 +180,7 @@ Immutable patcher. Returns a new document; the original is never mutated. Suppor
 | `ADD_BULLET` | list/map section | Append an item or entry |
 | `REPLACE_BULLET` | list/map section | Replace item at index |
 | `REMOVE_BULLET` | list/map section | Remove item at index |
-| `ADD_SECTION` | document | Add new section (throws if duplicate) |
+| `ADD_SECTION` | document | Add new section (throws if duplicate, or if `parseAdf` could not read its header back) |
 | `REPLACE_SECTION` | document | Replace entire section content |
 | `REMOVE_SECTION` | document | Remove section by key |
 | `UPDATE_METRIC` | metric section | Update value by key (ceiling/unit immutable) |
@@ -464,7 +464,7 @@ Emoji decorations are **semantic attention markers**, not cosmetic:
 
 - They act as high-contrast token boundaries for transformer attention
 - The formatter auto-injects standard decorations for canonical keys
-- Custom sections can use any emoji (or none) — the parser strips them for AST processing
+- Custom sections can use any emoji of one code point (or none; not a flag, a keycap, or one with a skin tone or joined parts) — the parser strips them for AST processing
 - Emoji is never part of the key itself; `🎯 TASK:` and `TASK:` parse identically
 
 ### Weight Annotations

@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { formatAdf } from '../formatter';
+import { parseAdf } from '../parser';
 import { applyPatches } from '../patcher';
 import type { AdfDocument, PatchOperation } from '../types';
 
@@ -126,6 +128,53 @@ describe('applyPatches', () => {
         },
       ])
     ).toThrow('already exists');
+  });
+
+  // --- A header parseAdf cannot read back loses the section on the next rewrite (#519) ---
+
+  const addSection = (key: string, decoration?: string | null): AdfDocument =>
+    applyPatches(makeDoc(), [{ op: 'ADD_SECTION', key, decoration, content: { type: 'list', items: ['x'] } }]);
+
+  it.each([
+    'notes', 'SET-UP', '2FA', 'SETUP & RUN', '_SETUP', '\u00C9TAT', '', ' SETUP', 'SETUP ', 'SETUP:', 'SETUP: X', 'SETUP [advisory]', 'SETUP\nX', 'a\nSETUP',
+  ])('ADD_SECTION: rejects the key %j', (key) => {
+    expect(() => addSection(key)).toThrow(`Patch error [ADD_SECTION]: Key ${JSON.stringify(key)} cannot be read back`);
+    // The key is at fault, whatever the decoration
+    expect(() => addSection(key, '\u2192')).toThrow(`Key ${JSON.stringify(key)} cannot`);
+  });
+
+  it('ADD_SECTION: points a weight in the key to the weight field', () => {
+    expect(() => addSection('SETUP [advisory]')).toThrow('give a weight in the op\'s "weight" field');
+  });
+
+  it.each([
+    ['a keycap', '1\uFE0F\u20E3'],
+    ['a flag', '\u{1F1E8}\u{1F1E6}'],
+    ['a skin tone', '\u{1F44D}\u{1F3FD}'],
+    ['joined parts', '\u{1F468}\u200D\u{1F4BB}'],
+    ['an arrow', '\u2192'],
+    ['a star', '\u2605'],
+    ['two emoji', '\u{1F4CB}\u{1F4CB}'],
+    ['a word', 'MY'],
+    ['an emoji and a word', '\u{1F4CB} MY'],
+    ['a space before the emoji', ' \u{1F4CB}'],
+    ['a line of text before the emoji', 'text\n\u{1F4CB}'],
+    ['a line break', '\n'],
+    ['a whole header before it', '\u{1F4CB} SETUP:\n\u{1F4CB}'],
+  ])('ADD_SECTION: rejects a decoration with %s', (_name, decoration) => {
+    expect(() => addSection('SETUP', decoration)).toThrow(
+      `Patch error [ADD_SECTION]: Decoration ${JSON.stringify(decoration)} of section "SETUP" cannot be read back`
+    );
+  });
+
+  it.each<[string, string | null | undefined]>([
+    ['SETUP', undefined], ['SETUP', null], ['SETUP', ''], ['SETUP NOTES', null], ['STEP 2', null], ['X_1', null],
+    ['CONTEXT', null], ['CONTEXT', ''],
+    ['SETUP', '\u{1F4CB}'], ['SETUP', '\u{1F4CB} '], ['SETUP', '\u2699'], ['SETUP', '\u2699\uFE0F'], ['RISKS', '\u26A0\uFE0F'],
+  ])('ADD_SECTION: accepts the key %j with the decoration %j, which reads back', (key, decoration) => {
+    const sections = parseAdf(formatAdf(addSection(key, decoration))).sections;
+    expect(sections.find(s => s.key === key)?.content).toEqual({ type: 'list', items: ['x'] });
+    expect(sections).toHaveLength(makeDoc().sections.length + 1);
   });
 
   it('REPLACE_SECTION: replaces section content', () => {

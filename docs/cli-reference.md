@@ -559,7 +559,9 @@ npx charter adf fmt .ai/core.adf --write   # reformat in-place
 npx charter adf fmt .ai/core.adf --check   # CI: exit 1 if not canonical
 ```
 
-A module that `adf fmt --write`, `adf patch`, `adf tidy` or `adf migrate` has just written passes `--check`, unless `adf patch` added a section whose header cannot be read back. A key is one or more words of `A-Z`, `0-9` and `_`, the first starting with a letter, such as `SETUP NOTES`: `notes`, `SET-UP` and `2FA` are not keys. A decoration is one emoji: not a flag, a keycap, one with a skin tone or joined parts, or a symbol such as `→` or `★`. `adf fmt --write` adds a section with a header that cannot be read back to the one above it, or drops it if it comes first.
+A module that `adf fmt --write`, `adf patch`, `adf tidy` or `adf migrate` has just written passes `--check`.
+
+In a section header, a key is one or more words of `A-Z`, `0-9` and `_`, the first starting with a letter, such as `SETUP NOTES`: `notes`, `SET-UP` and `2FA` are not keys. A decoration is one emoji: not a flag, a keycap, one with a skin tone or joined parts, or a symbol such as `→` or `★`. A weight, `[load-bearing]` or `[advisory]`, can follow the key. In a file edited by hand, any other header is read as text: `adf fmt --write` adds that section to the one above it, or drops it if it comes first.
 
 ### charter adf patch
 
@@ -571,6 +573,8 @@ npx charter adf patch .ai/state.adf --ops-file patches.json
 ```
 
 **Operations:** `ADD_BULLET`, `REPLACE_BULLET`, `REMOVE_BULLET`, `ADD_SECTION`, `REPLACE_SECTION`, `REMOVE_SECTION`, `UPDATE_METRIC`.
+
+`ADD_SECTION` takes only a key and decoration that can be read back as a [section header](#charter-adf-fmt). If an operation fails, the command exits with code 2, says why, and leaves the file as it was.
 
 With `--format json`, the output includes a `changes[]` array showing per-op before/after values:
 
