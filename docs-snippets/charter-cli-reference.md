@@ -242,7 +242,7 @@ npx charter telemetry report --period 7d --format json
 ```
 
 - Captured on each CLI run unless turned off: timestamp, command path, flag names, output format, duration, exit code. Of the command line, only names Charter defines are stored, never any other value or argument. `CHARTER_SESSION_ID` is stored as given, if it is set.
-- `adf bundle`, `adf context` and the `charter serve` tool `getProjectContext` also store which triggers the task or keywords, and the file names, matched, and module file names and triggers from the manifest. `adf evidence` stores the module file name and metric name of each metric over its ceiling. No file contents are captured.
+- `adf bundle`, `adf context` and the `charter serve` tool `getProjectContext` also store which triggers the task or keywords, and the file names, matched, and module file names and triggers from the manifest. `adf evidence` stores the module file name and metric name of each metric over its ceiling. No source code is captured.
 - `"telemetry": { "keepUnmatchedKeywords": true }` in `.charter/config.json` stores every word as typed, which `charter adf suggest` needs to find missing triggers. The words can include a password or a name.
 - Turn it off (3.0.0 and later) with `--no-telemetry`, `CHARTER_TELEMETRY=0` or `DO_NOT_TRACK=1`.
 

@@ -2,7 +2,7 @@
  * CLI telemetry (local-first, append-only).
  *
  * Writes command execution metadata to .charter/telemetry/events.ndjson.
- * It stores no file contents and no free text from the command line: only the
+ * It stores no source code and no free text from the command line: only the
  * command, subcommand and flag names Charter defines (known-args.ts). From the
  * environment it stores CHARTER_SESSION_ID, as given. ADF
  * resolution events store the triggers the task, keywords and file names

@@ -394,7 +394,7 @@ so dependencies and build output cannot resolve a reference.
 ### charter telemetry
 
 Reports local command telemetry. Reads `<configPath>/telemetry/events.ndjson`, which Charter
-appends to on every run unless it is turned off (below). No file contents are stored, but the log is more than command
+appends to on every run unless it is turned off (below). No source code is stored, but the log is more than command
 names:
 
 - every command records its name, flag names, output format, duration and exit code. Only names that Charter defines are
@@ -918,7 +918,7 @@ Diagnostics over `.charter/telemetry/events.ndjson`: dead modules, recurring unm
 
 Recurring unmatched keywords and `--emit-ops` candidates need the words that matched no trigger, which are recorded only when `.charter/config.json` sets `"telemetry": { "keepUnmatchedKeywords": true }` (see [charter telemetry](#charter-telemetry)). Without it, the report says how many were left out (`unmatchedKeywordsOmitted` in JSON), counting a word once for each task it was in.
 
-A use of a word counts as unmatched if no trigger matched it when it was recorded and no on-demand trigger in `manifest.adf` would match it now. So a word that a trigger added since covers is not reported, and removing a trigger does not turn its earlier matches into unmatched words. Likewise, a word is proposed only for a module with a current trigger that matches another word of the same tasks. If the manifest is missing or cannot be parsed, a warning on stderr says so, the triggers that matched something in the log are used instead, and no ops are proposed.
+A use of a word counts as unmatched if no trigger matched it when it was recorded and no on-demand trigger in `manifest.adf` would match it now. So a word that a trigger added since covers is not reported, and removing a trigger does not turn its earlier matches into unmatched words. Likewise, a word is proposed only for a module with a current trigger that matches another word of the same tasks. If the manifest is missing or cannot be parsed, a warning on stderr says so, the triggers that matched something in the log are used instead, and no ops are proposed. There is also a warning if the manifest has no on-demand triggers but the log was recorded with some, because a damaged `ON_DEMAND` section reads as empty.
 
 ```bash
 npx charter adf suggest

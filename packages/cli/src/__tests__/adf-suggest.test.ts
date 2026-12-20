@@ -698,6 +698,42 @@ describe('adfSuggestCommand', () => {
     expect(JSON.parse(fs.readFileSync('ops.json', 'utf-8'))).toEqual([]);
   });
 
+  describe('what words are compared with', () => {
+    const triggerMatches = [{ module: 'frontend.adf', trigger: 'react', matched: true, matchedKeywords: ['react'], loadReason: 'trigger' as const }];
+    const NO_TRIGGERS = /has no on-demand triggers, but the log was recorded with some/;
+    const suggest = (keywords: string[], content: string | undefined, matches: AdfResolutionEvent['triggerMatches'] = triggerMatches) => {
+      const tmp = tmpDir();
+      process.chdir(tmp);
+      fs.mkdirSync('.ai');
+      if (content !== undefined) fs.writeFileSync(path.join('.ai', 'manifest.adf'), content);
+      writeTelemetry(tmp, [resolutionEvent({ keywords, triggerMatches: matches })]);
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      for (const spy of [log, error]) spy.mockClear();
+      expect(adfSuggestCommand({ ...baseOptions, format: 'text' }, [])).toBe(0);
+      return { text: log.mock.calls.map(([msg]) => msg as string).join('\n'), warnings: error.mock.calls.map(([msg]) => msg as string) };
+    };
+
+    it('names it in the heading', () => {
+      expect(suggest(['react', 'widget'], MANIFEST_ADF)).toMatchObject({ text: expect.stringContaining('(no trigger in the manifest matches this keyword)') as string, warnings: [] });
+      expect(suggest(['react', 'widget'], undefined).text).toContain('(no trigger that matched in the log matches this keyword)');
+    });
+
+    it.each([
+      ['an empty manifest', ''],
+      ['a manifest without ON_DEMAND', 'ADF: 0.1\n\n📦 DEFAULT_LOAD:\n  - core.adf\n'],
+      ['an ON_DEMAND section with conflict markers', MANIFEST_ADF.replace('  - frontend', '<<<<<<< HEAD\n  - frontend')],
+    ])('warns about %s when the log was recorded with triggers', (_name, content) => {
+      expect(suggest(['react', 'widget'], content).warnings).toEqual([expect.stringMatching(NO_TRIGGERS)]);
+      expect(suggest(['widget'], content, []).warnings).toEqual([]);
+    });
+
+    it.each([['missing', undefined], ['empty', '']])('does not warn about a manifest that is %s when the log holds no unmatched words', (_name, content) => {
+      expect(suggest(['react'], content).warnings).toEqual([]);
+      expect(suggest(['React', 'the'], content).warnings).toEqual([]);
+    });
+  });
+
   it('does not write an ops file when --emit-ops is not passed, only shows the preview', () => {
     const tmp = tmpDir();
     process.chdir(tmp);

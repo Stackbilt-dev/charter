@@ -121,8 +121,14 @@ export function adfSuggestCommand(options: CLIOptions, args: string[]): number {
   const telemetryFile = path.join(options.configPath, 'telemetry', 'events.ndjson');
   const { resolutionEvents, commandEvents, constraintEvents } = readEvents(telemetryFile);
   const current = readManifest(path.join(aiDir, 'manifest.adf'));
-  if ('problem' in current && resolutionEvents.length > 0) {
-    console.error(`Warning: ${current.problem}. Task words are compared with the triggers that matched in the log instead, and no op is proposed.`);
+  // Only a log with unmatched words depends on the manifest; by default it has none (#507).
+  if (resolutionEvents.some((res) => unmatchedThen(res).length > 0)) {
+    if ('problem' in current) {
+      console.error(`Warning: ${current.problem}. Task words are compared with the triggers that matched in the log instead, and no op is proposed.`);
+    } else if (current.manifest.onDemand.every((m) => m.triggers.length === 0) && resolutionEvents.some((res) => res.triggerMatches.length > 0)) {
+      // parseAdf accepts a damaged file, so this is all that shows an ON_DEMAND section it could not read as a list.
+      console.error(`Warning: ${path.join(aiDir, 'manifest.adf')} has no on-demand triggers, but the log was recorded with some. Check its ON_DEMAND section: until it has triggers, no word counts as covered and no op is proposed.`);
+    }
   }
   const report = buildSuggestReport(resolutionEvents, commandEvents, minOccurrences, windowMinutes, telemetryFile, constraintEvents, 'problem' in current ? undefined : current.manifest);
   const emitResult = buildEmitOps(report.coOccurrenceCandidates, current);
@@ -327,6 +333,15 @@ function groupBy<T>(items: T[], keyFn: (item: T) => string): Map<string, T[]> {
   return groups;
 }
 
+/** The stored words of a resolution that no trigger matched when it was recorded: lowercased, each once, without stopwords. */
+function unmatchedThen(res: AdfResolutionEvent): string[] {
+  // matchedKeywords (buildTriggerReport) are always lowercased; normalize the words too, so a capitalized
+  // keyword that DID match isn't falsely reported as a miss. Each word counts once, so one invocation with a
+  // repeated word can't alone cross --min-occurrences.
+  const matched = new Set(res.triggerMatches.flatMap((tm) => tm.matchedKeywords));
+  return [...new Set(res.keywords.map((kw) => kw.toLowerCase()))].filter((kw) => !STOPWORDS.has(kw) && !matched.has(kw));
+}
+
 interface LoadedModuleStats {
   occurrences: number;
   correlatedFailures: number;
@@ -421,22 +436,9 @@ export function buildSuggestReport(
       (matchesNow ?? res.triggerMatches).filter((tm) => tm.matched && tm.loadReason === 'trigger').map((tm) => tm.module),
     );
 
-    // A single task can repeat a word (or an upstream producer can hand back
-    // a non-deduplicated keyword array) — dedupe per event so one invocation
-    // with a repeated word can't alone cross --min-occurrences.
-    const seenKeywordsThisEvent = new Set<string>();
-    const matchedThisEvent = new Set(res.triggerMatches.flatMap((tm) => tm.matchedKeywords));
-    const unmatchedKeywordsThisEvent: string[] = [];
-    for (const rawKw of res.keywords) {
-      // matchedKeywords (buildTriggerReport) are always lowercased; normalize
-      // here too so "Audit" and "audit" aren't treated as different keywords
-      // and a capitalized keyword that DID match isn't falsely reported as a miss.
-      const kw = rawKw.toLowerCase();
-      if (seenKeywordsThisEvent.has(kw)) continue;
-      seenKeywordsThisEvent.add(kw);
-      if (STOPWORDS.has(kw) || matchedThisEvent.has(kw) || coveredNow(kw)) continue;
+    const unmatchedKeywordsThisEvent = unmatchedThen(res).filter((kw) => !coveredNow(kw));
+    for (const kw of unmatchedKeywordsThisEvent) {
       keywordOccurrences.set(kw, (keywordOccurrences.get(kw) ?? 0) + 1);
-      unmatchedKeywordsThisEvent.push(kw);
       if (failed) {
         keywordCorrelatedFailures.set(kw, (keywordCorrelatedFailures.get(kw) ?? 0) + 1);
       }
