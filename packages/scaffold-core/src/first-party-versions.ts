@@ -10,7 +10,7 @@
  * packages/cli/package.json; a test fails when a version bump leaves it behind
  * (PUBLISHING.md, Phase 2).
  */
-export const STACKBILT_CLI_RANGE = '^3.0.0';
+export const STACKBILT_CLI_RANGE = '^3.0.3';
 
 /*
  * The two below are released from their own repos. On 0.x a caret stops at the
