@@ -6,6 +6,8 @@ The format is based on Keep a Changelog and follows Semantic Versioning.
 
 ## [Unreleased]
 
+## [3.0.3] - 2026-12-20
+
 ### Fixed
 
 - **A module that `charter adf patch` writes passes `charter adf fmt --check`** ([#499](https://github.com/Stackbilt-dev/charter/issues/499)). After a bullet that spans lines was added, with a blank line, trailing spaces or a nested bullet in it, such as a code block, the check failed until `adf fmt --write` was run. In `@stackbilt/adf`, `formatAdf` now writes any document as it would write it after reading it back, so formatting twice gives the same text. Files do not need reformatting: for a document that `parseAdf` returned, the output is the same as before, apart from the U+2028 entry below and a metric that cannot be read back as one, such as one with a blank unit (`loc: 1 / 2 [ ]`). For one built in memory, a blank line in a list item is written with the section's indent, spaces at line ends are trimmed, and a nested bullet becomes an item of its own at once, when every line of the section is an item, instead of on the next rewrite. An emoji decoration other than the section's standard one is written without its U+FE0F variation selector, which the parser always dropped, and an empty decoration (`""`) on a standard section is written as its standard emoji. A section whose header the parser cannot read, such as one with the key `notes`, is written as given, and `adf patch` no longer adds one (see the next entry).
