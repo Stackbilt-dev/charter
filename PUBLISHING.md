@@ -51,7 +51,7 @@ pnpm run install:smoke
 pnpm run pins:check
 ```
 
-`pins:check` asks npm whether the ranges scaffolds pin for packages released from other repos (`@stackbilt/contracts`, `@stackbilt/audit-chain`) still take each one's latest version. On 0.x a caret stops at the next minor, so after such a package publishes a new minor, raise its range in `packages/scaffold-core/src/first-party-versions.ts`. The release workflow runs it again for a pushed tag before releasing anything.
+`pins:check` asks npm whether the ranges scaffolds pin for packages released from other repos (`@stackbilt/contracts`, `@stackbilt/audit-chain`, `@stackbilt/llm-providers`) still take each one's latest version. On 0.x a caret stops at the next minor, so after such a package publishes a new minor, raise its range in `packages/scaffold-core/src/first-party-versions.ts`. The release workflow runs it again for a pushed tag before releasing anything.
 
 ## Phase 2: Version Bump
 

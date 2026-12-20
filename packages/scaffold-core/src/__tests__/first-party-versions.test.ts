@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { buildScaffold, materializeScaffold } from '../index';
-import { STACKBILT_AUDIT_CHAIN_RANGE, STACKBILT_CLI_RANGE, STACKBILT_CONTRACTS_RANGE, ZOD_RANGE } from '../first-party-versions';
+import { STACKBILT_AUDIT_CHAIN_RANGE, STACKBILT_CLI_RANGE, STACKBILT_CONTRACTS_RANGE, STACKBILT_LLM_PROVIDERS_RANGE, ZOD_RANGE } from '../first-party-versions';
 
 const ROOT = path.resolve(__dirname, '../../../..');
 const CHECK = path.join(ROOT, 'scripts/check-scaffold-pins.mjs');
@@ -58,6 +58,13 @@ describe('first-party version pins (#496)', () => {
     expect(pkg.dependencies?.['@stackbilt/audit-chain']).toBe(STACKBILT_AUDIT_CHAIN_RANGE);
   });
 
+  it('an LLM scaffold pins @stackbilt/llm-providers from the same place', () => {
+    const intention = 'Support chatbot that answers customer questions with an LLM';
+    const { files } = materializeScaffold(buildScaffold(intention).facts);
+    const pkg = JSON.parse(files.find(f => f.path === 'package.json')!.content) as { dependencies?: Record<string, string> };
+    expect(pkg.dependencies?.['@stackbilt/llm-providers']).toBe(STACKBILT_LLM_PROVIDERS_RANGE);
+  });
+
   it('the contract stub names real exports, not a command that does not exist or a deprecated generator', () => {
     const result = buildScaffold('SaaS billing dashboard with Stripe integration, user management, usage analytics');
     const contract = result.files.find(f => f.path.startsWith('src/contracts/'));
@@ -66,6 +73,8 @@ describe('first-party version pins (#496)', () => {
     // generateRoutes is @deprecated in contracts 0.14.1 in favour of toHonoRouter.
     expect(contract!.content).not.toContain('generateRoutes');
     expect(contract!.content).toContain("toHonoRouter from '@stackbilt/contracts/hono'");
+    // hono is only an optional peer of @stackbilt/contracts, and scaffolds without an API lack it.
+    expect(contract!.content).toContain('it needs the hono package');
     expect(contract!.content).toContain('generateSQL');
   });
 });
@@ -74,13 +83,15 @@ describe('scripts/check-scaffold-pins.mjs (#496)', () => {
   const bare = (range: string): number[] => range.replace(/^\^/, '').split('.').map(Number);
   const CONTRACTS = bare(STACKBILT_CONTRACTS_RANGE);
   const AUDIT_CHAIN = bare(STACKBILT_AUDIT_CHAIN_RANGE);
+  const LLM_PROVIDERS = bare(STACKBILT_LLM_PROVIDERS_RANGE);
   /** Runs the check offline: every pinned package's latest version is given. */
-  const check = (contracts: number[] | string, auditChain: number[] | string = AUDIT_CHAIN) => {
+  const check = (contracts: number[] | string, auditChain: number[] | string = AUDIT_CHAIN, llmProviders: number[] | string = LLM_PROVIDERS) => {
     const v = (x: number[] | string) => (typeof x === 'string' ? x : x.join('.'));
     return spawnSync(process.execPath, [
       CHECK,
       '--latest', `@stackbilt/contracts@${v(contracts)}`,
       '--latest', `@stackbilt/audit-chain@${v(auditChain)}`,
+      '--latest', `@stackbilt/llm-providers@${v(llmProviders)}`,
     ], { encoding: 'utf-8' });
   };
 
@@ -97,6 +108,11 @@ describe('scripts/check-scaffold-pins.mjs (#496)', () => {
     const audit = check(CONTRACTS, [AUDIT_CHAIN[0], AUDIT_CHAIN[1] + 1, 0]);
     expect(audit.status).toBe(1);
     expect(audit.stderr).toContain('Raise STACKBILT_AUDIT_CHAIN_RANGE');
+    // On 1.x and later a caret takes every minor but not the next major.
+    expect(check(CONTRACTS, AUDIT_CHAIN, [LLM_PROVIDERS[0], LLM_PROVIDERS[1] + 27, 0]).status).toBe(0);
+    const llm = check(CONTRACTS, AUDIT_CHAIN, [LLM_PROVIDERS[0] + 1, 0, 0]);
+    expect(llm.status).toBe(1);
+    expect(llm.stderr).toContain('Raise STACKBILT_LLM_PROVIDERS_RANGE');
   });
 
   it('fails when the pinned version is newer than any published one, and exits 2 when it cannot tell', () => {

@@ -9,7 +9,7 @@
 
 import type { ScaffoldFacts, ScaffoldFile } from '../types';
 import { str, slugify, traitsInclude, type Facts } from './adf';
-import { STACKBILT_AUDIT_CHAIN_RANGE, STACKBILT_CLI_RANGE, STACKBILT_CONTRACTS_RANGE, ZOD_RANGE } from '../first-party-versions';
+import { STACKBILT_AUDIT_CHAIN_RANGE, STACKBILT_CLI_RANGE, STACKBILT_CONTRACTS_RANGE, STACKBILT_LLM_PROVIDERS_RANGE, ZOD_RANGE } from '../first-party-versions';
 
 // ─── Intent Detection ─────────────────────────────────────────────────────────
 // Augments scaffold output based on keywords in the user's description.
@@ -376,7 +376,8 @@ function renderContractTs(facts: Facts, projectName: string, prd: PrdSections): 
 import { defineContract } from '@stackbilt/contracts';
 
 // TODO: rename fields and operations to match your domain.
-// Mount it as Hono routes with toHonoRouter from '@stackbilt/contracts/hono';
+// Mount it as Hono routes with toHonoRouter from '@stackbilt/contracts/hono'
+// (it needs the hono package: add it to your dependencies if it is not there);
 // generate SQL, migrations, an SDK or tests with generateSQL, generateMigration,
 // generateSDK or generateTests from '@stackbilt/contracts'.
 
@@ -463,7 +464,7 @@ const FIRST_PARTY_DEPS: FirstPartyDep[] = [
   },
   {
     pkg: '@stackbilt/llm-providers',
-    version: '^1.0.0',
+    version: STACKBILT_LLM_PROVIDERS_RANGE,
     depType: 'dep',
     trigger: (facts, intention) =>
       traitsInclude(facts, 'llm', 'ai', 'inference', 'chat', 'embedding') ||

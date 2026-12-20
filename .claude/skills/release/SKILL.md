@@ -8,9 +8,9 @@ Execute the full Charter release process for the current version bump.
 
 2. **Update CHANGELOG.md** — move the `[Unreleased]` section to a new version section with today's date. Format: `## [X.Y.Z] - YYYY-MM-DD`.
 
-3. **Bump all package versions** — update `version` in every `packages/*/package.json` and the root `package.json` devDependency for `@stackbilt/cli`.
+3. **Bump all package versions** — update `version` in every `packages/*/package.json` and the root `package.json` devDependency for `@stackbilt/cli`. Set `STACKBILT_CLI_RANGE` in `packages/scaffold-core/src/first-party-versions.ts` to `^X.Y.Z`, the `@stackbilt/cli` range scaffolds pin (PUBLISHING.md, Phase 2): a test fails until it matches.
 
-4. **Build** — run `pnpm run build` and confirm it succeeds with no errors.
+4. **Build and check** — run `pnpm run build` and confirm it succeeds with no errors. Run `pnpm exec vitest run packages/scaffold-core` and `pnpm run pins:check` (it asks npm whether the pins for packages released from other repos still take their latest versions). The release workflow runs `pins:check` again for the pushed tag and publishes nothing if it fails.
 
 5. **Commit** — use `/commit` to stage and commit all version/changelog changes. Message format: `chore(release): bump all packages to vX.Y.Z`.
 

@@ -21,7 +21,8 @@ jobs:
   # which never takes a new minor (#496). The answer depends on npm, not on the
   # tag, so it runs before anything is released, and only for a pushed tag: a
   # workflow_dispatch re-run or backfill of an existing tag skips it, so a newer
-  # minor published since cannot block one. A failure here releases nothing.
+  # minor published since cannot block one. The release jobs run only when this
+  # job succeeded or was skipped, so a failed or cancelled check releases nothing.
   check-scaffold-pins:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -40,7 +41,7 @@ jobs:
   publish-release:
     needs: check-scaffold-pins
     # !cancelled() lets this run when check-scaffold-pins was skipped (workflow_dispatch).
-    if: ${{ !cancelled() && needs.check-scaffold-pins.result != 'failure' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && contains(fromJSON('["success", "skipped"]'), needs.check-scaffold-pins.result) && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -117,7 +118,7 @@ jobs:
 
   publish-npm:
     needs: check-scaffold-pins
-    if: ${{ !cancelled() && needs.check-scaffold-pins.result != 'failure' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && contains(fromJSON('["success", "skipped"]'), needs.check-scaffold-pins.result) && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

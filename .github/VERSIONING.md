@@ -10,7 +10,7 @@ For any release tag `vX.Y.Z`:
 packages/*/package.json  →  "version": "X.Y.Z"
 ```
 
-All packages under `packages/*` ship together at the same version. There is no per-package version drift.
+All packages under `packages/*` ship together at the same version. There is no per-package version drift. Scaffolds pin `@stackbilt/cli` at that version too: `STACKBILT_CLI_RANGE` in `packages/scaffold-core/src/first-party-versions.ts` is raised with each release, and a test fails until it matches.
 
 ## Enforcement
 

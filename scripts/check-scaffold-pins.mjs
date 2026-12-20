@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Fails when a scaffolded project's pin for a Stackbilt package released from
 // another repo no longer takes that package's latest version on npm (#496).
-// On 0.x a caret stops at the next minor, so a new minor needs the range in
+// On 0.x a caret stops at the next minor, and on 1.x and later at the next
+// major, so such a release needs the range in
 // packages/scaffold-core/src/first-party-versions.ts raised by hand.
 //
 //   node scripts/check-scaffold-pins.mjs                    # asks npm for each latest version
@@ -20,6 +21,7 @@ const SOURCE = "packages/scaffold-core/src/first-party-versions.ts";
 const PINS = [
   ["STACKBILT_CONTRACTS_RANGE", "@stackbilt/contracts"],
   ["STACKBILT_AUDIT_CHAIN_RANGE", "@stackbilt/audit-chain"],
+  ["STACKBILT_LLM_PROVIDERS_RANGE", "@stackbilt/llm-providers"],
 ];
 
 function fail(message, code) {

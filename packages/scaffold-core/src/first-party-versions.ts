@@ -13,7 +13,7 @@
 export const STACKBILT_CLI_RANGE = '^3.0.3';
 
 /*
- * The two below are released from their own repos. On 0.x a caret stops at the
+ * The three below are released from their own repos. On 0.x a caret stops at the
  * next minor, so a newer minor needs the range raised by hand:
  * `pnpm run pins:check` fails until it is (main's CI on push, and the release
  * workflow before anything is published; PUBLISHING.md, Phase 1).
@@ -24,6 +24,9 @@ export const STACKBILT_CONTRACTS_RANGE = '^0.14.1';
 
 /** @stackbilt/audit-chain, added when a scaffold needs an audit trail. */
 export const STACKBILT_AUDIT_CHAIN_RANGE = '^0.1.0';
+
+/** @stackbilt/llm-providers, added when a scaffold uses an LLM. */
+export const STACKBILT_LLM_PROVIDERS_RANGE = '^1.0.0';
 
 /** zod, which the contract starter file imports alongside @stackbilt/contracts. */
 export const ZOD_RANGE = '^4.6.6';
