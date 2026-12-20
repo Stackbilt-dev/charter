@@ -244,6 +244,11 @@ describe('#374 known workflow versions', () => {
 
   it('normalizes a BOM, CRLF, trailing whitespace, trailing blank lines and a pinned CLI version', () => {
     expect(normalizeWorkflow('﻿' + CURRENT.replace(/\n/g, '  \r\n') + '\r\n\r\n')).toBe(normalizeWorkflow(CURRENT));
+    // Unicode spaces too, as /\s+$/ stripped them; and in linear time, since the file is committed.
+    expect(normalizeWorkflow('a \t\u00a0\u3000\nb')).toBe('a\nb\n');
+    const start = performance.now();
+    normalizeWorkflow(`${' '.repeat(200_000)}x\n`);
+    expect(performance.now() - start).toBeLessThan(1_000);
     expect(workflowHash(PINNED_HISTORICAL.replace('0.4.2', '9.9.9-rc.1'))).toBe(workflowHash(PINNED_HISTORICAL));
   });
 });

@@ -251,3 +251,30 @@ describe('readGitFingerprint', { timeout: GIT_TEST_TIMEOUT_MS }, () => {
     expect(fp.checkedLive).toBe(true);
   });
 });
+
+describe('a crafted snapshot in a cloned repo', () => {
+  it('never makes context-refresh --once or charter_context resolve a stored network path', async () => {
+    const tmp = await makeRefreshedRepo();
+    const snapshot = readSnapshot(tmp);
+    snapshot.gitFingerprint.ignored.push('\\\\host.invalid\\s\\x', '//host.invalid/s/x');
+    fs.writeFileSync(path.join(tmp, '.ai', 'context.snapshot.json'), JSON.stringify(snapshot), 'utf8');
+
+    // Stubbed so that a regression fails here without contacting anything.
+    const native = fs.realpathSync.native;
+    const resolved: string[] = [];
+    const spy = vi.spyOn(fs.realpathSync, 'native').mockImplementation(((p: string) => {
+      resolved.push(String(p));
+      if (String(p).includes('host.invalid')) throw new Error('stub');
+      return native(p);
+    }) as typeof fs.realpathSync.native);
+    try {
+      expect((await runOnce()).status).toBe('skipped');
+      const result = await loadCharterContextSnapshot(options, path.join(tmp, '.ai'), { refresh: false });
+      expect(result.stale).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(resolved.length).toBeGreaterThan(0);
+    expect(resolved.filter(p => p.includes('host.invalid'))).toEqual([]);
+  }, GIT_TEST_TIMEOUT_MS);
+});

@@ -98,3 +98,20 @@ describe('buildTriggerReport', () => {
     expect(report).toHaveLength(4); // React, CSS, API, Node
   });
 });
+
+describe('parseManifest METRICS network paths', () => {
+  const parse = (...lines: string[]) => parseManifest(parseAdf(['ADF: 0.1', '', 'METRICS:', ...lines, ''].join('\n')));
+
+  it('keeps them out of metrics, which callers read from disk, and lists them apart', () => {
+    const manifest = parse('  A: src/a.ts', '  B: //host/share/b.ts', '  C: \\\\host\\share\\c.ts', '  D: /abs/d.ts');
+    expect(manifest.metrics).toEqual([{ key: 'A', path: 'src/a.ts' }, { key: 'D', path: '/abs/d.ts' }]);
+    expect(manifest.networkMetrics).toEqual([
+      { key: 'B', path: '//host/share/b.ts' },
+      { key: 'C', path: '\\\\host\\share\\c.ts' },
+    ]);
+  });
+
+  it('adds no key when there are none', () => {
+    expect(parse('  A: src/a.ts')).not.toHaveProperty('networkMetrics');
+  });
+});

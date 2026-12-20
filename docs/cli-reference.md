@@ -260,7 +260,7 @@ The `adf agent config`, `adf vendor bloat` and `adf cold start` checks read the 
 
 #### Tracked telemetry
 
-Charter appends to `<configPath>/telemetry/events.ndjson` on every run. In a
+Charter appends to `<configPath>/telemetry/events.ndjson` on every run (unless [turned off](#charter-telemetry)). In a
 repo bootstrapped before that path was added to the generated
 `<configPath>/.gitignore`, nothing stopped the log from being staged, so it may
 already be tracked — and once it is, every `git add -A` stages it again, because
@@ -396,7 +396,27 @@ so dependencies and build output cannot resolve a reference.
 ### charter telemetry
 
 Reports local command telemetry. Reads `<configPath>/telemetry/events.ndjson`, which Charter
-appends to on every run. **Command metadata only** — no prompt text and no code content.
+appends to on every run unless it is turned off (below). No source code is stored, but the log is more than command
+names:
+
+- every command records its name, flag names, output format, duration and exit code. Only names that Charter defines are
+  stored: any other flag value, an unknown flag and any other argument are left out, and an unknown command or format is
+  stored as `unknown`;
+- every event also stores the value of the environment variable `CHARTER_SESSION_ID` as given, if it is set, so that the
+  events of one session can be joined. Do not put anything secret in it;
+- `adf bundle`, `adf context` and the `charter serve` tool `getProjectContext` also record which triggers the task or
+  keywords, and the file names, matched, and how many words matched none (`unmatchedKeywordsOmitted`: distinct words,
+  without words like "the" and "for"). The trigger is stored, not the word that matched it, because `Password123` matches
+  the trigger `password`. To record every word as typed, set `"telemetry": { "keepUnmatchedKeywords": true }` in
+  `.charter/config.json`. `charter adf suggest` needs the words to find missing triggers; they can include a password or a
+  name. These events also store, from `.ai/manifest.adf`, the file names of the on-demand modules with all their triggers,
+  and the file names of the modules that were loaded;
+- `adf evidence` also records an `adf.constraint` event for each metric that is over its ceiling, with the file name of the
+  module that sets the ceiling, the metric's name and the status `fail`.
+
+Up to 3.0.1, every word was recorded, and so was any argument that starts with a dash, such as `--flag=value`. To clear
+what an older version recorded, delete `.charter/telemetry/events.ndjson`; if it was committed, remove it from git too
+(`charter doctor` reports that).
 
 ```bash
 npx charter telemetry report                  # default: last 7d
@@ -406,6 +426,18 @@ npx charter telemetry report --period 24h     # 30m | 24h | 7d
 The log is local and is not uploaded anywhere. It should not be committed: `charter doctor`
 reports when it is tracked in the git index and names the fix — see
 [Tracked telemetry](#tracked-telemetry).
+
+Recording is on by default. Version 3.0.0 and later can turn it off ([#498](https://github.com/Stackbilt-dev/charter/issues/498)); earlier versions have no opt-out:
+
+- `--no-telemetry` on any command turns it off for that run;
+- `CHARTER_TELEMETRY=0` (also `false`, `off` or `no`, in any case) turns it off while set;
+- `DO_NOT_TRACK` set to anything but empty, `0` or `false` does the same.
+
+While it is off, Charter neither creates `<configPath>/telemetry/` nor appends to it, for command events and for the ADF events
+`adf bundle`, `adf context`, `adf evidence` and `charter serve` record. A log already written is left alone, and
+`charter telemetry report` still reads it. `adf suggest` and `telemetry report` see no new events while it is off.
+
+A near miss, such as `--no-telemetry=true` or `CHARTER_TELEMETRY=disabled`, does not turn it off; Charter says so on stderr.
 
 ### charter stamp-policies
 
@@ -529,6 +561,10 @@ npx charter adf fmt .ai/core.adf --write   # reformat in-place
 npx charter adf fmt .ai/core.adf --check   # CI: exit 1 if not canonical
 ```
 
+A module that `adf fmt --write`, `adf patch`, `adf tidy` or `adf migrate` has just written passes `--check`.
+
+In a section header, a key is one or more words of `A-Z`, `0-9` and `_`, the first starting with a letter, such as `SETUP NOTES`: `notes`, `SET-UP` and `2FA` are not keys. A decoration is one emoji: not a flag, a keycap, one with a skin tone or joined parts, or a symbol such as `→` or `★`. A weight, `[load-bearing]` or `[advisory]`, can follow the key. In a file edited by hand, any other header is read as text: `adf fmt --write` adds that section to the one above it, or drops it if it comes first.
+
 ### charter adf patch
 
 Applies typed delta operations to ADF files. Agents issue patches instead of rewriting entire files — preventing silent memory corruption.
@@ -539,6 +575,8 @@ npx charter adf patch .ai/state.adf --ops-file patches.json
 ```
 
 **Operations:** `ADD_BULLET`, `REPLACE_BULLET`, `REMOVE_BULLET`, `ADD_SECTION`, `REPLACE_SECTION`, `REMOVE_SECTION`, `UPDATE_METRIC`.
+
+`ADD_SECTION` takes only a key and decoration that can be read back as a [section header](#charter-adf-fmt). If an operation fails, the command exits with code 2, says why, and leaves the file as it was.
 
 With `--format json`, the output includes a `changes[]` array showing per-op before/after values:
 
@@ -590,7 +628,7 @@ npx charter adf evidence --context '{"entry_loc": 142}'
 npx charter adf evidence --context-file metrics.json
 ```
 
-**`--auto-measure`** counts lines in source files referenced by the manifest `METRICS` section and injects them as context overrides.
+**`--auto-measure`** counts lines in source files referenced by the manifest `METRICS` section and injects them as context overrides. A source whose path is a network path (`\\host\share\…` or `//host/share/…`) is never read, because on Windows that contacts the host. With `--ci`, the command exits 2 and names the metric when a loaded module checks it and `--context` does not supply its value. Otherwise the check uses the `--context` value, or else the number written in its module, with a warning on stderr and an `autoMeasured` entry with `lines: null` and `error: "network path, not read"`.
 
 **Constraint semantics:** `value < ceiling` = pass, `value === ceiling` = warn, `value > ceiling` = fail.
 
@@ -785,7 +823,7 @@ Tidy moves your text or keeps it, but never drops it ([#448](https://github.com/
   - The generated `.ai/context.adf` is not compared against, also after `adf fmt --write` has decorated it.
   
   Because more is moved than before 3.0.0, `adf tidy --dry-run --ci`, `adf compile --check` and the doctor bloat check can report bloat in a vendor file they used to pass.
-- **Later rewrites.** HTML comments and table rows in an `.ai/` text section are kept whenever the file is rewritten (`adf fmt --write`, another tidy, `adf patch`), and a fenced block keeps every line. As before 3.0.0, reformatting drops text above the first section header and can change how metric numbers are written (`1.50` becomes `1.5`), whitespace, indentation and nesting: a line that starts with a tab instead of the section's two spaces, such as a Makefile recipe, loses that tab; trailing whitespace is trimmed from lines that hold text; and a later line of a list item that starts with `- ` can read back as an item of its own, with its text but not its nesting. Every later line of a multi-line list item or map value is written two more spaces in, and read back without them, so a line such as `IMPORTANT: run the full suite` is not read back as an `.adf` section. A later line of a map value that reads `KEY: value` comes back as an entry of its own, text kept. Text after the colon of a section header whose body is a list, map or metric is kept there, never added to the items. When `adf patch` or the MCP patch tool replaces that section's content with text (`REPLACE_SECTION`), the text after the colon goes with the old body.
+- **Later rewrites.** HTML comments and table rows in an `.ai/` text section are kept whenever the file is rewritten (`adf fmt --write`, another tidy, `adf patch`), and a fenced block keeps every line. As before 3.0.0, reformatting drops text above the first section header and can change how metric numbers are written (`1.50` becomes `1.5`), whitespace, indentation and nesting: a line that starts with a tab instead of the section's two spaces, such as a Makefile recipe, loses that tab; trailing whitespace is trimmed from lines that hold text; and a later line of a list item that starts with `- ` becomes an item of its own when every line of the section is an item, with its text but not its nesting. Every later line of a multi-line list item or map value is written two more spaces in, and read back without them, so a line such as `IMPORTANT: run the full suite` is not read back as an `.adf` section. A later line of a map value that reads `KEY: value` comes back as an entry of its own, text kept. Text after the colon of a section header whose body is a list, map or metric is kept there, never added to the items. When `adf patch` replaces that section's content with text (`REPLACE_SECTION`), the text after the colon goes with the old body.
 - **Order.** Tidy writes the `.ai/` modules first and rewrites the vendor files only after every module is written. If a module cannot be written (one that does not parse, for example), tidy stops before any vendor file changes. Modules written before it keep the items moved into them, and the vendor files still hold them too; run tidy again once the module is fixed, and those copies are dropped as exact duplicates.
 - **Not kept.** The `## ` heading of a section whose items move into `.ai/` only decides where they go. Markdown markers can change: `### ` before a heading, and a number before a list item, are dropped, and a nested item's indent is not kept.
 
@@ -883,6 +921,10 @@ Without `--files` none of them appear. Existing keys, their order and exit codes
 ### charter adf suggest
 
 Diagnostics over `.charter/telemetry/events.ndjson`: dead modules, recurring unmatched keywords, and modules that load while a downstream command still fails. Report-only — no module attribution is guessed and nothing is applied automatically.
+
+Recurring unmatched keywords and `--emit-ops` candidates need the words that matched no trigger, which are recorded only when `.charter/config.json` sets `"telemetry": { "keepUnmatchedKeywords": true }` (see [charter telemetry](#charter-telemetry)). Without it, the report says how many were left out (`unmatchedKeywordsOmitted` in JSON), counting a word once for each task it was in.
+
+A use of a word counts as unmatched if no trigger matched it when it was recorded and no on-demand trigger in `manifest.adf` would match it now. So a word that a trigger added since covers is not reported, and removing a trigger does not turn its earlier matches into unmatched words. Likewise, a word is proposed only for a module with a current trigger that matches another word of the same tasks. If the manifest is missing or cannot be parsed, a warning on stderr says so, the triggers that matched something in the log are used instead, and no ops are proposed. There is also a warning if the manifest has no on-demand triggers but the log was recorded with some, because a damaged `ON_DEMAND` section reads as empty.
 
 ```bash
 npx charter adf suggest

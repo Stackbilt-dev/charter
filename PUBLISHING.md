@@ -48,7 +48,10 @@ pnpm run typecheck
 pnpm run test
 pnpm run publish:check
 pnpm run install:smoke
+pnpm run pins:check
 ```
+
+`pins:check` asks npm whether the ranges scaffolds pin for packages released from other repos (`@stackbilt/contracts`, `@stackbilt/audit-chain`, `@stackbilt/llm-providers`) still take each one's latest version. A caret stops at the next minor on 0.x and at the next major on 1.x and later, so after such a package publishes one, raise its range in `packages/scaffold-core/src/first-party-versions.ts`. The release workflow runs it again for a pushed tag before releasing anything.
 
 ## Phase 2: Version Bump
 
@@ -62,6 +65,15 @@ for pkg in packages/*/package.json; do
   sed -i 's/"version": ".*"/"version": "0.4.0"/' "$pkg"
 done
 ```
+
+2. Set `STACKBILT_CLI_RANGE` in `packages/scaffold-core/src/first-party-versions.ts` to `^<new version>`, the `@stackbilt/cli` range scaffolds pin. A test fails until it matches `packages/cli/package.json`.
+
+```bash
+sed -i "s/STACKBILT_CLI_RANGE = '\^[^']*'/STACKBILT_CLI_RANGE = '^0.4.0'/" packages/scaffold-core/src/first-party-versions.ts
+pnpm exec vitest run packages/scaffold-core/src/__tests__/first-party-versions.test.ts
+```
+
+For a pushed tag, the release workflow releases nothing (no GitHub Release, no npm publish) when the pin doesn't match it.
 
 > **Note:** Published package `dependencies` must not contain `workspace:`
 > protocol specifiers. Use concrete semver ranges (for example, `"^0.4.0"`).
@@ -204,6 +216,8 @@ After successful publish:
 1. Create git tag (for example `v0.1.1`).
 2. Publish release notes summarizing user-visible changes.
 3. Update `CHANGELOG.md`.
+
+If the `release.yml` run for the pushed tag stops at `check-scaffold-pins` after Phase 4 published to npm (for example, a package released from another repo published a version its pin doesn't take since Phase 1), npm has the packages but there is no GitHub Release. To finish the release, run the Release workflow by hand (`workflow_dispatch`) with the tag: it skips that check, and `publish-npm` skips packages already published at the version. Raise the pin in the next release.
 
 ## Rollback
 

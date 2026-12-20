@@ -27,15 +27,20 @@
  * proposes a REPLACE_BULLET op for --emit-ops to write out; nothing is
  * ever applied automatically. Ambiguous candidates (tied top module) are
  * reported but never turned into an op.
+ *
+ * Which words are unmatched, and which modules they appear alongside, depends
+ * on the triggers in manifest.adf as it is now (#515); the triggers that fired
+ * in the log stand in for them only when the manifest cannot be read.
  */
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { parseAdf, parseManifest, formatTriggerEntry } from '@stackbilt/adf';
-import type { PatchOperation } from '@stackbilt/adf';
+import { parseAdf, parseManifest, buildTriggerReport, formatTriggerEntry, isKeywordMatch } from '@stackbilt/adf';
+import type { AdfDocument, Manifest, PatchOperation } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
+import { keepsUnmatchedKeywords } from '../telemetry';
 import type { AdfConstraintEvent, AdfResolutionEvent, CliTelemetryEvent } from '../telemetry';
 // Generic English function words filtered out of the near-miss keyword detector.
 // Without this, "the"/"a"/"and" dominate the report purely on frequency, drowning
@@ -68,8 +73,8 @@ export interface LoadedButViolatedFinding {
 
 /**
  * A candidate trigger-keyword-to-module pairing based purely on
- * co-occurrence: `keyword` never matches any trigger itself, but shows up
- * in the same task alongside a keyword that already triggers `module`.
+ * co-occurrence: `keyword` matches no trigger in the manifest, but shows up
+ * in the same task alongside a keyword that does trigger `module`.
  * Heuristic, not failure-backed — see file header. `ambiguous` is true
  * when another module tied for the top co-occurrence count, in which case
  * no op is ever generated for this candidate.
@@ -92,6 +97,12 @@ export interface SuggestReport {
   nearMissKeywords: NearMissKeywordFinding[];
   loadedButViolated: LoadedButViolatedFinding[];
   coOccurrenceCandidates: CoOccurrenceCandidate[];
+  /**
+   * Words that matched no trigger and were not recorded (#507), counted once per resolution without stopwords,
+   * so one word in three tasks counts three times: only `telemetry.keepUnmatchedKeywords` in
+   * `.charter/config.json` records them, and without them there are no near misses or co-occurrence candidates.
+   */
+  unmatchedKeywordsOmitted: number;
   sourceFile: string;
 }
 
@@ -109,8 +120,18 @@ export function adfSuggestCommand(options: CLIOptions, args: string[]): number {
 
   const telemetryFile = path.join(options.configPath, 'telemetry', 'events.ndjson');
   const { resolutionEvents, commandEvents, constraintEvents } = readEvents(telemetryFile);
-  const report = buildSuggestReport(resolutionEvents, commandEvents, minOccurrences, windowMinutes, telemetryFile, constraintEvents);
-  const emitResult = buildEmitOps(report.coOccurrenceCandidates, aiDir);
+  const current = readManifest(path.join(aiDir, 'manifest.adf'));
+  // Only a log with unmatched words depends on the manifest; by default it has none (#507).
+  if (resolutionEvents.some((res) => unmatchedThen(res).length > 0)) {
+    if ('problem' in current) {
+      console.error(`Warning: ${current.problem}. Task words are compared with the triggers that matched in the log instead, and no op is proposed.`);
+    } else if (current.manifest.onDemand.every((m) => m.triggers.length === 0) && resolutionEvents.some((res) => res.triggerMatches.length > 0)) {
+      // parseAdf accepts a damaged file, so this is all that shows an ON_DEMAND section it could not read as a list.
+      console.error(`Warning: ${path.join(aiDir, 'manifest.adf')} has no on-demand triggers, but the log was recorded with some. Check its ON_DEMAND section: until it has triggers, no word counts as covered and no op is proposed.`);
+    }
+  }
+  const report = buildSuggestReport(resolutionEvents, commandEvents, minOccurrences, windowMinutes, telemetryFile, constraintEvents, 'problem' in current ? undefined : current.manifest);
+  const emitResult = buildEmitOps(report.coOccurrenceCandidates, current);
 
   if (emitOpsFile) {
     fs.writeFileSync(emitOpsFile, `${JSON.stringify(emitResult.ops, null, 2)}\n`);
@@ -124,11 +145,29 @@ export function adfSuggestCommand(options: CLIOptions, args: string[]): number {
       skippedCandidates: emitResult.skipped,
     }, null, 2));
   } else {
-    printReport(report);
+    printReport(report, keepsUnmatchedKeywords(options.configPath), 'problem' in current ? 'trigger that matched in the log' : 'trigger in the manifest');
     printEmitOpsSection(emitResult, emitOpsFile);
   }
 
   return EXIT_CODE.SUCCESS;
+}
+
+type CurrentManifest = { doc: AdfDocument; manifest: Manifest } | { problem: string };
+
+/** The manifest as it is now, or why it cannot be used. Never throws: the rest of the report does not need it. */
+function readManifest(manifestPath: string): CurrentManifest {
+  let content: string;
+  try {
+    content = fs.readFileSync(manifestPath, 'utf-8');
+  } catch {
+    return { problem: `manifest.adf not found at ${manifestPath}` };
+  }
+  try {
+    const doc = parseAdf(content);
+    return { doc, manifest: parseManifest(doc) };
+  } catch (err) {
+    return { problem: `${manifestPath} could not be parsed: ${err instanceof Error ? err.message : String(err)}` };
+  }
 }
 
 /**
@@ -137,7 +176,7 @@ export function adfSuggestCommand(options: CLIOptions, args: string[]): number {
  * preview shows even without --emit-ops); writing the ops file is gated
  * on the caller passing --emit-ops.
  */
-function buildEmitOps(candidates: CoOccurrenceCandidate[], aiDir: string): EmitOpsResult {
+function buildEmitOps(candidates: CoOccurrenceCandidate[], current: CurrentManifest): EmitOpsResult {
   const ops: PatchOperation[] = [];
   const diffLines: string[] = [];
   const skipped: Array<{ keyword: string; module: string; reason: string }> = [];
@@ -146,19 +185,14 @@ function buildEmitOps(candidates: CoOccurrenceCandidate[], aiDir: string): EmitO
     return { ops, diffLines, skipped };
   }
 
-  const manifestPath = path.join(aiDir, 'manifest.adf');
-  let manifestContent: string;
-  try {
-    manifestContent = fs.readFileSync(manifestPath, 'utf-8');
-  } catch {
+  if ('problem' in current) {
     for (const c of candidates) {
-      skipped.push({ keyword: c.keyword, module: c.module, reason: `manifest.adf not found at ${manifestPath}` });
+      skipped.push({ keyword: c.keyword, module: c.module, reason: current.problem });
     }
     return { ops, diffLines, skipped };
   }
 
-  const doc = parseAdf(manifestContent);
-  const manifest = parseManifest(doc);
+  const { doc, manifest } = current;
   const onDemandSection = doc.sections.find((s) => s.key === 'ON_DEMAND');
   const rawItems = onDemandSection && onDemandSection.content.type === 'list' ? onDemandSection.content.items : [];
 
@@ -184,23 +218,13 @@ function buildEmitOps(candidates: CoOccurrenceCandidate[], aiDir: string): EmitO
     }
 
     const mod = manifest.onDemand[modIndex];
-    const existingLower = new Set(mod.triggers.map((t) => t.toLowerCase()));
-    const newKeywords: string[] = [];
-    for (const c of groupCandidates) {
-      if (existingLower.has(c.keyword)) {
-        skipped.push({ keyword: c.keyword, module: c.module, reason: 'already a trigger for this module' });
-        continue;
-      }
-      newKeywords.push(c.keyword);
-    }
-    if (newKeywords.length === 0) continue;
-
+    // None of these is a trigger already: no current trigger matches a candidate (see buildSuggestReport).
+    const newKeywords = groupCandidates.map((c) => c.keyword);
     const before = rawItems[modIndex];
     const after = formatTriggerEntry({ ...mod, triggers: [...mod.triggers, ...newKeywords] });
 
     ops.push({ op: 'REPLACE_BULLET', section: 'ON_DEMAND', index: modIndex, value: after });
     for (const c of groupCandidates) {
-      if (!newKeywords.includes(c.keyword)) continue;
       diffLines.push(`    [+] ${modulePath}: add trigger "${c.keyword}" (co-occurs ${c.coOccurrences}x with an existing trigger)`);
     }
     diffLines.push(`        before: ${before}`);
@@ -309,12 +333,22 @@ function groupBy<T>(items: T[], keyFn: (item: T) => string): Map<string, T[]> {
   return groups;
 }
 
+/** The stored words of a resolution that no trigger matched when it was recorded: lowercased, each once, without stopwords. */
+function unmatchedThen(res: AdfResolutionEvent): string[] {
+  // matchedKeywords (buildTriggerReport) are always lowercased; normalize the words too, so a capitalized
+  // keyword that DID match isn't falsely reported as a miss. Each word counts once, so one invocation with a
+  // repeated word can't alone cross --min-occurrences.
+  const matched = new Set(res.triggerMatches.flatMap((tm) => tm.matchedKeywords));
+  return [...new Set(res.keywords.map((kw) => kw.toLowerCase()))].filter((kw) => !STOPWORDS.has(kw) && !matched.has(kw));
+}
+
 interface LoadedModuleStats {
   occurrences: number;
   correlatedFailures: number;
   exactFailures: number;
 }
 
+/** `currentManifest` is the manifest as it is now; leave it out when it cannot be read. */
 export function buildSuggestReport(
   resolutionEvents: AdfResolutionEvent[],
   commandEvents: CliTelemetryEvent[],
@@ -322,10 +356,11 @@ export function buildSuggestReport(
   windowMinutes: number,
   sourceFile: string,
   constraintEvents: AdfConstraintEvent[] = [],
+  currentManifest?: Manifest,
 ): SuggestReport {
   const moduleOccurrences = new Map<string, number>();
   const moduleMatched = new Map<string, number>();
-  const globallyMatchedKeywords = new Set<string>();
+  const firedTriggers = new Set<string>();
   const loadedModuleStats = new Map<string, LoadedModuleStats>();
   const keywordOccurrences = new Map<string, number>();
   const keywordCorrelatedFailures = new Map<string, number>();
@@ -365,9 +400,7 @@ export function buildSuggestReport(
     for (const tm of res.triggerMatches) {
       modulesSeenThisEvent.add(tm.module);
       if (tm.matched) modulesMatchedThisEvent.add(tm.module);
-      for (const kw of tm.matchedKeywords) {
-        globallyMatchedKeywords.add(kw);
-      }
+      if (tm.matchedKeywords.length > 0) firedTriggers.add(tm.trigger.toLowerCase());
     }
     for (const mod of modulesSeenThisEvent) {
       moduleOccurrences.set(mod, (moduleOccurrences.get(mod) ?? 0) + 1);
@@ -380,32 +413,32 @@ export function buildSuggestReport(
     }
   }
 
-  // Second pass: needs globallyMatchedKeywords fully populated first.
+  // A use of a word is a miss when no trigger matched it then and none in the manifest would match it now (#515).
+  // The log alone cannot tell: a trigger that fired may be gone since, and one added since may not have fired.
+  // A use that matched a trigger removed since is not a miss, or removing one would bring it straight back as a
+  // candidate for the module it was removed from, on the evidence of its own matches.
+  // Without a manifest, the triggers that fired stand in for the current ones.
+  const firedTriggerMatches = (kw: string): boolean => [...firedTriggers].some((t) => isKeywordMatch(t, kw));
+
+  // Second pass: needs firedTriggers fully populated first.
   for (const res of resolutionEvents) {
     const failed = hasCorrelatedFailure(res, failedCommandEvents, windowMinutes);
 
-    // Modules genuinely triggered on-demand in this event (excludes
+    // What the triggers in the manifest now match in this event.
+    const matchesNow = currentManifest && buildTriggerReport(currentManifest, [], res.keywords);
+    const matchedNow = matchesNow && new Set(matchesNow.flatMap((tm) => tm.matchedKeywords));
+    const coveredNow = (kw: string): boolean => matchedNow ? matchedNow.has(kw) : firedTriggerMatches(kw);
+
+    // Modules genuinely triggered on-demand by this event's words (excludes
     // default-load modules, which "resolve" regardless of keywords and so
     // can't be evidence of a keyword/module co-occurrence).
     const triggeredModulesThisEvent = new Set(
-      res.triggerMatches.filter((tm) => tm.matched && tm.loadReason === 'trigger').map((tm) => tm.module),
+      (matchesNow ?? res.triggerMatches).filter((tm) => tm.matched && tm.loadReason === 'trigger').map((tm) => tm.module),
     );
 
-    // A single task can repeat a word (or an upstream producer can hand back
-    // a non-deduplicated keyword array) — dedupe per event so one invocation
-    // with a repeated word can't alone cross --min-occurrences.
-    const seenKeywordsThisEvent = new Set<string>();
-    const unmatchedKeywordsThisEvent: string[] = [];
-    for (const rawKw of res.keywords) {
-      // matchedKeywords (buildTriggerReport) are always lowercased; normalize
-      // here too so "Audit" and "audit" aren't treated as different keywords
-      // and a capitalized keyword that DID match isn't falsely reported as a miss.
-      const kw = rawKw.toLowerCase();
-      if (seenKeywordsThisEvent.has(kw)) continue;
-      seenKeywordsThisEvent.add(kw);
-      if (globallyMatchedKeywords.has(kw) || STOPWORDS.has(kw)) continue;
+    const unmatchedKeywordsThisEvent = unmatchedThen(res).filter((kw) => !coveredNow(kw));
+    for (const kw of unmatchedKeywordsThisEvent) {
       keywordOccurrences.set(kw, (keywordOccurrences.get(kw) ?? 0) + 1);
-      unmatchedKeywordsThisEvent.push(kw);
       if (failed) {
         keywordCorrelatedFailures.set(kw, (keywordCorrelatedFailures.get(kw) ?? 0) + 1);
       }
@@ -507,11 +540,12 @@ export function buildSuggestReport(
     nearMissKeywords,
     loadedButViolated,
     coOccurrenceCandidates,
+    unmatchedKeywordsOmitted: resolutionEvents.reduce((sum, res) => sum + (res.unmatchedKeywordsOmitted ?? 0), 0),
     sourceFile: sourceFile.replace(/\\/g, '/'),
   };
 }
 
-function printReport(report: SuggestReport): void {
+function printReport(report: SuggestReport, keepsWords: boolean, comparedWith: string): void {
   console.log('');
   console.log('  charter adf suggest — diagnostics over ADF module resolution telemetry');
   console.log('');
@@ -532,7 +566,7 @@ function printReport(report: SuggestReport): void {
   }
   console.log('');
 
-  console.log('  Recurring unmatched keywords (no trigger, anywhere, matches this keyword):');
+  console.log(`  Recurring unmatched keywords (no ${comparedWith} matches this keyword):`);
   if (report.nearMissKeywords.length === 0) {
     console.log('    (none)');
   } else {
@@ -541,6 +575,16 @@ function printReport(report: SuggestReport): void {
       console.log(`    [?] "${f.keyword}" — seen ${f.occurrences}x${corr}`);
     }
     console.log('    Note: failure correlation alone never attributes a keyword to a module — see co-occurrence candidates below for the (weaker) heuristic that does.');
+  }
+  if (report.unmatchedKeywordsOmitted > 0) {
+    const n = report.unmatchedKeywordsOmitted;
+    console.log(`    Not counted here: ${n} use${n === 1 ? '' : 's'} of a word that matched no trigger, because the words were not recorded.`);
+    if (keepsWords) {
+      console.log('    They were left out while "keepUnmatchedKeywords" was off. It is on now, so new tasks are recorded word for word.');
+    } else {
+      console.log('    To record them, set "telemetry": { "keepUnmatchedKeywords": true } in .charter/config.json.');
+      console.log('    They are whatever was typed in a task, which can include a password or a name.');
+    }
   }
   console.log('');
 

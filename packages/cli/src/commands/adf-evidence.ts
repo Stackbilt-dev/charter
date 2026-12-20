@@ -72,6 +72,12 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
   // Auto-measure: count lines in files referenced by manifest METRICS
   // Manifest keys are UPPERCASE (parser map disambiguation), metric keys are lowercase.
   const autoMeasured: AutoMeasurement[] = [];
+  // parseManifest keeps network sources out of `metrics`: they are never read.
+  const unread = autoMeasure ? manifest.networkMetrics ?? [] : [];
+  for (const ms of unread) {
+    console.error(`Warning: METRICS source ${ms.key} is a network path (${ms.path}), so it is not measured. Use a path in the repository.`);
+    autoMeasured.push({ metric: ms.key.toLowerCase(), path: ms.path, lines: null, error: 'network path, not read' });
+  }
   if (autoMeasure && manifest.metrics.length > 0) {
     const measured: Record<string, number> = {};
     for (const m of measureGateSources(manifest.metrics)) {
@@ -86,6 +92,13 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
     const bundle = bundleModules(aiDir, modulePaths, readFile, keywords, manifest);
     const report: EvidenceReport = evaluateEvidence(bundle, context, staleThreshold);
     recordAdfConstraintEvents(options.configPath, { results: report.constraints });
+    // A CI gate must not pass on a number it could not measure: a checked metric whose source was not read
+    // and that --context did not supply (its constraint then uses the number written in its module).
+    const blind = report.constraints.filter(c => c.source !== 'context' && unread.some(ms => ms.key.toLowerCase() === c.metric));
+    if (blind.length > 0 && options.ciMode) {
+      const paths = unread.filter(ms => blind.some(c => c.metric === ms.key.toLowerCase())).map(ms => ms.path);
+      throw new CLIError(`Cannot measure ${[...new Set(blind.map(c => c.metric))].join(', ')}: its METRICS source is a network path (${paths.join(', ')}), which Charter does not read. Use a path in the repository.`);
+    }
 
     // Built only for a failing run, and never throws (#448). Text output
     // calls it after the verdict is printed.
@@ -95,6 +108,7 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
       supplied,
       staleMetrics: report.staleBaselines.map(s => s.metric),
       metrics: manifest.metrics,
+      networkMetrics: unread,
       aiDir,
       args,
     });
@@ -185,7 +199,7 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
           if (m.lines !== null) {
             console.log(`    ${m.metric}: ${m.lines} lines (${m.path})`);
           } else {
-            console.log(`    ${m.metric}: [file not found] (${m.path})`);
+            console.log(`    ${m.metric}: [${m.error ?? 'file not found'}] (${m.path})`);
           }
         }
         console.log('');

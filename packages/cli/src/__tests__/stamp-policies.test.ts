@@ -10,16 +10,16 @@ vi.mock('@stackbilt/policies', () => ({
   applyPolicies: vi.fn(),
 }));
 
-// Mock child_process for resolveStackbiltLlcRef
+// Mock child_process for resolveStackbiltLlcRef. Only execFile exists here, so any shell form fails.
 vi.mock('node:child_process', () => ({
-  exec: vi.fn(),
+  execFile: vi.fn(),
 }));
 
 import { applyPolicies } from '@stackbilt/policies';
-import { exec } from 'node:child_process';
+import { execFile } from 'node:child_process';
 
 const mockApply = vi.mocked(applyPolicies);
-const mockExec = vi.mocked(exec);
+const mockExec = vi.mocked(execFile);
 
 function makeOptions(overrides: Partial<CLIOptions> = {}): CLIOptions {
   return { configPath: '.charter', format: 'text', ciMode: false, yes: false, ...overrides };
@@ -31,9 +31,9 @@ const fakeConfig = { packageManager: 'npm' as const, nodeVersion: '20', existing
 beforeEach(() => {
   vi.clearAllMocks();
   // Default: exec succeeds with fake SHA
-  mockExec.mockImplementation((_cmd: unknown, _opts: unknown, cb: unknown) => {
+  mockExec.mockImplementation((_file: unknown, _args: unknown, _opts: unknown, cb: unknown) => {
     (cb as (e: null, out: string) => void)(null, `${FAKE_REF}\tHEAD\n`);
-    return {} as ReturnType<typeof exec>;
+    return {} as ReturnType<typeof execFile>;
   });
   // Default: apply returns updated
   mockApply.mockResolvedValue({
@@ -63,6 +63,23 @@ describe('stampPoliciesCommand', () => {
     expect(mockApply).toHaveBeenCalledWith('.', expect.objectContaining({ policyRepoRef: FAKE_REF }));
   });
 
+  // GHSA-6pg6-263j-q9vp: no shell, and the repository being stamped does not configure git.
+  it('looks up the policy repo with git ls-remote, without a shell, outside the repository', async () => {
+    delete process.env.CHARTER_POLICY_REPO_REF;
+    const code = await stampPoliciesCommand(makeOptions(), []);
+    expect(code).toBe(0);
+    expect(mockExec).toHaveBeenCalledTimes(1);
+    const [file, args, opts] = mockExec.mock.calls[0] as unknown as [string, string[], Record<string, unknown>];
+    expect(file).toBe('git');
+    expect(args).toEqual(['ls-remote', 'https://github.com/Stackbilt-dev/stackbilt_llc', 'HEAD']);
+    expect(opts).not.toHaveProperty('shell');
+    expect(opts.cwd).toBe(os.tmpdir());
+    const env = opts.env as Record<string, string | undefined>;
+    expect(env.GIT_TERMINAL_PROMPT).toBe('0');
+    expect(env.GCM_INTERACTIVE).toBe('never');
+    expect(mockApply).toHaveBeenCalledWith('.', expect.objectContaining({ policyRepoRef: FAKE_REF }));
+  });
+
   it('uses CHARTER_POLICY_REPO_REF when flag is absent', async () => {
     process.env.CHARTER_POLICY_REPO_REF = FAKE_REF;
     const code = await stampPoliciesCommand(makeOptions(), []);
@@ -73,9 +90,9 @@ describe('stampPoliciesCommand', () => {
   });
 
   it('returns RUNTIME_ERROR when git ls-remote fails and no explicit ref', async () => {
-    mockExec.mockImplementation((_cmd: unknown, _opts: unknown, cb: unknown) => {
+    mockExec.mockImplementation((_file: unknown, _args: unknown, _opts: unknown, cb: unknown) => {
       (cb as (e: Error, out: string) => void)(new Error('network'), '');
-      return {} as ReturnType<typeof exec>;
+      return {} as ReturnType<typeof execFile>;
     });
     const code = await stampPoliciesCommand(makeOptions(), []);
     expect(code).toBe(2);
@@ -85,9 +102,9 @@ describe('stampPoliciesCommand', () => {
   it('emits structured JSON error when ref resolution fails in json mode', async () => {
     const logs: string[] = [];
     vi.spyOn(console, 'log').mockImplementation((msg: string) => { logs.push(msg); });
-    mockExec.mockImplementation((_cmd: unknown, _opts: unknown, cb: unknown) => {
+    mockExec.mockImplementation((_file: unknown, _args: unknown, _opts: unknown, cb: unknown) => {
       (cb as (e: Error, out: string) => void)(new Error('network'), '');
-      return {} as ReturnType<typeof exec>;
+      return {} as ReturnType<typeof execFile>;
     });
     const code = await stampPoliciesCommand(makeOptions({ format: 'json' }), []);
     expect(code).toBe(2);

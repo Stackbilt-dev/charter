@@ -141,6 +141,15 @@ describe('validateConstraints', () => {
     expect(result.constraints.every(c => c.source === 'metric')).toBe(true);
   });
 
+  it('context: inherited properties such as constructor are not values', () => {
+    const doc = parseAdf(['ADF: 0.1', '📊 METRICS:', '  constructor: 500 / 100 [lines]', '  to_string: 5 / 100 [lines]', ''].join('\n'));
+    const result = validateConstraints(doc, { other_loc: 1 });
+    expect(result.constraints.map(c => [c.metric, c.source, c.value, c.status])).toEqual([
+      ['constructor', 'metric', 500, 'fail'],
+      ['to_string', 'metric', 5, 'pass'],
+    ]);
+  });
+
   it('weight summary computed correctly in result', () => {
     const doc = parseAdf(DOC_MULTIPLE_METRIC_SECTIONS);
     const result = validateConstraints(doc);

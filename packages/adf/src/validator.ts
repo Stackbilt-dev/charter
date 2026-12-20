@@ -62,7 +62,8 @@ export function computeConstraints(
     if (section.content.type !== 'metric') continue;
 
     for (const entry of section.content.entries) {
-      const hasContext = context !== undefined && entry.key in context;
+      // Own keys only: `in` also finds inherited ones such as `constructor`, which would stand in for a value.
+      const hasContext = context !== undefined && Object.hasOwn(context, entry.key);
       const value = hasContext ? context[entry.key] : entry.value;
       const status = resolveStatus(value, entry.ceiling);
       const statusLabel = status.toUpperCase();

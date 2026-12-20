@@ -17,8 +17,50 @@ permissions:
   contents: write
 
 jobs:
+  # Scaffolds pin Stackbilt packages released from other repos with a caret,
+  # which never takes a new minor on 0.x or a new major on 1.x and later (#496).
+  # It also checks that scaffolds pin @stackbilt/cli at the tag's version. It runs
+  # before anything is released, and only for a pushed tag: a workflow_dispatch
+  # re-run or backfill of an existing tag skips it, so neither a release published
+  # since nor a tag older than these pins can block one. The release jobs run only
+  # when this job succeeded or was skipped, so a failed or cancelled check
+  # releases nothing: no GitHub Release and no npm publish.
+  check-scaffold-pins:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # PUBLISHING.md, Phase 2: each release raises STACKBILT_CLI_RANGE to its version.
+      - name: Verify scaffolds pin @stackbilt/cli at the tag's version
+        shell: bash
+        run: |
+          EXPECTED="${GITHUB_REF_NAME#v}"
+          PINS=packages/scaffold-core/src/first-party-versions.ts
+          if [[ ! -f "$PINS" ]]; then
+            echo "::error::$PINS, which holds STACKBILT_CLI_RANGE, is missing"
+            exit 1
+          fi
+          PIN=$(sed -n "s/^export const STACKBILT_CLI_RANGE = '\([^']*\)';$/\1/p" "$PINS")
+          if [[ "$PIN" != "^$EXPECTED" ]]; then
+            echo "::error::STACKBILT_CLI_RANGE in $PINS is '$PIN'; scaffolds must pin ^$EXPECTED"
+            exit 1
+          fi
+          echo "STACKBILT_CLI_RANGE is $PIN"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '20'
+
+      - name: Verify scaffold pins take the latest versions on npm
+        run: node scripts/check-scaffold-pins.mjs
+
   publish-release:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: check-scaffold-pins
+    # !cancelled() lets this run when check-scaffold-pins was skipped (workflow_dispatch).
+    if: ${{ !cancelled() && contains(fromJSON('["success", "skipped"]'), needs.check-scaffold-pins.result) && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,7 +136,8 @@ jobs:
           generate_release_notes: true
 
   publish-npm:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: check-scaffold-pins
+    if: ${{ !cancelled() && contains(fromJSON('["success", "skipped"]'), needs.check-scaffold-pins.result) && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

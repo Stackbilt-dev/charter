@@ -91,7 +91,8 @@ const VERSION_PIN = /(@stackbilt\/cli@)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g;
  * by a placeholder, so any pin matches that template.
  */
 export function normalizeWorkflow(text: string): string {
-  const lines = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n').map(l => l.replace(/\s+$/, ''));
+  // trimEnd strips what /\s+$/ does, without its quadratic time on a long run of spaces inside a line.
+  const lines = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n').map(l => l.trimEnd());
   while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
   return `${lines.join('\n')}\n`.replace(VERSION_PIN, '$1{{CHARTER_VERSION}}');
 }

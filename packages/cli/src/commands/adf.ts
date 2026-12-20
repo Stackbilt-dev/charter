@@ -10,6 +10,7 @@ import { COPILOT_INSTRUCTIONS_FILE, copilotPointer } from './copilot-pointer';
 import { POINTER_AGENTS_MD, POINTER_CLAUDE_MD, POINTER_CURSORRULES, POINTER_GEMINI_MD } from './pointer-templates';
 import {
   parseAdf,
+  parseManifest,
   formatAdf,
   applyPatches,
   CANONICAL_KEY_ORDER,
@@ -947,6 +948,8 @@ function printHelp(): void {
   console.log('      already triggers module M). --emit-ops writes non-ambiguous candidates');
   console.log('      as REPLACE_BULLET ops to <file>, for review then `charter adf patch');
   console.log('      --ops-file <file>` — nothing is ever applied automatically.');
+  console.log('      Unmatched keywords, and the candidates made from them, are only recorded when .charter/config.json');
+  console.log('      sets "telemetry": { "keepUnmatchedKeywords": true }; they can include a password or a name.');
   console.log('      --min-occurrences: threshold before a signal is reported (default: 3)');
   console.log('      --window-minutes: time-window fallback for joining a resolution to a');
   console.log('                        later command outcome when no sessionId is set (default: 60)');
@@ -962,9 +965,8 @@ function parseTriggers(raw: string | undefined): string[] {
 }
 
 function parseModulePathFromEntry(entry: string): string {
-  const withoutBudget = entry.replace(/\s*\[budget\s*:\s*\d+\]\s*$/i, '').trim();
-  const triggerMatch = withoutBudget.match(/^(.+?)\s*\(Triggers?(?:\s+on)?\s*:\s*.+\)\s*$/i);
-  return triggerMatch ? triggerMatch[1].trim() : withoutBudget;
+  const onDemand = { key: 'ON_DEMAND', decoration: null, content: { type: 'list' as const, items: [entry] } };
+  return parseManifest({ version: '0.1', sections: [onDemand] }).onDemand[0].path;
 }
 
 function buildModuleScaffold(modulePath: string): string {

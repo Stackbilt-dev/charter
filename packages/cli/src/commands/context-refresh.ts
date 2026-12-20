@@ -18,6 +18,7 @@ import {
   charterRuntimeIgnorePaths,
   compareGitFingerprint,
   readGitFingerprint,
+  storedIgnorePaths,
   toRootRelative,
   toStoredFingerprint,
   type StoredGitFingerprint,
@@ -482,7 +483,7 @@ function shouldSkipRefresh(snapshotPath: string, resolved: RefreshOptionsResolve
     if (ageMs > ttlMs) return { skip: false };
     if (gitSourceActive(resolved)) {
       const stored = snapshot.gitFingerprint ?? null;
-      const live = readGitFingerprint(process.cwd(), { ignore: [...generatedIgnorePaths(resolved), ...(stored?.ignored ?? [])] });
+      const live = readGitFingerprint(process.cwd(), { ignore: [...generatedIgnorePaths(resolved), ...storedIgnorePaths(stored)] });
       if (stored ? compareGitFingerprint(stored, live).length > 0 : live.available) {
         return { skip: false };
       }

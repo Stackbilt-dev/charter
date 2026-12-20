@@ -27,13 +27,17 @@ export const STANDARD_DECORATIONS: Record<string, string> = {
 /**
  * The decoration to emit for `key`. parseAdf drops a U+FE0F variation selector
  * after a decoration, so a parsed `⚠` for CONSTRAINTS is the standard `⚠️` with
- * the selector lost: emit the standard form. Any other decoration is emitted as
- * given (#351).
+ * the selector lost: emit the standard form (#351). Any other decoration is
+ * emitted without a selector at its end, as it reads back (#499).
  */
 export function canonicalDecoration(key: string, decoration: string): string {
   const standard = Object.prototype.hasOwnProperty.call(STANDARD_DECORATIONS, key) ? STANDARD_DECORATIONS[key] : undefined;
   const bare = (d: string): string => d.replace(/\u{FE0F}/gu, '');
-  return standard !== undefined && bare(standard) === bare(decoration) ? standard : decoration;
+  if (standard !== undefined && bare(standard) === bare(decoration)) return standard;
+  // A loop: /\u{FE0F}+$/ is quadratic on a long run that something else follows.
+  let end = decoration.length;
+  while (end > 0 && decoration[end - 1] === '\u{FE0F}') end--;
+  return decoration.slice(0, end);
 }
 
 export const CANONICAL_KEY_ORDER: string[] = [
