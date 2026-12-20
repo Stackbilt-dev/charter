@@ -143,6 +143,10 @@ describe('applyPatches', () => {
     expect(() => addSection(key, '\u2192')).toThrow(`Key ${JSON.stringify(key)} cannot`);
   });
 
+  it('ADD_SECTION: points a weight in the key to the weight field', () => {
+    expect(() => addSection('SETUP [advisory]')).toThrow('give a weight in the op\'s "weight" field');
+  });
+
   it.each([
     ['a keycap', '1\uFE0F\u20E3'],
     ['a flag', '\u{1F1E8}\u{1F1E6}'],

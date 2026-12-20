@@ -153,9 +153,10 @@ function removeBullet(doc: AdfDocument, sectionKey: string, index: number): AdfD
 
 /**
  * A header is read back with parseAdf itself, not checked with a copy of its
- * pattern, so the two cannot drift apart. One that does not come back as given
- * would turn the section into text of the one above, or lose it, on the next
- * rewrite (#519).
+ * pattern, so the two cannot drift apart. On the next rewrite, most that do not
+ * come back as given would turn the section into text of the one above, or lose
+ * it; a few, such as `SETUP [advisory]`, would only change its key or
+ * decoration (#519).
  */
 function headerReadsBack(key: string, decoration: string | null): boolean {
   const text = formatAdf({ version: '0.1', sections: [{ key, decoration, content: { type: 'text', value: '' } }] });
@@ -168,7 +169,7 @@ function headerReadsBack(key: string, decoration: string | null): boolean {
 function checkHeader(key: string, decoration: string | null): void {
   if (!headerReadsBack(key, null)) {
     throw new AdfPatchError(
-      `Key ${JSON.stringify(key)} cannot be read back as a section header. Use one or more words of A-Z, 0-9 and _, the first starting with a letter, such as "SETUP NOTES"`,
+      `Key ${JSON.stringify(key)} cannot be read back as a section header. Use one or more words of A-Z, 0-9 and _, the first starting with a letter, such as "SETUP NOTES", and give a weight in the op's "weight" field`,
       'ADD_SECTION',
       key
     );

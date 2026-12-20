@@ -464,7 +464,7 @@ Emoji decorations are **semantic attention markers**, not cosmetic:
 
 - They act as high-contrast token boundaries for transformer attention
 - The formatter auto-injects standard decorations for canonical keys
-- Custom sections can use any emoji (or none) — the parser strips them for AST processing
+- Custom sections can use any emoji of one code point (or none; not a flag, a keycap, or one with a skin tone or joined parts) — the parser strips them for AST processing
 - Emoji is never part of the key itself; `🎯 TASK:` and `TASK:` parse identically
 
 ### Weight Annotations
