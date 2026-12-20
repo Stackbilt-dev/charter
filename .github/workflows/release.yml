@@ -17,12 +17,13 @@ permissions:
   contents: write
 
 jobs:
-  # Scaffolds pin Stackbilt packages released from other repos with a 0.x caret,
-  # which never takes a new minor (#496). The answer depends on npm, not on the
-  # tag, so it runs before anything is released, and only for a pushed tag: a
-  # workflow_dispatch re-run or backfill of an existing tag skips it, so a newer
-  # minor published since cannot block one. The release jobs run only when this
-  # job succeeded or was skipped, so a failed or cancelled check releases nothing.
+  # Scaffolds pin Stackbilt packages released from other repos with a caret,
+  # which never takes a new minor on 0.x or a new major on 1.x and later (#496).
+  # The answer depends on npm, not on the tag, so it runs before anything is
+  # released, and only for a pushed tag: a workflow_dispatch re-run or backfill
+  # of an existing tag skips it, so a release published since cannot block one.
+  # The release jobs run only when this job succeeded or was skipped, so a failed
+  # or cancelled check releases nothing.
   check-scaffold-pins:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest

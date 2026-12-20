@@ -13,8 +13,9 @@
 export const STACKBILT_CLI_RANGE = '^3.0.3';
 
 /*
- * The three below are released from their own repos. On 0.x a caret stops at the
- * next minor, so a newer minor needs the range raised by hand:
+ * The three below are released from their own repos. A caret stops at the next
+ * minor on 0.x and at the next major on 1.x and later, so such a release needs
+ * the range raised by hand:
  * `pnpm run pins:check` fails until it is (main's CI on push, and the release
  * workflow before anything is published; PUBLISHING.md, Phase 1).
  */
