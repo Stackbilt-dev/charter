@@ -86,8 +86,8 @@ function sectionItems(section: AdfSection): string[] {
  * 1-based line of each item in the `occurrence`-th section headed `key`;
  * an item not found falls back to the header line, or to 0 if there is no such
  * section. A section's body runs until the next header, so column-0 list items
- * (`- item`, which the parser accepts) stay inside their section. For several sections of one file, pass its `index`
- * so that the file is scanned once.
+ * (`- item`, which the parser accepts) stay inside their section. For several
+ * sections of one file, pass its `index` so that the file is scanned once.
  */
 export function locate(lines: string[], key: string, items: string[], occurrence = 0, index = sectionIndex(lines)): number[] {
   const header = index.filter(s => s.key === key)[occurrence]?.line;
