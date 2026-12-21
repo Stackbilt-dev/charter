@@ -379,6 +379,31 @@ describe('formatAdf writes header inline text on one line', () => {
   });
 });
 
+// #488: \s+(.*)$ backtracked quadratically when . could not reach the end of the line
+// (U+2028, U+2029 or a carriage return inside it). Such a line is a heading or a list
+// item like any other, as parseAdf reads U+2028 as text (#499).
+describe('markdown headings and list items stay linear (#488)', () => {
+  const quick = (fn: () => void) => {
+    const start = Date.now();
+    fn();
+    expect(Date.now() - start).toBeLessThan(1000);
+  };
+  const spaces = ' '.repeat(100_000);
+  const elements = (md: string): MarkdownElement[] => parseMarkdownSections(md).flatMap(s => s.elements);
+
+  it.each(['\u2028', '\u2029', '\r'])('a long run of spaces, then a %j inside the line', ch => {
+    for (const lead of ['### ', '- ', '1. ']) {
+      quick(() => parseMarkdownSections(`## A\n${lead}${spaces}a${ch}b\n`));
+    }
+  });
+
+  it('a heading or list item holding U+2028 is read as one, with its text intact', () => {
+    expect(elements('## A\n### Deploy\u2028notes\n')).toEqual([{ type: 'prose', content: 'Deploy\u2028notes' }]);
+    expect(elements('## A\n- use pnpm\u2028always\n')).toMatchObject([{ type: 'rule', content: 'use pnpm\u2028always' }]);
+    expect(elements('## A\n1. tag\u2029publish\n')).toMatchObject([{ type: 'rule', content: 'tag\u2029publish' }]);
+  });
+});
+
 describe('fence and code-span reading stays linear', () => {
   const quick = (fn: () => void) => {
     const start = Date.now();

@@ -155,7 +155,10 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
     }
 
     // H3+ sub-headings: strip markdown heading syntax, emit as prose
-    const subHeadingMatch = line.match(/^(#{3,})\s+(.*)$/);
+    // The s flag, here and in the two list patterns below: \s+(.*)$ backtracked quadratically
+    // when . could not reach the end of the line, which a U+2028, U+2029 or a carriage return
+    // inside it prevented; such a line is now read like any other, as parseAdf reads it (#488, #499).
+    const subHeadingMatch = line.match(/^(#{3,})\s+(.*)$/s);
     if (subHeadingMatch) {
       flushTable();
       currentElements.push({
@@ -171,7 +174,7 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
     }
 
     // Rule items: lines starting with `- ` (possibly indented)
-    const ruleMatch = line.match(/^\s*-\s+(.*)$/);
+    const ruleMatch = line.match(/^\s*-\s+(.*)$/s);
     if (ruleMatch) {
       const ruleText = ruleMatch[1];
       currentElements.push({
@@ -184,7 +187,7 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
 
     // Numbered list items: lines starting with `1. `, `2. `, etc.
     // Treated as individual rule elements to prevent prose accumulation (#87).
-    const numberedMatch = line.match(/^\s*\d+\.\s+(.*)$/);
+    const numberedMatch = line.match(/^\s*\d+\.\s+(.*)$/s);
     if (numberedMatch) {
       flushTable();
       const ruleText = numberedMatch[1];
