@@ -52,11 +52,13 @@ export const isRetainedEnd = (line: string): boolean => END_RE.test(line.trim())
 const isNote = (line: string): boolean => line.trim() === RETAINED_NOTE;
 
 /**
- * A heading the renderer could have produced: all caps, with an optional weight
- * suffix. Never treated as user content in a compiled file without a block, so
- * a section since removed from .ai/ cannot be resurrected (#296 class).
+ * A heading the renderer could have produced: a section key as parseAdf reads it
+ * (upper-case words separated by spaces or tabs, SECTION_HEADER_RE in
+ * packages/adf/src/parser.ts), with an optional weight suffix. Never treated as
+ * user content in a compiled file without a block, so a section since removed
+ * from .ai/ cannot be resurrected (#296 class), whatever its number of words (#525).
  */
-export const GENERATED_HEADING_RE = /^## [A-Z][A-Z0-9_]*( _\((load-bearing|advisory)\)_)?$/;
+export const GENERATED_HEADING_RE = /^## [A-Z][A-Z0-9_]*(?:[ \t]+[A-Z0-9_]+)*( _\((load-bearing|advisory)\)_)?$/;
 
 /** The on-demand module index fence lines the compiler emits (html and hash forms). */
 const MODULE_INDEX_FENCE_LINES = new Set(['<!-- agents-modules -->', '<!-- /agents-modules -->', '# agents-modules', '# /agents-modules']);

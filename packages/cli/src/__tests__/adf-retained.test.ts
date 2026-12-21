@@ -180,6 +180,37 @@ describe('composeCompiled', () => {
     expect(c.retainedSource).toBe('none');
   });
 
+  // #525: the parser reads section names of several words, and the compiler writes them as is.
+  it('treats a heading of several upper-case words as generated, as the compiler writes it (#525)', () => {
+    for (const h of ['## RELEASE PROTOCOL', '## RELEASE PROTOCOL _(load-bearing)_', '## RELEASE\tPROTOCOL', '## A B_2 C3']) {
+      expect(GENERATED_HEADING_RE.test(h), h).toBe(true);
+    }
+    for (const h of ['## Release Protocol', '## Deploy protocol', '## RELEASE Protocol', '## RELEASE  ', '## RELEASE PROTOCOL _(advisory)', '##  RELEASE PROTOCOL']) {
+      expect(GENERATED_HEADING_RE.test(h), h).toBe(false);
+    }
+  });
+
+  it('does not keep a multi-word generated section deleted from .ai/ (#525)', () => {
+    const stale = `${FRESH}\n## RELEASE PROTOCOL\n\n- the rule\n`;
+    const c = composeCompiled(FRESH, stale, 'CLAUDE.md');
+    expect(c.output).toBe(FRESH);
+    expect(c.retainedSource).toBe('none');
+  });
+
+  it('does not refuse when a deleted multi-word section follows a deleted one-word section (#525)', () => {
+    const stale = `${FRESH}\n## RELEASE_PROTOCOL\n\n- old\n\n## RELEASE PROTOCOL\n\n- the rule\n`;
+    const c = composeCompiled(FRESH, stale, 'CLAUDE.md');
+    expect(c.ambiguous).toEqual([]);
+    expect(c.output).toBe(FRESH);
+  });
+
+  it('still keeps a heading the user wrote, such as ## Release Protocol (#525)', () => {
+    const mine = '## Release Protocol\n- tag, then publish';
+    const c = composeCompiled(FRESH, `${FRESH}\n${mine}\n`, 'CLAUDE.md');
+    expect(c.retainedSource).toBe('legacy');
+    expect(c.output).toBe(`${FRESH.trimEnd()}\n\n${block(mine)}`);
+  });
+
   it('never carries ## Module Index or ## Session Start', () => {
     const legacy = `${FRESH}\n## Module Index\n| x |\n\n## Session Start\nCall it.\n`;
     expect(composeCompiled(FRESH, legacy, 'CLAUDE.md').output).toBe(FRESH);
@@ -618,6 +649,23 @@ describe('rendered .ai/ text is never carried as the user\'s (review item 1)', (
       expect(again.json.targets.every(t => t.retainedSkipped.length === 0)).toBe(true);
     });
   }
+
+  it('drops a section of several words deleted from .ai/, as it drops a one-word one (#525)', async () => {
+    scaffold();
+    const core = read('.ai/core.adf');
+    fs.writeFileSync('.ai/core.adf', `${core.trimEnd()}\n\nRELEASE PROTOCOL:\n  - tag-then-publish-525\n`);
+    expect((await run(['compile', '--target', 'claude', '--write', '--mode', 'compiled'])).code).toBe(0);
+    expect(read('CLAUDE.md')).toContain('## RELEASE PROTOCOL');
+    expect(read('CLAUDE.md')).toContain('tag-then-publish-525');
+    fs.writeFileSync('.ai/core.adf', core);
+    const check = await run(['compile', '--target', 'claude', '--check']);
+    expect(check.code).toBe(1);
+    expect(check.out).not.toContain('outside the retained block');
+    expect((await run(['compile', '--target', 'claude', '--write'])).code).toBe(0);
+    expect(read('CLAUDE.md')).not.toContain('RELEASE PROTOCOL');
+    expect(read('CLAUDE.md')).not.toContain('tag-then-publish-525');
+    expect((await run(['compile', '--target', 'claude', '--check'])).code).toBe(0);
+  });
 
   describe('a removed .ai/ value with no .ai/ match is ambiguous: refused, never dropped silently', () => {
     async function setupRemoved(): Promise<Record<string, string>> {
