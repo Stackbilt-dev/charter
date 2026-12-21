@@ -28,7 +28,7 @@ export const KNOWN_FLAGS: ReadonlySet<string> = new Set([
   '--check', '--ci', '--claude', '--client', '--commit-msg', '--config', '--context', '--context-file',
   '--depth', '--detect-only', '--dry-run', '--emit-ops', '--emit-pointers', '--exclude', '--explain',
   '--files', '--force', '--format', '--guided', '--headroom', '--help', '--keep-summary', '--keywords',
-  '--load', '--markdown', '--mcp', '--mcp-config', '--md', '--merge-strategy', '--min-occurrences', '--mode',
+  '--load', '--markdown', '--mcp', '--mcp-config', '--md', '--merge-strategy', '--min', '--min-occurrences', '--mode',
   '--module', '--name', '--no-backup', '--no-dependency-sync', '--no-fix-pins', '--no-telemetry', '--once',
   '--ops', '--ops-file', '--output', '--path', '--period', '--pointers', '--policy', '--policy-repo-ref',
   '--port', '--pre-commit', '--preset', '--print-paths', '--range', '--reason', '--registry', '--replace',

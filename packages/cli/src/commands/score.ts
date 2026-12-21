@@ -11,7 +11,7 @@ import { COPILOT_INSTRUCTIONS_FILE, copilotPointer } from './copilot-pointer';
 import { compileAdf, parseAdf, parseManifest } from '@stackbilt/adf';
 import type { AdfDocument, CompileTarget } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
-import { EXIT_CODE } from '../index';
+import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import { trimTrailing } from '../untrusted-path';
 import { detectPackageManager, inferProjectName, loadPackageContexts } from './setup';
@@ -306,7 +306,7 @@ const WALK_IGNORE_DIRS = new Set([
 const MAX_TEXT_FILE_BYTES = 256 * 1024;
 const GIT_TIMESTAMP_FILE_LIMIT = 4000;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
-const CI_MIN_SCORE = 60;
+const DEFAULT_CI_MIN_SCORE = 60;
 export const SCORE_POPULATE_AI_DIR = '`{file}` routes to `{aiDir}/`, which has little project-specific content yet. Add repo commands and guardrails to `{aiDir}/core.adf` (or run: charter adf populate).';
 
 export async function scoreCommand(options: CLIOptions, args: string[] = []): Promise<number> {
@@ -317,6 +317,20 @@ export async function scoreCommand(options: CLIOptions, args: string[] = []): Pr
 
   const badgeMode = args.includes('--badge');
   const writeMode = args.includes('--write');
+  // Read before scoring, so a bad --min fails fast; config only matters to --ci.
+  if (args.filter(a => a === '--min').length > 1) {
+    throw new CLIError('score --min was given more than once. Usage: charter score --ci --min 75');
+  }
+  if (args.some(a => a.startsWith('--min='))) {
+    throw new CLIError('score --min takes its value after a space. Usage: charter score --ci --min 75');
+  }
+  if (args.includes('--min') && !options.ciMode) {
+    throw new CLIError('score --min only applies with --ci. Usage: charter score --ci --min 75');
+  }
+  if (badgeMode && args.includes('--min')) {
+    throw new CLIError('score --min does not apply to --badge. Usage: charter score --ci --min 75');
+  }
+  const minimum = !badgeMode && options.ciMode ? ciMinimumScore(args, options.configPath) : DEFAULT_CI_MIN_SCORE;
 
   const aiDir = normalizeAiDirInput(getFlag(args, '--ai-dir') || '.ai');
   const inventory = collectRepoInventory();
@@ -354,11 +368,58 @@ export async function scoreCommand(options: CLIOptions, args: string[] = []): Pr
     printScoreReport(report);
   }
 
-  if (options.ciMode && report.score.total < CI_MIN_SCORE) {
+  if (options.ciMode && report.score.total < minimum) {
+    if (options.format !== 'json') {
+      console.log(`  Below the CI minimum of ${minimum}: exiting 1.`);
+      console.log('');
+    }
     return EXIT_CODE.POLICY_VIOLATION;
   }
 
   return EXIT_CODE.SUCCESS;
+}
+
+/**
+ * The score `--ci` requires (#497): `--min <n>`, else `score.minimum` in
+ * `<configPath>/config.json`, else 60. A value that is not a whole number
+ * from 0 to 100, or a config file that can't be read, is a usage error (exit 2),
+ * never a silent 60. loadConfig would warn and use its defaults instead.
+ */
+export function ciMinimumScore(args: string[], configPath: string): number {
+  const index = args.indexOf('--min');
+  if (index !== -1) {
+    const value = args[index + 1];
+    if (value === undefined || value.startsWith('--')) {
+      throw new CLIError('score --min requires a number from 0 to 100. Usage: charter score --ci --min 75');
+    }
+    return parseMinimum(value, '--min');
+  }
+  const file = path.join(configPath, 'config.json');
+  if (!fs.existsSync(file)) return DEFAULT_CI_MIN_SCORE;
+  // loadConfig does not carry score: only score --ci reads it, from the file itself.
+  let config: { score?: unknown };
+  try {
+    // A BOM is dropped: Windows PowerShell 5.1 writes one with Set-Content -Encoding utf8.
+    config = JSON.parse(fs.readFileSync(file, 'utf-8').replace(/^\uFEFF/, '')) as { score?: unknown };
+  } catch (err) {
+    throw new CLIError(`${file} could not be read as JSON, so score.minimum is unknown (${err instanceof Error ? err.message : String(err)}). Fix it, or pass --min.`);
+  }
+  const score: unknown = config !== null && typeof config === 'object' ? config.score : undefined;
+  if (score === undefined) return DEFAULT_CI_MIN_SCORE;
+  if (score === null || typeof score !== 'object' || Array.isArray(score)) {
+    throw new CLIError(`score in ${file} must be an object, such as { "minimum": 75 } (got ${JSON.stringify(score)}).`);
+  }
+  const configured = (score as { minimum?: unknown }).minimum;
+  if (configured === undefined) return DEFAULT_CI_MIN_SCORE;
+  return parseMinimum(configured, `score.minimum in ${file}`);
+}
+
+function parseMinimum(value: unknown, source: string): number {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && /^\s*\d+\s*$/.test(value) ? Number(value) : NaN;
+  if (!Number.isInteger(n) || n < 0 || n > 100) {
+    throw new CLIError(`${source} must be a whole number from 0 to 100 (got ${JSON.stringify(value)}).`);
+  }
+  return n;
 }
 
 function buildScoreReport(inventory: RepoInventory, aiDir: string): ScoreReport {
@@ -1739,14 +1800,15 @@ function printHelp(): void {
   console.log('  charter score');
   console.log('');
   console.log('  Usage:');
-  console.log('    charter score [--ai-dir <dir>] [--format text|json] [--ci]');
+  console.log('    charter score [--ai-dir <dir>] [--format text|json] [--ci [--min <n>]]');
   console.log('    charter score --badge [--write]');
   console.log('');
   console.log('  Deterministic local AI-readiness audit for the current repo.');
   console.log('  Scores agent config, grounding, architecture, testing, governance, and freshness.');
   console.log('');
   console.log('  --ai-dir <dir>: Override the ADF directory (default: .ai)');
-  console.log(`  --ci: exit 1 when score is below ${CI_MIN_SCORE}`);
+  console.log(`  --ci: exit 1 when score is below the minimum (default ${DEFAULT_CI_MIN_SCORE})`);
+  console.log('  --min <n>: the minimum --ci requires, 0-100; overrides score.minimum in .charter/config.json');
   console.log('  --badge: print shields.io endpoint JSON to stdout instead of the full report');
   console.log('  --badge --write: also write the badge JSON to .charter/badge.json');
   console.log('');

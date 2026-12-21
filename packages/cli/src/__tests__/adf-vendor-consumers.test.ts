@@ -159,15 +159,17 @@ describe('compile --check is mode-aware', () => {
     ]);
   });
 
-  it('reports fresh, stale and skipped-unmanaged', async () => {
+  it('reports fresh, stale, skipped-unmanaged and skipped-absent', async () => {
     scaffold();
     fs.writeFileSync('CLAUDE.md', await compiledOutput('claude'));
     fs.writeFileSync('AGENTS.md', `${await compiledOutput('agents')}\n# drift\n`);
     fs.writeFileSync('GEMINI.md', HAND_WRITTEN);
     const r = await runJson<CheckJson>(['compile', '--target', 'all', '--check']);
     const status = Object.fromEntries(r.json.targets.map(t => [t.file, t.status]));
-    expect(status).toEqual({ 'CLAUDE.md': 'fresh', 'AGENTS.md': 'stale', '.cursorrules': 'missing', 'GEMINI.md': 'skipped-unmanaged' });
-    expect(r.json.skipped).toEqual(['GEMINI.md']);
+    // .cursorrules is neither on disk nor recorded: under --target all it is not checked (#497).
+    expect(status).toEqual({ 'CLAUDE.md': 'fresh', 'AGENTS.md': 'stale', '.cursorrules': 'skipped-absent', 'GEMINI.md': 'skipped-unmanaged' });
+    expect(r.json.skipped).toEqual(['.cursorrules', 'GEMINI.md']);
+    expect(r.json.missing).toEqual([]);
     expect(r.json.targets.find(t => t.file === 'GEMINI.md')).toMatchObject({ mode: 'unmanaged', source: 'inferred', remedy: null });
   });
 
@@ -239,6 +241,11 @@ describe('compile --check is mode-aware', () => {
     scaffold();
     fs.writeFileSync('CLAUDE.md', `${await compiledOutput('claude')}\n# drift\n`);
     fs.writeFileSync('GEMINI.md', POINTER_GEMINI_MD);
+    // With AGENTS.md and .cursorrules absent and unrecorded (skipped), --target all --write would create them (#497).
+    const skipped = await runJson<CheckJson>(['compile', '--target', 'all', '--check']);
+    expect(skipped.json.nextActions).toEqual(['charter adf compile --target claude --write']);
+    fs.writeFileSync('AGENTS.md', await compiledOutput('agents'));
+    fs.writeFileSync('.cursorrules', await compiledOutput('cursor'));
     const all = await runJson<CheckJson>(['compile', '--target', 'all', '--check']);
     expect(all.json.nextActions).toEqual(['charter adf compile --target all --write']);
     const one = await runJson<CheckJson>(['compile', '--target', 'claude', '--check']);
