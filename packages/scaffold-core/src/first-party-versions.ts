@@ -20,8 +20,8 @@ export const STACKBILT_CLI_RANGE = '^3.0.3';
  * workflow before anything is published; PUBLISHING.md, Phase 1).
  */
 
-/** @stackbilt/contracts, which the contract starter file imports. */
-export const STACKBILT_CONTRACTS_RANGE = '^0.14.1';
+/** @stackbilt/contracts, which the contract starter file imports. 0.17.0: the starter type-checks against it. */
+export const STACKBILT_CONTRACTS_RANGE = '^0.17.0';
 
 /** @stackbilt/audit-chain, added when a scaffold needs an audit trail. */
 export const STACKBILT_AUDIT_CHAIN_RANGE = '^0.1.0';

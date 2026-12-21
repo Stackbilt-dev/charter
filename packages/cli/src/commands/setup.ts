@@ -13,7 +13,7 @@ import { EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import { isAbsoluteAnywhere, trimTrailing } from '../untrusted-path';
 import { initExitCode, initializeCharter, printInitChanges, type StackPreset } from './init';
-import { applyGovernanceWorkflow, canRefreshSilently } from './github-workflow';
+import { addsVendorCheckStep, applyGovernanceWorkflow, canRefreshSilently, describeRefresh, vendorCheckWarning } from './github-workflow';
 import type { PackageManagerChange, WorkflowKeepReason } from './github-workflow';
 import packageJson from '../../package.json';
 import { GITHUB_COMMIT_RANGE_SCRIPT } from './github-commit-range';
@@ -110,6 +110,10 @@ ${installStep}
         run: ${cli} adf evidence --auto-measure --ci --format text
         if: hashFiles('.ai/manifest.adf') != ''
 
+      - name: Vendor Files Match .ai
+        run: ${cli} adf compile --target all --check --format text
+        if: hashFiles('.ai/manifest.adf') != ''
+
       - name: Audit Report
         run: ${cli} audit --format json --range "$CHARTER_COMMIT_RANGE" > /tmp/audit.json
         if: always() && steps.commit_range.outcome == 'success'
@@ -160,6 +164,8 @@ export interface SetupResult {
     templatePermissions?: string;
     /** A refresh that switched the package manager (#374). */
     packageManagerChange?: PackageManagerChange;
+    /** The steps a refresh added, by name (#497): they can fail CI where the old workflow passed. */
+    addedSteps?: string[];
     /** Where the workflow was backed up before --force replaced it (#374). */
     backup?: string;
     /** Why the workflow was kept or not replaced, or a .backup/.gitignore problem (#374). */
@@ -407,6 +413,9 @@ export async function setupCommand(options: CLIOptions, args: string[]): Promise
     });
     const workflowFile = workflowPath.split(path.sep).join('/');
     if (workflow.action === 'replaced') workflowNote = workflow.note;
+    // The generated step checks .ai/, whatever --ai-dir says.
+    const vendorWarning = vendorCheckWarning(addsVendorCheckStep(workflow), '.ai');
+    const warning = [('warning' in workflow ? workflow.warning : undefined), vendorWarning].filter(Boolean).join(' ');
     const created = workflow.action === 'created';
     const updated = workflow.action === 'updated' || workflow.action === 'replaced';
     workflowNotReplaced = workflow.action === 'not-replaced';
@@ -422,8 +431,10 @@ export async function setupCommand(options: CLIOptions, args: string[]): Promise
       ...('changes' in workflow && workflow.changes ? { changes: workflow.changes } : {}),
       ...('templatePermissions' in workflow ? { templatePermissions: workflow.templatePermissions } : {}),
       ...('packageManagerChange' in workflow && workflow.packageManagerChange ? { packageManagerChange: workflow.packageManagerChange } : {}),
+      ...('addedSteps' in workflow && workflow.addedSteps ? { addedSteps: workflow.addedSteps } : {}),
       ...(workflow.action === 'replaced' ? { backup: workflow.backup } : {}),
-      ...('warning' in workflow && workflow.warning ? { warning: workflow.warning } : {}),
+      // Both warnings, when --force's backup .gitignore failed and the vendor-file step would fail.
+      ...(warning ? { warning } : {}),
     };
     if (workflow.action === 'not-replaced') {
       result.notReplaced = [...(result.notReplaced ?? []), { file: workflowFile, detail: workflow.warning, reason: workflow.reason }];
@@ -472,9 +483,7 @@ export async function setupCommand(options: CLIOptions, args: string[]): Promise
       : result.workflow.backup
         ? `replaced, backup: ${result.workflow.backup}${workflowNote ? `; ${workflowNote}` : ''}`
         : result.workflow.updated
-          ? result.workflow.packageManagerChange
-            ? `updated (package manager ${result.workflow.packageManagerChange.from} → ${result.workflow.packageManagerChange.to}; ${result.workflow.packageManagerChange.detail})`
-            : 'updated'
+          ? `updated${describeRefresh(result.workflow.packageManagerChange, result.workflow.addedSteps)}`
           : result.workflow.notReplaced
             ? 'not replaced (backup failed)'
             : result.workflow.kept
@@ -1155,7 +1164,7 @@ function hashFileIfExists(targetPath: string): string | null {
   return createHash('sha256').update(content).digest('hex');
 }
 
-/** What applyGovernanceWorkflow will do: only the current template (either package manager) is refreshed without --force; an older Charter template or a hand-edited file only under --force (#374). */
+/** What applyGovernanceWorkflow will do: a Charter template with the current permissions and triggers (either package manager) is refreshed without --force; an older Charter template or a hand-edited file only under --force (#374). */
 function planManagedFile(targetPath: string, content: string, force: boolean): { action: 'create' | 'update' | 'noop' } {
   const absolute = path.resolve(targetPath);
   const exists = fs.existsSync(absolute);

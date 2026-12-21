@@ -23,7 +23,7 @@ import {
   getGithubWorkflow,
   syncPackageManifest,
 } from './setup';
-import { applyGovernanceWorkflow } from './github-workflow';
+import { addsVendorCheckStep, applyGovernanceWorkflow, describeRefresh, vendorCheckWarning } from './github-workflow';
 import type { PackageManagerChange, WorkflowKeepReason } from './github-workflow';
 
 /** The governance workflow as the #374 JSON fields and messages name it. */
@@ -222,12 +222,12 @@ export async function bootstrapCommand(options: CLIOptions, args: string[]): Pro
       console.log(`  Created ${f}`);
     }
     const mcpBackup = setupResult.step.details.mcpBackup as string | undefined;
-    const pmChange = (setupResult.step.details.workflow as { packageManagerChange?: PackageManagerChange } | undefined)?.packageManagerChange;
+    const workflowInfo = setupResult.step.details.workflow as { packageManagerChange?: PackageManagerChange; addedSteps?: string[] } | undefined;
     const workflowPath = path.normalize(WORKFLOW_FILE);
     for (const f of (setupResult.step.details.updated as string[] || [])) {
       const suffix = f === '.mcp.json' && mcpBackup
         ? ` (backup: ${mcpBackup})`
-        : f === workflowPath && pmChange ? ` (package manager ${pmChange.from} → ${pmChange.to}; ${pmChange.detail})` : '';
+        : f === workflowPath ? describeRefresh(workflowInfo?.packageManagerChange, workflowInfo?.addedSteps) : '';
       console.log(`  Updated ${f}${suffix}`);
     }
     for (const r of (setupResult.step.details.replaced as Array<{ file: string; backup: string; note?: string }> | undefined) ?? []) {
@@ -439,6 +439,10 @@ export async function bootstrapCommand(options: CLIOptions, args: string[]): Pro
   // Phase 7: Doctor
   // ========================================================================
   const doctorResult = runDoctorPhase(options, skipDoctor);
+  // After every phase that can write a vendor file (#497).
+  const written = setupResult.step.details.workflow as { action: string; addedSteps?: string[] } | undefined;
+  const vendorWarning = vendorCheckWarning(addsVendorCheckStep(written), '.ai');
+  if (vendorWarning) doctorResult.step.warnings.push(vendorWarning);
   warnings += completePhase(result, options, doctorResult.step, () => {
     console.log(`[${leanMode ? '4/4' : '7/7'}] Running health check...`);
     if (skipDoctor) {
@@ -827,6 +831,7 @@ function runSetupPhase(
         ...('templatePermissions' in workflow ? { templatePermissions: workflow.templatePermissions } : {}),
         ...(workflow.action === 'replaced' ? { backup: workflow.backup } : {}),
         ...('packageManagerChange' in workflow && workflow.packageManagerChange ? { packageManagerChange: workflow.packageManagerChange } : {}),
+        ...('addedSteps' in workflow && workflow.addedSteps ? { addedSteps: workflow.addedSteps } : {}),
       };
     }
 
