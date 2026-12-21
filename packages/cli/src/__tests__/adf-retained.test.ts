@@ -178,6 +178,8 @@ describe('composeCompiled', () => {
     const c = composeCompiled(FRESH, stale, 'CLAUDE.md');
     expect(c.output).toBe(FRESH);
     expect(c.retainedSource).toBe('none');
+    // RELEASE_PROTOCOL holds no retained word (the underscore joins them), so it is not a retained section at all.
+    expect(c.skipped).toEqual(['## PROTOCOL', '## SESSION']);
   });
 
   // #525: the parser reads section names of several words, and the compiler writes them as is.
@@ -190,11 +192,40 @@ describe('composeCompiled', () => {
     }
   });
 
-  it('does not keep a multi-word generated section deleted from .ai/ (#525)', () => {
+  it('does not keep a multi-word generated section deleted from .ai/, and reports it (#525)', () => {
     const stale = `${FRESH}\n## RELEASE PROTOCOL\n\n- the rule\n`;
     const c = composeCompiled(FRESH, stale, 'CLAUDE.md');
     expect(c.output).toBe(FRESH);
     expect(c.retainedSource).toBe('none');
+    expect(c.skipped).toEqual(['## RELEASE PROTOCOL']);
+  });
+
+  // #525 review: compiler output and an all-caps heading the user wrote cannot be told
+  // apart, so the section is not carried, but it is reported, never dropped silently.
+  it('reports an all-caps retained section the user wrote instead of dropping it silently (#525)', () => {
+    const c = composeCompiled(FRESH, `${FRESH}\n## DEPLOY PROTOCOL\n- my steps\n`, 'CLAUDE.md');
+    expect(c.output).toBe(FRESH);
+    expect(c.skipped).toEqual(['## DEPLOY PROTOCOL']);
+    expect(c.ambiguous).toEqual([]);
+  });
+
+  it('does not report a section the render still emits, when its text or weight has changed (#525)', () => {
+    const fresh = FRESH.replace('<!-- agents-modules -->', '## SESSION PROTOCOL _(advisory)_\n\n- new\n\n<!-- agents-modules -->');
+    const stale = FRESH.replace('<!-- agents-modules -->', '## SESSION PROTOCOL\n\n- old\n\n<!-- agents-modules -->');
+    const c = composeCompiled(fresh, stale, 'CLAUDE.md');
+    expect(c.output).toBe(fresh);
+    expect(c.skipped).toEqual([]);
+    // On main this heading did not read as generated, so - old sat in no known section and --write refused.
+    expect(c.ambiguous).toEqual([]);
+  });
+
+  it('reports an all-caps retained section before or after an existing retained block, and keeps the block (#525)', () => {
+    const before = composeCompiled(FRESH, `${FRESH}\n## RELEASE PROTOCOL\n\n- old\n\n${block(ENV)}`, 'CLAUDE.md');
+    expect(before.output).toBe(`${FRESH.trimEnd()}\n\n${block(ENV)}`);
+    expect(before.skipped).toEqual(['## RELEASE PROTOCOL']);
+    const after = composeCompiled(FRESH, `${FRESH}\n${block(ENV)}\n## SESSION NOTES\n- mine\n`, 'CLAUDE.md');
+    expect(after.output).toBe(`${FRESH.trimEnd()}\n\n${block(ENV)}`);
+    expect(after.skipped).toEqual(['## SESSION NOTES']);
   });
 
   it('does not refuse when a deleted multi-word section follows a deleted one-word section (#525)', () => {
@@ -661,10 +692,27 @@ describe('rendered .ai/ text is never carried as the user\'s (review item 1)', (
     const check = await run(['compile', '--target', 'claude', '--check']);
     expect(check.code).toBe(1);
     expect(check.out).not.toContain('outside the retained block');
-    expect((await run(['compile', '--target', 'claude', '--write'])).code).toBe(0);
+    const write = await run(['compile', '--target', 'claude', '--write']);
+    expect(write.code).toBe(0);
+    expect(write.err).toContain('CLAUDE.md: ## RELEASE PROTOCOL was not carried: it looks like compiler output from .ai/.');
     expect(read('CLAUDE.md')).not.toContain('RELEASE PROTOCOL');
     expect(read('CLAUDE.md')).not.toContain('tag-then-publish-525');
     expect((await run(['compile', '--target', 'claude', '--check'])).code).toBe(0);
+  });
+
+  it('warns, in text and JSON, when --write leaves out an all-caps retained section the user wrote (#525)', async () => {
+    scaffold();
+    await run(['compile', '--target', 'claude', '--write', '--mode', 'compiled']);
+    const render = read('CLAUDE.md');
+    fs.writeFileSync('CLAUDE.md', `${render}\n## DEPLOY PROTOCOL\n- my-steps-525\n`);
+    const r = await runJson<SkipJson>(['compile', '--target', 'claude', '--write']);
+    expect(r.code).toBe(0);
+    expect(r.json.targets[0]).toMatchObject({ status: 'written', retainedSkipped: ['## DEPLOY PROTOCOL'], retainedAmbiguous: [] });
+    expect(r.err).toContain('CLAUDE.md: ## DEPLOY PROTOCOL was not carried: it looks like compiler output from .ai/. If it is yours, move it into the retained block.');
+    expect(read('CLAUDE.md')).toBe(render);
+    // A heading in the render's own sections is not reported again on the next run.
+    const again = await run(['compile', '--target', 'claude', '--write']);
+    expect(again.err).not.toContain('was not carried');
   });
 
   describe('a removed .ai/ value with no .ai/ match is ambiguous: refused, never dropped silently', () => {

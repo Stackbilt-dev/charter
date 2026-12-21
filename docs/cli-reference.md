@@ -737,7 +737,7 @@ When every target is skipped, compile says that nothing was written and how to s
 `--write` carries them from wherever they are:
 
 - An existing block is copied as it stands, so an edit inside it survives every re-compile, and a section you delete from it stays deleted. Delete the whole block (both markers) to stop carrying anything.
-- A compiled file with retained sections outside the block (for example a hand-added `## Environment`) gets them moved into the block. An all-caps heading the compiler could have produced (`## PROTOCOL`, a section since removed from `.ai/`) is never carried, and neither is `## Module Index`.
+- A compiled file with retained sections outside the block (for example a hand-added `## Environment`) gets them moved into the block. An all-caps heading the compiler could have produced, of one word or several (`## PROTOCOL`, `## DEPLOY PROTOCOL`), is never carried, whether it is a section since removed from `.ai/` or one you wrote, because the two look the same; neither is `## Module Index`. When the render no longer has that heading, `--write` prints the `was not carried` warning below and lists it in `retainedSkipped`. To keep such a section, move it into the block, or give it a heading that is not all caps (`## Deploy Protocol`).
 - A pointer converted with `--mode compiled` carries the retained sections that differ from its template.
 - A hand-authored file converted with `--mode compiled --force` carries its retained sections; the rest is discarded.
 

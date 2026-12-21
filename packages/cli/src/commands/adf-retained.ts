@@ -233,6 +233,8 @@ interface FreshContext {
   lines: string[];
   code: CodeMask;
   aiLines: ReadonlySet<string>;
+  /** Headings the fresh render emits, without their weight suffix. */
+  headings: ReadonlySet<string>;
 }
 
 /**
@@ -240,6 +242,9 @@ interface FreshContext {
  * the renderer could not have produced, other than `## Module Index`. A section the
  * render accounts for is ignored. One whose heading is in a current .ai/ module is
  * rendered .ai/ text gone stale: it is not carried, and is reported (`skipped`).
+ * A retained heading the renderer could have produced (`## DEPLOY PROTOCOL`) is never
+ * carried, since stale output and the user's own look the same, but is reported
+ * (`skipped`) when the render no longer emits that heading (#525).
  * One that sits inside a generated section the render no longer matches, with no
  * .ai/ match, is `ambiguous`: it may be stale output or the user's own.
  */
@@ -249,7 +254,11 @@ function legacySections(lines: string[], code: CodeMask, from: number, to: numbe
   const skipped: string[] = [];
   const ambiguous: string[] = [];
   for (const s of sectionsOf(lines, code, from, to)) {
-    if (!isRetained(s.heading) || GENERATED_HEADING_RE.test(s.heading) || s.heading === '## Module Index') continue;
+    if (!isRetained(s.heading) || s.heading === '## Module Index') continue;
+    if (GENERATED_HEADING_RE.test(s.heading)) {
+      if (!ctx.headings.has(withoutWeight(s.heading))) skipped.push(s.heading);
+      continue;
+    }
     const span = spans.find(sp => s.start > sp.start && s.start < sp.end);
     const text = trimBlankEdges(withoutBlocks(lines.slice(s.start, s.end))).join('\n');
     if (ctx.fresh.includes(text)) continue;
@@ -351,7 +360,9 @@ export function composeCompiled(fresh: string, existing: string | null, file: st
   const normalized = existing.replace(/\r\n/g, '\n');
   const lines = normalized.split('\n');
   const freshLines = fresh.split('\n');
-  const ctx: FreshContext = { fresh, lines: freshLines, code: codeMask(freshLines), aiLines: opts.aiLines ?? new Set() };
+  const ctx: FreshContext = {
+    fresh, lines: freshLines, code: codeMask(freshLines), aiLines: opts.aiLines ?? new Set(), headings: new Set(headingsOf(freshLines).map(withoutWeight)),
+  };
   const removed = new Set<number>();
   const take = (s: Section): string[] => {
     for (let i = s.start; i < s.end; i++) removed.add(i);
