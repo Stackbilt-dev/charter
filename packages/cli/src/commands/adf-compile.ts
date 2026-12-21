@@ -84,7 +84,8 @@ export const MSG = {
   checkFresh: '  [ok] {file} is up-to-date',
   checkPointerOk: '  [ok] {file} is a thin pointer to {aiDir}/ ({source})',
   checkSkippedUnmanaged: '  [skip] {file} is unmanaged ({source}); not checked',
-  checkSkippedAbsent: '  [skip] {file} is not on disk and not recorded in VENDORS; not checked.\n          To start tracking it: charter adf compile --target {target} --write',
+  checkSkippedAbsent: '  [skip] {file} is not on disk and not recorded in VENDORS; not checked',
+  checkMissingUnreadableRecord: '  [missing] {file} — not found on disk, and {manifestPath} has {problem}, so Charter cannot tell whether {file} is recorded.\n          Fix VENDORS (see: charter adf vendor status), or run: charter adf compile --target {target} --write',
   checkStale: '  [stale] {file} — out of date with {aiDir}/ source.\n          Run: charter adf compile --target {target} --write',
   checkMissingCompiled: '  [missing] {file} — not found on disk.\n          Run: charter adf compile --target {target} --write',
   checkMissingPointer: '  [missing] {file} — recorded as a pointer but not found on disk.\n          Restore it (charter adf vendor restore {file}), or stop tracking it: charter adf vendor set {file} unmanaged',
@@ -615,26 +616,49 @@ interface CheckTargetResult {
 /**
  * Under --target all, when every failing target is a stale or missing compiled
  * (or absent) file, the one legacy remedy covers them all: it never changes a mode.
+ * Not when a file was skipped as absent: --target all --write would create it (#497).
  */
 function collapseCompileRemedies(rows: CheckTargetResult[], nextActions: string[]): string[] {
   const failing = rows.filter(r => FAILING_CHECK_STATUSES.includes(r.status));
   const plain = failing.every(r => (r.status === 'stale' || r.status === 'missing') && r.mode !== 'pointer' && r.staleReason !== 'retained-ambiguous');
-  return rows.length > 1 && failing.length > 0 && plain ? ['charter adf compile --target all --write'] : nextActions;
+  const skippedAbsent = rows.some(r => r.status === 'skipped-absent');
+  return rows.length > 1 && failing.length > 0 && plain && !skippedAbsent ? ['charter adf compile --target all --write'] : nextActions;
 }
 
-function runCheckMode(
-  options: CLIOptions,
+/**
+ * Why an absent file cannot be skipped under --target all: the VENDORS record
+ * could not be read, or has an entry for this file (or for no known file) that
+ * Charter cannot read. Such a file might be recorded, so it is checked as missing.
+ * Null when the record is readable and has no such entry.
+ */
+function unreadableRecordFor(aiDir: string, file: string): string | null {
+  const record = readVendorRecord(path.join(aiDir, 'manifest.adf'));
+  if (record.readProblem === 'manifest-unparseable') return 'a manifest Charter cannot parse';
+  if (record.readProblem === 'section-not-list') return 'a VENDORS section that is not a list';
+  const entry = record.problems.find(p => p.problem !== 'duplicate' && (p.file === null || p.file.toLowerCase() === file.toLowerCase()));
+  return entry ? `a VENDORS entry Charter cannot read: "${entry.raw}"` : null;
+}
+
+interface VendorCheck {
+  rows: CheckTargetResult[];
+  nextActions: string[];
+  /** The text-mode lines, in order. */
+  lines: string[];
+}
+
+/** Check each target against its mode (the body of --check); prints nothing. */
+function checkVendorTargets(
   targets: CompileTarget[],
   all: boolean,
   aiDir: string,
   displayAiDir: string,
   readFile: (p: string) => string,
-): number {
-  const json = options.format === 'json';
+): VendorCheck {
   const rows: CheckTargetResult[] = [];
   const nextActions: string[] = [];
+  const lines: string[] = [];
   const print = (line: string): void => {
-    if (!json) console.log(line);
+    lines.push(line);
   };
 
   for (const target of targets) {
@@ -646,10 +670,16 @@ function runCheckMode(
     const source = ts.source ?? 'inferred';
     const compileRemedy = `charter adf compile --target ${target} --write`;
 
-    if (ts.state === 'absent-unrecorded' && all) {
+    const unreadable = ts.state === 'absent-unrecorded' && all ? unreadableRecordFor(aiDir, file) : null;
+    if (ts.state === 'absent-unrecorded' && all && unreadable === null) {
       // A file the repo never set up: only one named with --target, or recorded, must exist.
       row.status = 'skipped-absent';
-      print(fill(MSG.checkSkippedAbsent, { file, target }));
+      print(fill(MSG.checkSkippedAbsent, { file }));
+    } else if (unreadable !== null) {
+      row.status = 'missing';
+      row.remedy = 'charter adf vendor status';
+      nextActions.push(compileRemedy);
+      print(fill(MSG.checkMissingUnreadableRecord, { file, target, problem: unreadable, manifestPath: path.join(displayAiDir, 'manifest.adf') }));
     } else if (ts.state === 'absent-unrecorded' || (!ts.exists && ts.state === 'compiled')) {
       row.status = 'missing';
       row.remedy = compileRemedy;
@@ -720,6 +750,33 @@ function runCheckMode(
     }
     if (row.remedy) nextActions.push(row.remedy);
   }
+  return { rows, nextActions, lines };
+}
+
+/**
+ * What the generated workflow's "Vendor Files Match .ai" step
+ * (adf compile --target all --check) would report as failing now, so setup and
+ * bootstrap can warn when a refresh adds that step (#497). Null without a manifest.
+ */
+export function vendorCheckFailures(aiDir: string): { failing: string[]; nextActions: string[] } | null {
+  if (!fs.existsSync(path.join(aiDir, 'manifest.adf'))) return null;
+  const displayAiDir = path.relative(process.cwd(), path.resolve(aiDir)) || aiDir;
+  const { rows, nextActions } = checkVendorTargets([...COMPILE_TARGETS], true, aiDir, displayAiDir, p => fs.readFileSync(p, 'utf-8'));
+  const failing = rows.filter(r => FAILING_CHECK_STATUSES.includes(r.status));
+  return { failing: failing.map(r => `${r.file} (${r.status})`), nextActions: collapseCompileRemedies(rows, dedupe(nextActions)) };
+}
+
+function runCheckMode(
+  options: CLIOptions,
+  targets: CompileTarget[],
+  all: boolean,
+  aiDir: string,
+  displayAiDir: string,
+  readFile: (p: string) => string,
+): number {
+  const json = options.format === 'json';
+  const { rows, nextActions, lines } = checkVendorTargets(targets, all, aiDir, displayAiDir, readFile);
+  if (!json) for (const line of lines) console.log(line);
 
   const failing = rows.some(r => FAILING_CHECK_STATUSES.includes(r.status));
   if (json) {

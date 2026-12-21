@@ -13,7 +13,6 @@ import type { AdfDocument, CompileTarget } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
-import type { CharterConfig } from '../config';
 import { trimTrailing } from '../untrusted-path';
 import { detectPackageManager, inferProjectName, loadPackageContexts } from './setup';
 import { hasCommits, isGitRepo, runGit } from '../git-helpers';
@@ -319,6 +318,9 @@ export async function scoreCommand(options: CLIOptions, args: string[] = []): Pr
   const badgeMode = args.includes('--badge');
   const writeMode = args.includes('--write');
   // Read before scoring, so a bad --min fails fast; config only matters to --ci.
+  if (args.some(a => a.startsWith('--min='))) {
+    throw new CLIError('score --min takes its value after a space. Usage: charter score --ci --min 75');
+  }
   if (args.includes('--min') && !options.ciMode) {
     throw new CLIError('score --min only applies with --ci. Usage: charter score --ci --min 75');
   }
@@ -391,10 +393,11 @@ export function ciMinimumScore(args: string[], configPath: string): number {
   }
   const file = path.join(configPath, 'config.json');
   if (!fs.existsSync(file)) return DEFAULT_CI_MIN_SCORE;
-  let config: CharterConfig;
+  // loadConfig does not carry score: only score --ci reads it, from the file itself.
+  let config: { score?: unknown };
   try {
     // A BOM is dropped: Windows PowerShell 5.1 writes one with Set-Content -Encoding utf8.
-    config = JSON.parse(fs.readFileSync(file, 'utf-8').replace(/^\uFEFF/, '')) as CharterConfig;
+    config = JSON.parse(fs.readFileSync(file, 'utf-8').replace(/^\uFEFF/, '')) as { score?: unknown };
   } catch (err) {
     throw new CLIError(`${file} could not be read as JSON, so score.minimum is unknown (${err instanceof Error ? err.message : String(err)}). Fix it, or pass --min.`);
   }

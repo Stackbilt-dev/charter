@@ -17,6 +17,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { backupFile, dirLabel, tryEnsureBackupGitignore } from './adf-scaffold-merge';
+import { vendorCheckFailures } from './adf-compile';
 
 /** What the current template grants CI, in one line. A test checks it against the template. */
 export const TEMPLATE_PERMISSIONS =
@@ -179,6 +180,24 @@ export function addedStepNames(current: string, content: string): string[] {
     .filter((name): name is string => name !== undefined && name !== '');
   const before = new Set(names(current));
   return names(content).filter(name => !before.has(name));
+}
+
+/** The name of the step that runs adf compile --target all --check (#497). */
+export const VENDOR_CHECK_STEP = 'Vendor Files Match .ai';
+
+/**
+ * When a refresh added the vendor-file step and that step would fail now, the
+ * warning that says so and how to fix it, before CI finds out (#497). Else null.
+ */
+export function vendorCheckWarning(addedSteps: readonly string[] | undefined, aiDir: string): string | null {
+  if (!addedSteps?.includes(VENDOR_CHECK_STEP)) return null;
+  const check = vendorCheckFailures(aiDir);
+  if (!check || check.failing.length === 0) return null;
+  const fix = check.nextActions.length === 1
+    ? `Run: ${check.nextActions[0]}`
+    : 'To see why and what to run: charter adf compile --target all --check';
+  return `The workflow's new step "${VENDOR_CHECK_STEP}" (adf compile --target all --check) would fail now: ${check.failing.join(', ')}. ` +
+    `${fix}, then commit the result before you push. A newer Charter can also make compiled files stale.`;
 }
 
 /** The parenthesised detail of an `updated` workflow: a package-manager switch and the steps added, if any. */

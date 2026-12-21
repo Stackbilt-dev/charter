@@ -13,7 +13,7 @@ import { EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import { isAbsoluteAnywhere, trimTrailing } from '../untrusted-path';
 import { initExitCode, initializeCharter, printInitChanges, type StackPreset } from './init';
-import { applyGovernanceWorkflow, canRefreshSilently, describeRefresh } from './github-workflow';
+import { applyGovernanceWorkflow, canRefreshSilently, describeRefresh, vendorCheckWarning } from './github-workflow';
 import type { PackageManagerChange, WorkflowKeepReason } from './github-workflow';
 import packageJson from '../../package.json';
 import { GITHUB_COMMIT_RANGE_SCRIPT } from './github-commit-range';
@@ -413,6 +413,8 @@ export async function setupCommand(options: CLIOptions, args: string[]): Promise
     });
     const workflowFile = workflowPath.split(path.sep).join('/');
     if (workflow.action === 'replaced') workflowNote = workflow.note;
+    // The generated step checks .ai/, whatever --ai-dir says.
+    const vendorWarning = 'addedSteps' in workflow ? vendorCheckWarning(workflow.addedSteps, '.ai') : null;
     const created = workflow.action === 'created';
     const updated = workflow.action === 'updated' || workflow.action === 'replaced';
     workflowNotReplaced = workflow.action === 'not-replaced';
@@ -431,6 +433,7 @@ export async function setupCommand(options: CLIOptions, args: string[]): Promise
       ...('addedSteps' in workflow && workflow.addedSteps ? { addedSteps: workflow.addedSteps } : {}),
       ...(workflow.action === 'replaced' ? { backup: workflow.backup } : {}),
       ...('warning' in workflow && workflow.warning ? { warning: workflow.warning } : {}),
+      ...(vendorWarning ? { warning: vendorWarning } : {}),
     };
     if (workflow.action === 'not-replaced') {
       result.notReplaced = [...(result.notReplaced ?? []), { file: workflowFile, detail: workflow.warning, reason: workflow.reason }];

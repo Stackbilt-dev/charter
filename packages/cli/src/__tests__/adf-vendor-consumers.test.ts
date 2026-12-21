@@ -241,6 +241,11 @@ describe('compile --check is mode-aware', () => {
     scaffold();
     fs.writeFileSync('CLAUDE.md', `${await compiledOutput('claude')}\n# drift\n`);
     fs.writeFileSync('GEMINI.md', POINTER_GEMINI_MD);
+    // With AGENTS.md and .cursorrules absent and unrecorded (skipped), --target all --write would create them (#497).
+    const skipped = await runJson<CheckJson>(['compile', '--target', 'all', '--check']);
+    expect(skipped.json.nextActions).toEqual(['charter adf compile --target claude --write']);
+    fs.writeFileSync('AGENTS.md', await compiledOutput('agents'));
+    fs.writeFileSync('.cursorrules', await compiledOutput('cursor'));
     const all = await runJson<CheckJson>(['compile', '--target', 'all', '--check']);
     expect(all.json.nextActions).toEqual(['charter adf compile --target all --write']);
     const one = await runJson<CheckJson>(['compile', '--target', 'claude', '--check']);
