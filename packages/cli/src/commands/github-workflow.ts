@@ -207,7 +207,8 @@ export function vendorCheckWarning(addsStep: boolean, aiDir: string): string | n
       `${err instanceof Error ? err.message : String(err)}. Run it yourself before you push.`;
   }
   if (!check || check.failing.length === 0) return null;
-  const fix = check.nextActions.length === 1
+  // charter adf vendor status only reads: the check itself prints how to fix the entry.
+  const fix = check.nextActions.length === 1 && check.nextActions[0] !== 'charter adf vendor status'
     ? `Run: ${check.nextActions[0]}`
     : 'To see why and what to run: charter adf compile --target all --check';
   return `The workflow's step "${VENDOR_CHECK_STEP}" (adf compile --target all --check) would fail now: ${check.failing.join(', ')}. ` +

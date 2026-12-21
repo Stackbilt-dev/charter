@@ -12,6 +12,18 @@ import { run } from '../index';
 import { getGithubWorkflow } from '../commands/setup';
 import { applyGovernanceWorkflow, describeRefresh } from '../commands/github-workflow';
 
+// Per-test write failure for chosen targets (a .backup/.gitignore that cannot be written).
+let failWrite: ((target: string) => boolean) | null = null;
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const writeFileSync = ((target: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+    if (failWrite && failWrite(String(target))) throw new Error('simulated write failure');
+    return (actual.writeFileSync as (...a: unknown[]) => void)(target, ...rest);
+  }) as typeof actual.writeFileSync;
+  return { ...actual, writeFileSync, default: { ...actual, writeFileSync } };
+});
+const isBackupGitignore = (t: string): boolean => t.split(path.sep).join('/').endsWith('.backup/.gitignore');
+
 const originalCwd = process.cwd();
 let tmp: string;
 let out: string[];
@@ -30,6 +42,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  failWrite = null;
   process.chdir(originalCwd);
   fs.rmSync(tmp, { recursive: true, force: true });
   vi.restoreAllMocks();
@@ -303,5 +316,39 @@ describe('generated governance workflow (#497)', () => {
     expect(await run(['setup', '--ci', 'github', '--yes', '--force', '--no-dependency-sync'])).toBe(0);
     expect(out.some(l => l.startsWith('  CI policy gate: replaced, backup: '))).toBe(true);
     expect(out).toContain(`  ${WARNING}`);
+  });
+
+  it('setup --force keeps the workflow backup warning beside the vendor-check one, in text and JSON', async () => {
+    await adfInit();
+    expect(await run(['adf', 'compile', '--target', 'claude', '--write'])).toBe(0);
+    fs.appendFileSync('.ai/core.adf', '\n- one more rule\n');
+    failWrite = isBackupGitignore;
+    const vendor = WARNING.replace('Warning: ', '');
+    oldWorkflow('0fdea60', 'npm');
+    out = [];
+    expect(await run(['setup', '--ci', 'github', '--yes', '--force', '--no-dependency-sync'])).toBe(0);
+    expect(out.some(l => l.startsWith('  Warning: Could not write ') && l.includes('.backup/.gitignore (simulated write failure)') && l.includes(vendor))).toBe(true);
+
+    oldWorkflow('0fdea60', 'npm');
+    out = [];
+    expect(await run(['setup', '--ci', 'github', '--yes', '--force', '--no-dependency-sync', '--format', 'json'])).toBe(0);
+    const json = JSON.parse(out.join('\n')) as { workflow: { backup?: string; warning?: string } };
+    expect(json.workflow.backup).toBeDefined();
+    expect(json.workflow.warning).toContain('.backup/.gitignore (simulated write failure)');
+    expect(json.workflow.warning).toContain(vendor);
+  });
+
+  it('setup does not say to commit after charter adf vendor status, which changes nothing', async () => {
+    await adfInit();
+    expect(await run(['adf', 'compile', '--target', 'claude', '--write'])).toBe(0);
+    recordedThenDeleted('CLAUDE.md: compild');
+    oldWorkflow('#409', 'npm');
+    out = [];
+    expect(await run(['setup', '--ci', 'github', '--yes', '--no-dependency-sync'])).toBe(0);
+    const warning = out.find(l => l.startsWith('  Warning: The workflow\'s step "Vendor Files Match .ai"'));
+    expect(warning).toContain('would fail now: CLAUDE.md (missing)');
+    expect(warning).not.toContain('vendor status');
+    // The check itself prints the fix for the entry (Fix that entry).
+    expect(warning).toContain('To see why and what to run: charter adf compile --target all --check');
   });
 });

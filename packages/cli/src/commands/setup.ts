@@ -415,6 +415,7 @@ export async function setupCommand(options: CLIOptions, args: string[]): Promise
     if (workflow.action === 'replaced') workflowNote = workflow.note;
     // The generated step checks .ai/, whatever --ai-dir says.
     const vendorWarning = vendorCheckWarning(addsVendorCheckStep(workflow), '.ai');
+    const warning = [('warning' in workflow ? workflow.warning : undefined), vendorWarning].filter(Boolean).join(' ');
     const created = workflow.action === 'created';
     const updated = workflow.action === 'updated' || workflow.action === 'replaced';
     workflowNotReplaced = workflow.action === 'not-replaced';
@@ -432,8 +433,8 @@ export async function setupCommand(options: CLIOptions, args: string[]): Promise
       ...('packageManagerChange' in workflow && workflow.packageManagerChange ? { packageManagerChange: workflow.packageManagerChange } : {}),
       ...('addedSteps' in workflow && workflow.addedSteps ? { addedSteps: workflow.addedSteps } : {}),
       ...(workflow.action === 'replaced' ? { backup: workflow.backup } : {}),
-      ...('warning' in workflow && workflow.warning ? { warning: workflow.warning } : {}),
-      ...(vendorWarning ? { warning: vendorWarning } : {}),
+      // Both warnings, when --force's backup .gitignore failed and the vendor-file step would fail.
+      ...(warning ? { warning } : {}),
     };
     if (workflow.action === 'not-replaced') {
       result.notReplaced = [...(result.notReplaced ?? []), { file: workflowFile, detail: workflow.warning, reason: workflow.reason }];
