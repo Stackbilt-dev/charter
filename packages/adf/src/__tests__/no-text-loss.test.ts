@@ -379,6 +379,48 @@ describe('formatAdf writes header inline text on one line', () => {
   });
 });
 
+// #488: \s+(.*)$ backtracked quadratically when . could not reach the end of the line
+// (U+2028, U+2029 or a carriage return inside it). A line holding U+2028 or U+2029 is a
+// heading or a list item like any other, as parseAdf reads them as text (#499); a lone
+// carriage return is a line break, as parseAdf reads it.
+describe('markdown headings and list items stay linear (#488)', () => {
+  const quick = (fn: () => void) => {
+    const start = Date.now();
+    fn();
+    expect(Date.now() - start).toBeLessThan(1000);
+  };
+  const spaces = ' '.repeat(100_000);
+  const elements = (md: string): MarkdownElement[] => parseMarkdownSections(md).flatMap(s => s.elements);
+
+  it.each([['U+2028', '\u2028'], ['U+2029', '\u2029'], ['a carriage return', '\r']])('a long run of spaces, then %s inside the line', (_name, ch) => {
+    for (const lead of ['### ', '- ', '1. ']) {
+      quick(() => parseMarkdownSections(`## A\n${lead}${spaces}a${ch}b\n`));
+    }
+  });
+
+  it('a heading or list item holding U+2028 or U+2029 is read as one, with its text intact', () => {
+    expect(elements('## A\n### Deploy\u2028notes\n')).toEqual([{ type: 'prose', content: 'Deploy\u2028notes' }]);
+    expect(elements('## A\n- use pnpm\u2028always\n')).toMatchObject([{ type: 'rule', content: 'use pnpm\u2028always' }]);
+    expect(elements('## A\n1. tag\u2029publish\n')).toMatchObject([{ type: 'rule', content: 'tag\u2029publish' }]);
+  });
+
+  // parseAdf reads a lone carriage return as a line break; so does this parser, so a
+  // list that adf migrate writes reads back as a list. CRLF is one line break, as before.
+  it('a carriage return inside a line breaks it, as parseAdf reads it', () => {
+    expect(elements('## A\n- keep inner\rCR text\n')).toMatchObject([
+      { type: 'rule', content: 'keep inner' },
+      { type: 'prose', content: 'CR text' },
+    ]);
+    expect(elements('## A\n### Deploy\rnotes\n')).toEqual([{ type: 'prose', content: 'Deploy\nnotes' }]);
+    expect(elements('## A\n- a\r\n- b\r\r\n1. c\r\n')).toMatchObject([
+      { type: 'rule', content: 'a' },
+      { type: 'rule', content: 'b' },
+      { type: 'rule', content: 'c' },
+    ]);
+    expect(JSON.stringify(elements('## A\n- x\ry\r\n- z\r'))).not.toContain('\\r');
+  });
+});
+
 describe('fence and code-span reading stays linear', () => {
   const quick = (fn: () => void) => {
     const start = Date.now();
