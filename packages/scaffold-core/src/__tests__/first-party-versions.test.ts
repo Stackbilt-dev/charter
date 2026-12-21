@@ -27,10 +27,11 @@ describe('first-party version pins (#496)', () => {
     expect(STACKBILT_CLI_RANGE).toBe(`^${cli.version}`);
   });
 
-  it('pins @stackbilt/contracts at 0.14.1 or later', () => {
+  // 0.17.0 (2026-12-20): the starter type-checks against it, and every export it names is still there.
+  it('pins @stackbilt/contracts at 0.17.0 or later', () => {
     const [major, minor, patch] = STACKBILT_CONTRACTS_RANGE.replace(/^\^/, '').split('.').map(Number);
     expect(STACKBILT_CONTRACTS_RANGE.startsWith('^')).toBe(true);
-    expect(major * 1e6 + minor * 1e3 + patch).toBeGreaterThanOrEqual(14 * 1e3 + 1);
+    expect(major * 1e6 + minor * 1e3 + patch).toBeGreaterThanOrEqual(17 * 1e3);
   });
 
   it.each([
