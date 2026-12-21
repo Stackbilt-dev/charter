@@ -65,8 +65,17 @@ const MODULE_INDEX_FENCE_LINES = new Set(['<!-- agents-modules -->', '<!-- /agen
 
 export const RETAINED_MSG = {
   skipped: '{file}: {heading} was not carried: it looks like compiler output from .ai/. If it is yours, move it into the retained block.',
+  /** Before anything is written: --check and refusals. */
+  willSkip: '{headings} will not be kept: it looks like compiler output from .ai/. If it is yours, first move it into the retained block (between {start} and {end}).',
   discarded: '{file}: {heading} was discarded (--force): it sat inside a section .ai/ no longer renders that way.',
 } as const;
+
+/** The willSkip line for `skipped` headings, or null when there are none. */
+export function willSkipNote(skipped: readonly string[]): string | null {
+  if (skipped.length === 0) return null;
+  const values: Record<string, string> = { headings: [...new Set(skipped)].join(', '), start: RETAINED_START, end: RETAINED_END };
+  return RETAINED_MSG.willSkip.replace(/\{(\w+)\}/g, (_, k: string) => values[k]);
+}
 
 /**
  * Where retained content was read from:
@@ -233,8 +242,37 @@ interface FreshContext {
   lines: string[];
   code: CodeMask;
   aiLines: ReadonlySet<string>;
-  /** Headings the fresh render emits, without their weight suffix. */
-  headings: ReadonlySet<string>;
+}
+
+/** A section's text for comparison: no blank edges, no unedited preflight block. */
+const sectionText = (lines: string[], s: Section): string => trimBlankEdges(withoutBlocks(lines.slice(s.start, s.end))).join('\n');
+
+/**
+ * Starts of the retained sections with a compiler-like heading (`## SESSION NOTES`)
+ * that the fresh render does not account for (#525). The render accounts for as many
+ * copies of a heading as it emits, whatever their weight or text: first those with
+ * exactly its text, then those with exactly its heading, then the rest in order. So a
+ * section whose .ai/ source changed is accounted for, and a further copy is not.
+ */
+function unrenderedSections(lines: string[], sections: Section[], ctx: FreshContext): Set<number> {
+  const rendered = sectionsOf(ctx.lines, ctx.code);
+  const texts = new Set(rendered.map(s => sectionText(ctx.lines, s)));
+  const headings = new Set(rendered.map(s => s.heading));
+  const copies = new Map<string, Section[]>();
+  for (const s of sections) {
+    if (!isRetained(s.heading) || !GENERATED_HEADING_RE.test(s.heading)) continue;
+    const key = withoutWeight(s.heading);
+    copies.set(key, [...(copies.get(key) ?? []), s]);
+  }
+  const out = new Set<number>();
+  for (const [key, found] of copies) {
+    const same = found.filter(s => texts.has(sectionText(lines, s)));
+    const other = found.filter(s => !same.includes(s));
+    const slots = Math.max(0, rendered.filter(s => withoutWeight(s.heading) === key).length - same.length);
+    const ordered = [...other.filter(s => headings.has(s.heading)), ...other.filter(s => !headings.has(s.heading))];
+    for (const s of ordered.slice(slots)) out.add(s.start);
+  }
+  return out;
 }
 
 /**
@@ -244,11 +282,11 @@ interface FreshContext {
  * rendered .ai/ text gone stale: it is not carried, and is reported (`skipped`).
  * A retained heading the renderer could have produced (`## DEPLOY PROTOCOL`) is never
  * carried, since stale output and the user's own look the same, but is reported
- * (`skipped`) when the render no longer emits that heading (#525).
+ * (`skipped`) when the render does not account for it (`unrendered`, #525).
  * One that sits inside a generated section the render no longer matches, with no
  * .ai/ match, is `ambiguous`: it may be stale output or the user's own.
  */
-function legacySections(lines: string[], code: CodeMask, from: number, to: number, ctx: FreshContext): { carry: Section[]; skipped: string[]; ambiguous: string[] } {
+function legacySections(lines: string[], code: CodeMask, from: number, to: number, ctx: FreshContext, unrendered: ReadonlySet<number>): { carry: Section[]; skipped: string[]; ambiguous: string[] } {
   const spans = renderedSpans(lines, code, from, to, ctx.lines, ctx.code);
   const carry: Section[] = [];
   const skipped: string[] = [];
@@ -256,12 +294,11 @@ function legacySections(lines: string[], code: CodeMask, from: number, to: numbe
   for (const s of sectionsOf(lines, code, from, to)) {
     if (!isRetained(s.heading) || s.heading === '## Module Index') continue;
     if (GENERATED_HEADING_RE.test(s.heading)) {
-      if (!ctx.headings.has(withoutWeight(s.heading))) skipped.push(s.heading);
+      if (unrendered.has(s.start)) skipped.push(s.heading);
       continue;
     }
     const span = spans.find(sp => s.start > sp.start && s.start < sp.end);
-    const text = trimBlankEdges(withoutBlocks(lines.slice(s.start, s.end))).join('\n');
-    if (ctx.fresh.includes(text)) continue;
+    if (ctx.fresh.includes(sectionText(lines, s))) continue;
     if (ctx.aiLines.has(s.heading)) {
       skipped.push(s.heading);
       continue;
@@ -360,9 +397,7 @@ export function composeCompiled(fresh: string, existing: string | null, file: st
   const normalized = existing.replace(/\r\n/g, '\n');
   const lines = normalized.split('\n');
   const freshLines = fresh.split('\n');
-  const ctx: FreshContext = {
-    fresh, lines: freshLines, code: codeMask(freshLines), aiLines: opts.aiLines ?? new Set(), headings: new Set(headingsOf(freshLines).map(withoutWeight)),
-  };
+  const ctx: FreshContext = { fresh, lines: freshLines, code: codeMask(freshLines), aiLines: opts.aiLines ?? new Set() };
   const removed = new Set<number>();
   const take = (s: Section): string[] => {
     for (let i = s.start; i < s.end; i++) removed.add(i);
@@ -397,8 +432,12 @@ export function composeCompiled(fresh: string, existing: string | null, file: st
     for (let i = start; i < Math.min(end + 1, lines.length); i++) removed.add(i);
     const inner = withoutBlocks(lines.slice(start + 1, end));
     const blockBody = trimBlankEdges(inner.filter(l => !isNote(l)));
-    const before = legacySections(lines, fullCode, 0, start, ctx);
-    const after = closed ? legacySections(lines, codeMask(lines, end + 1), end + 1, lines.length, ctx) : { carry: [], skipped: [], ambiguous: [] };
+    // Copies of a heading are counted over both sides of the block together.
+    const afterCode = codeMask(lines, end + 1);
+    const outside = [...sectionsOf(lines, fullCode, 0, start), ...(closed ? sectionsOf(lines, afterCode, end + 1) : [])];
+    const unrendered = unrenderedSections(lines, outside, ctx);
+    const before = legacySections(lines, fullCode, 0, start, ctx, unrendered);
+    const after = closed ? legacySections(lines, afterCode, end + 1, lines.length, ctx, unrendered) : { carry: [], skipped: [], ambiguous: [] };
     unfenced = [...before.carry, ...after.carry].map(s => s.heading);
     skipped = [...before.skipped, ...after.skipped];
     ambiguous = [...before.ambiguous, ...after.ambiguous];
@@ -418,7 +457,7 @@ export function composeCompiled(fresh: string, existing: string | null, file: st
   } else {
     const mode = inferVendorMode(file as VendorFile, normalized).inferredMode;
     if (mode === 'compiled') {
-      const found = legacySections(lines, fullCode, 0, lines.length, ctx);
+      const found = legacySections(lines, fullCode, 0, lines.length, ctx, unrenderedSections(lines, sectionsOf(lines, fullCode), ctx));
       unfenced = found.carry.map(s => s.heading);
       skipped = found.skipped;
       ambiguous = found.ambiguous;

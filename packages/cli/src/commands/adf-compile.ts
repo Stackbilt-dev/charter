@@ -47,7 +47,7 @@ import {
 import { countExtractable, readRetainedSections } from './adf-tidy';
 import { inferVendorMode, legacyKeyFor, MSG as VENDOR_MSG, readVendorRecord, recordedSpelling, recordVendorModes, resolveVendorMode } from './adf-vendor';
 import type { ModeSource, VendorFile, VendorMode } from './adf-vendor';
-import { composeCompiled, linesConvertWouldDrop, readAiModuleLines, RETAINED_END, RETAINED_MSG, RETAINED_START } from './adf-retained';
+import { composeCompiled, linesConvertWouldDrop, readAiModuleLines, RETAINED_END, RETAINED_MSG, RETAINED_START, willSkipNote } from './adf-retained';
 import type { RetainedSource } from './adf-retained';
 import { preflightBlock, withoutPreflightLines } from './preflight-block';
 
@@ -468,6 +468,8 @@ function runWriteMode(
       row.remedy = ambiguousKeepRemedy(target, filename, headings);
       extraActions.set(filename, `charter adf compile --target ${target} --write${modeSuffix} --force`);
       if (!json) console.error(fill(MSG.refusedAmbiguous, { file: filename, headings, target, start: RETAINED_START, end: RETAINED_END }));
+      const note = willSkipNote(composed.skipped);
+      if (note) warn(`${filename}: ${note}`);
       continue;
     }
     // Decided by the file's markers, not by whether anything is carried: a
@@ -611,6 +613,8 @@ interface CheckTargetResult {
   remedy: string | null;
   /** Set iff status is stale: 'retained-unfenced' when retained sections sit outside the retained block, else 'content'. */
   staleReason: 'content' | 'retained-unfenced' | 'retained-ambiguous' | null;
+  /** Headings --write would leave out and warn about (its own retainedSkipped); [] unless stale. */
+  retainedSkipped: string[];
 }
 
 /**
@@ -677,7 +681,7 @@ function checkVendorTargets(
       if (legacy) ts = { state: legacy.mode, source: 'recorded', exists: false, disagrees: false, inferredMode: null };
     }
     const mode = ts.state === 'absent-unrecorded' ? null : ts.state;
-    const row: CheckTargetResult = { target, file, mode, source: ts.source, status: 'fresh', extractable: null, remedy: null, staleReason: null };
+    const row: CheckTargetResult = { target, file, mode, source: ts.source, status: 'fresh', extractable: null, remedy: null, staleReason: null, retainedSkipped: [] };
     rows.push(row);
     const source = ts.source ?? 'inferred';
     const compileRemedy = `charter adf compile --target ${target} --write`;
@@ -745,6 +749,9 @@ function checkVendorTargets(
             ? fill(MSG.checkStaleUnfenced, { file, headings: composed.unfenced.join(', '), target })
             : fill(MSG.checkStale, { file, aiDir: displayAiDir, target }));
         }
+        row.retainedSkipped = composed.skipped;
+        const note = willSkipNote(composed.skipped);
+        if (note) print(`          ${note}`);
       }
     } else if (ts.state === 'pointer') {
       // A pointer is checked for being intact, never against compiled output.

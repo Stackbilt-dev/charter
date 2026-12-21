@@ -41,7 +41,7 @@ import {
 } from './adf';
 import { fileIdentity, generateModuleIndex } from './adf-migrate';
 import { divergentRetainedHeadings } from './adf-compile';
-import { composeCompiled, compiledMatchesFresh, readAiModuleLines } from './adf-retained';
+import { composeCompiled, compiledMatchesFresh, readAiModuleLines, willSkipNote } from './adf-retained';
 import { countExtractable, readRetainedSections } from './adf-tidy';
 import { insertManifestBullet, lastSectionIndex, removeManifestBullet, replaceManifestBullet, sectionHeaders } from './adf-manifest-register';
 
@@ -990,8 +990,9 @@ export function restoreVendorFile(aiDir: string, file: VendorFile, options: Rest
     const fresh = older !== null && compiledMatchesFresh(older, current, file, opts) ? older : render(preflightBlock());
     const composed = fresh === null ? null : composeCompiled(fresh, current, file, opts);
     if (fresh === null || composed === null || !compiledMatchesFresh(fresh, current, file, opts)) {
+      const note = willSkipNote(composed?.skipped ?? []);
       return refuse('compiled-differs', `charter adf vendor set ${file} compiled`,
-        fill(MSG.restoreCompiledDiffers, { file, target: target ?? 'all' }));
+        fill(MSG.restoreCompiledDiffers, { file, target: target ?? 'all' }) + (note ? `\n         ${note}` : ''));
     }
     // A pointer keeps only retained sections; anything else in the block would
     // become bloat there, so it is refused rather than half-carried.

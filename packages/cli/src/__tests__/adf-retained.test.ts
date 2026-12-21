@@ -91,7 +91,7 @@ async function fresh(target: string): Promise<string> {
 
 interface WriteRow { file: string; status: string; previousMode: string | null; recordedMode: string | null; remedy: string | null; retainedSections: string[]; retainedSource: string; retainedSkipped: string[]; retainedAmbiguous: string[] }
 interface WriteJson { written: string[]; refused: string[]; targets: WriteRow[]; nextActions: string[] }
-interface CheckRow { file: string; status: string; staleReason: string | null; remedy: string | null }
+interface CheckRow { file: string; status: string; staleReason: string | null; remedy: string | null; retainedSkipped: string[] }
 interface CheckJson { upToDate: boolean; targets: CheckRow[]; nextActions: string[] }
 
 const block = (body: string): string => `${RETAINED_START}\n${RETAINED_NOTE}\n\n${body}\n${RETAINED_END}\n`;
@@ -217,6 +217,29 @@ describe('composeCompiled', () => {
     expect(c.skipped).toEqual([]);
     // On main this heading did not read as generated, so - old sat in no known section and --write refused.
     expect(c.ambiguous).toEqual([]);
+  });
+
+  it('reports the user\'s own copy of an all-caps heading the render also emits (#525)', () => {
+    const rendered = '## SESSION NOTES\n\n- from ai';
+    const mine = '## SESSION NOTES\n\n- mine';
+    const fresh = `${FRESH}\n${rendered}\n`;
+    for (const [name, file] of Object.entries({
+      after: `${fresh}\n${mine}\n`,
+      before: `${FRESH}\n${mine}\n\n${rendered}\n`,
+      'after the block': `${fresh}\n${block(ENV)}\n${mine}\n`,
+      'beside a stale rendered copy': `${FRESH}\n## SESSION NOTES\n\n- old ai\n\n${mine}\n`,
+      'text a prefix of the rendered text': `${fresh}\n## SESSION NOTES\n\n- from\n`,
+    })) {
+      expect(composeCompiled(fresh, file, 'CLAUDE.md').skipped, name).toEqual(['## SESSION NOTES']);
+    }
+    // A second copy of exactly the rendered text loses nothing.
+    expect(composeCompiled(fresh, `${fresh}\n${rendered}\n`, 'CLAUDE.md').skipped).toEqual([]);
+  });
+
+  it('names the heading the render does not have when copies differ in weight (#525)', () => {
+    const fresh = `${FRESH}\n## SESSION NOTES _(advisory)_\n\n- new\n`;
+    const c = composeCompiled(fresh, `${FRESH}\n## SESSION NOTES\n\n- mine\n\n## SESSION NOTES _(advisory)_\n\n- old\n`, 'CLAUDE.md');
+    expect(c.skipped).toEqual(['## SESSION NOTES']);
   });
 
   it('reports an all-caps retained section before or after an existing retained block, and keeps the block (#525)', () => {
@@ -713,6 +736,58 @@ describe('rendered .ai/ text is never carried as the user\'s (review item 1)', (
     // A heading in the render's own sections is not reported again on the next run.
     const again = await run(['compile', '--target', 'claude', '--write']);
     expect(again.err).not.toContain('was not carried');
+  });
+
+  const WILL_SKIP = '## DEPLOY PROTOCOL will not be kept: it looks like compiler output from .ai/. If it is yours, first move it into the retained block';
+
+  it('--check names a section --write will leave out, in text and JSON; moved into the block, it is kept (#525)', async () => {
+    scaffold();
+    await run(['compile', '--target', 'claude', '--write', '--mode', 'compiled']);
+    const render = read('CLAUDE.md');
+    const mine = '## DEPLOY PROTOCOL\n- my-steps-525';
+    fs.writeFileSync('CLAUDE.md', `${render}\n${mine}\n`);
+    const text = await run(['compile', '--target', 'claude', '--check']);
+    expect(text.code).toBe(1);
+    expect(text.out).toContain(WILL_SKIP);
+    const json = await runJson<CheckJson>(['compile', '--target', 'claude', '--check']);
+    expect(json.json.targets[0]).toMatchObject({ status: 'stale', staleReason: 'content', retainedSkipped: ['## DEPLOY PROTOCOL'] });
+    fs.writeFileSync('CLAUDE.md', `${render}\n${RETAINED_START}\n${mine}\n${RETAINED_END}\n`);
+    const moved = await runJson<CheckJson>(['compile', '--target', 'claude', '--check']);
+    expect(moved.code).toBe(0);
+    expect(moved.json.targets[0]).toMatchObject({ status: 'fresh', retainedSkipped: [] });
+  });
+
+  it('a refusal over a ## Environment after an all-caps retained section names both (#525)', async () => {
+    scaffold();
+    await run(['compile', '--target', 'claude', '--write', '--mode', 'compiled']);
+    const file = `${read('CLAUDE.md')}\n## DEPLOY PROTOCOL\n- my-steps-525\n\n${ENV}\n`;
+    fs.writeFileSync('CLAUDE.md', file);
+    const check = await run(['compile', '--target', 'claude', '--check']);
+    expect(check.out).toContain('## Environment may be stale compiler output');
+    expect(check.out).toContain(WILL_SKIP);
+    const json = await runJson<CheckJson>(['compile', '--target', 'claude', '--check']);
+    expect(json.json.targets[0]).toMatchObject({ staleReason: 'retained-ambiguous', retainedSkipped: ['## DEPLOY PROTOCOL'] });
+    const write = await run(['compile', '--target', 'claude', '--write']);
+    expect(write.code).toBe(1);
+    expect(write.err).toContain('## Environment sit(s) inside a section');
+    expect(write.err).toContain(WILL_SKIP);
+    expect(read('CLAUDE.md')).toBe(file);
+  });
+
+  it('vendor restore refuses over an all-caps retained section outside the block, and names it (#525)', async () => {
+    scaffold();
+    await run(['compile', '--target', 'claude', '--write', '--mode', 'compiled']);
+    const render = read('CLAUDE.md');
+    const mine = '## DEPLOY PROTOCOL\n- my-steps-525';
+    fs.writeFileSync('CLAUDE.md', `${render}\n${mine}\n`);
+    await run(['vendor', 'set', 'CLAUDE.md', 'pointer']);
+    const r = await run(['vendor', 'restore', 'CLAUDE.md']);
+    expect(r.code).toBe(1);
+    expect(r.out + r.err).toContain(WILL_SKIP);
+    expect(read('CLAUDE.md')).toContain('my-steps-525');
+    fs.writeFileSync('CLAUDE.md', `${render}\n${RETAINED_START}\n${mine}\n${RETAINED_END}\n`);
+    expect((await run(['vendor', 'restore', 'CLAUDE.md'])).code).toBe(0);
+    expect(read('CLAUDE.md')).toContain(mine);
   });
 
   describe('a removed .ai/ value with no .ai/ match is ambiguous: refused, never dropped silently', () => {
