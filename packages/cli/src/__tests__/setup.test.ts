@@ -306,7 +306,7 @@ describe('syncPackageManifest', () => {
       const workflow = getGithubWorkflow(pm);
       expect(workflow).not.toContain('npx');
       const runs = workflow.split('\n').filter(l => /^\s+run: /.test(l) && /\bcharter\b/.test(l)).map(l => l.trim());
-      expect(runs).toHaveLength(8); // #497 added adf compile --check and score --ci
+      expect(runs).toHaveLength(7); // #497 added adf compile --check
       for (const run of runs) expect(run.startsWith(`run: ${workflowCharterCommand(pm)} `)).toBe(true);
     }
   });

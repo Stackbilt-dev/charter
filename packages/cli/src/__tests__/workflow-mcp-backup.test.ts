@@ -259,10 +259,10 @@ describe('#374 applyGovernanceWorkflow with an injected known list', () => {
     new Map([[workflowHash(text), { hash: workflowHash(text), origin: 'test', packageManager: 'npm' as const, safe, refreshChanges: safe ? '' : 'some change' }]]);
   const opts = { force: false, configDir: '.charter', command: 'setup' as const, packageManager: 'npm' as const };
 
-  it('refreshes a known safe variant silently', () => {
+  it('refreshes a known safe variant without --force, naming the step it adds (#497)', () => {
     expect(samePerms).not.toBe(CURRENT);
     write(WF, samePerms);
-    expect(applyGovernanceWorkflow(WF, CURRENT, { ...opts, known: entry(samePerms, true) })).toEqual({ action: 'updated' });
+    expect(applyGovernanceWorkflow(WF, CURRENT, { ...opts, known: entry(samePerms, true) })).toEqual({ action: 'updated', addedSteps: ['Audit Report'] });
     expect(read(WF)).toBe(CURRENT);
   });
 
@@ -325,12 +325,13 @@ describe('#374 bootstrap --ci github: the workflow', () => {
   });
 
   for (const h of HISTORY.filter(e => e.safe)) {
-    it(`refreshes the ${h.commit} ${h.packageManager} template under --yes, silently (same permissions, #380)`, async () => {
+    it(`refreshes the ${h.commit} ${h.packageManager} template under --yes without a warning (same permissions, #380), naming the steps it adds (#497)`, async () => {
       write(WF, h.text);
       if (h.packageManager === 'pnpm') write('pnpm-lock.yaml', '');
       expect(await bootstrapCommand(YES, ['--yes', '--ci', 'github', ...BOOT])).toBe(0);
       expect(read(WF)).toBe(getGithubWorkflow(h.packageManager));
-      expect(out).toContain(`  Updated ${P(WF)}`);
+      const added = h.commit === '#409' ? 'Vendor Files Match .ai' : 'Resolve Commit Range, Vendor Files Match .ai';
+      expect(out).toContain(`  Updated ${P(WF)} (adds step(s): ${added})`);
       expect(out.some(l => l.includes('Warning: Kept'))).toBe(false);
       expect(fs.existsSync('.charter/.backup')).toBe(false);
     });

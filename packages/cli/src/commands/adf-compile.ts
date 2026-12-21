@@ -84,6 +84,7 @@ export const MSG = {
   checkFresh: '  [ok] {file} is up-to-date',
   checkPointerOk: '  [ok] {file} is a thin pointer to {aiDir}/ ({source})',
   checkSkippedUnmanaged: '  [skip] {file} is unmanaged ({source}); not checked',
+  checkSkippedAbsent: '  [skip] {file} is not on disk and not recorded in VENDORS; not checked.\n          To start tracking it: charter adf compile --target {target} --write',
   checkStale: '  [stale] {file} — out of date with {aiDir}/ source.\n          Run: charter adf compile --target {target} --write',
   checkMissingCompiled: '  [missing] {file} — not found on disk.\n          Run: charter adf compile --target {target} --write',
   checkMissingPointer: '  [missing] {file} — recorded as a pointer but not found on disk.\n          Restore it (charter adf vendor restore {file}), or stop tracking it: charter adf vendor set {file} unmanaged',
@@ -180,7 +181,7 @@ export function adfCompileCommand(options: CLIOptions, args: string[]): number {
   const readFile = (p: string): string => fs.readFileSync(p, 'utf-8');
 
   if (checkMode) {
-    return runCheckMode(options, targets, aiDir, displayAiDir, readFile);
+    return runCheckMode(options, targets, targetOrAll === 'all', aiDir, displayAiDir, readFile);
   }
 
   if (writeMode) {
@@ -593,7 +594,9 @@ type CheckStatus =
   | 'pointer-ok'
   | 'pointer-bloated'
   | 'mode-drift'
-  | 'skipped-unmanaged';
+  | 'skipped-unmanaged'
+  /** Under --target all: no file on disk and no VENDORS record, so nothing to check (#497). */
+  | 'skipped-absent';
 
 const FAILING_CHECK_STATUSES: readonly CheckStatus[] = ['stale', 'missing', 'pointer-bloated', 'mode-drift'];
 
@@ -622,6 +625,7 @@ function collapseCompileRemedies(rows: CheckTargetResult[], nextActions: string[
 function runCheckMode(
   options: CLIOptions,
   targets: CompileTarget[],
+  all: boolean,
   aiDir: string,
   displayAiDir: string,
   readFile: (p: string) => string,
@@ -642,7 +646,11 @@ function runCheckMode(
     const source = ts.source ?? 'inferred';
     const compileRemedy = `charter adf compile --target ${target} --write`;
 
-    if (ts.state === 'absent-unrecorded' || (!ts.exists && ts.state === 'compiled')) {
+    if (ts.state === 'absent-unrecorded' && all) {
+      // A file the repo never set up: only one named with --target, or recorded, must exist.
+      row.status = 'skipped-absent';
+      print(fill(MSG.checkSkippedAbsent, { file, target }));
+    } else if (ts.state === 'absent-unrecorded' || (!ts.exists && ts.state === 'compiled')) {
       row.status = 'missing';
       row.remedy = compileRemedy;
       print(fill(MSG.checkMissingCompiled, { file, target }));
@@ -720,7 +728,7 @@ function runCheckMode(
       stale: files('stale', 'pointer-bloated', 'mode-drift'),
       current: files('fresh', 'pointer-ok'),
       missing: files('missing'),
-      skipped: files('skipped-unmanaged'),
+      skipped: files('skipped-unmanaged', 'skipped-absent'),
       upToDate: !failing,
       targets: rows,
       nextActions: collapseCompileRemedies(rows, dedupe(nextActions)),

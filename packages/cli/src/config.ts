@@ -235,7 +235,6 @@ export function loadConfig(configPath: string): CharterConfig {
       ontology: parsed.ontology,
       locBudgets: parsed.locBudgets,
       packages: parsed.packages,
-      score: parsed.score,
     };
   } catch (err) {
     console.warn(`Warning: Failed to parse ${configFile}, using defaults`);

@@ -24,10 +24,13 @@ export const TEMPLATE_PERMISSIONS =
   'and has a step that commits and pushes to the repo';
 
 /** What refreshing a 003ec8d template to the current one changes. Permissions and triggers are the same, so it is safe. */
-const PM_CLI_CHANGES = 'runs Charter as pnpm exec charter (pnpm) or npm exec --no --package=@stackbilt/cli -- charter (npm) instead of npx charter';
+const PM_CLI_CHANGES = 'runs Charter as pnpm exec charter (pnpm) or npm exec --no --package=@stackbilt/cli -- charter (npm) instead of npx charter; later changes (#398, #409, #497) too, including a step that can fail CI';
 
 /** What refreshing a #409 template to the current one changes. Permissions and triggers are the same, so it is safe. */
-const CI_CHECKS_CHANGES = 'adds the adf compile --target all --check and score --ci steps, run when .ai/manifest.adf exists, which can fail CI (#497)';
+const CI_CHECKS_CHANGES = 'adds the adf compile --target all --check step, run when .ai/manifest.adf exists, which can fail CI (#497)';
+
+/** What refreshing a #398 or #380 template changes besides CI_CHECKS_CHANGES. */
+const COMMIT_RANGE_CHANGES = 'checks the commits of the event range (#409)';
 
 /** What refreshing any pre-badge template (contents: read, pull_request only) to the current one changes. */
 const PRE_BADGE_CHANGES = 'contents: read → write; adds push and workflow_dispatch triggers; adds a step that commits and pushes to the repo';
@@ -44,7 +47,8 @@ export interface KnownWorkflow {
   /**
    * What refreshing it to the current template changes. For an entry that is
    * not safe it is shown as is in the warning; for a safe one it only documents
-   * the change (a safe refresh is silent).
+   * the change. A safe refresh names the steps it adds, found by comparing the two
+   * workflows (#497), not from this text.
    */
   refreshChanges: string;
 }
@@ -58,15 +62,15 @@ export interface KnownWorkflow {
  * the old templates to the history fixture.
  */
 export const KNOWN_WORKFLOWS: readonly KnownWorkflow[] = [
-  { hash: 'a39a85f34b883f3e4b328eddea488d35bb20f970c33235b2ef981c986fbddec6', origin: '#497, current (adf compile --check and score --ci steps, with .ai/)', packageManager: 'npm', safe: true, refreshChanges: '' },
-  { hash: '021d7bb968b05f53354df18a604962895e9166867b18ee060d8ca70eb7b0e7f1', origin: '#497, current (adf compile --check and score --ci steps, with .ai/)', packageManager: 'pnpm', safe: true, refreshChanges: '' },
-  { hash: '1dd6ec66c36e8ec7e8bb91fed0875835a8fcc60b08f8abe560e8e6d4a558ced5', origin: '#497, current (pnpm pinned; adf compile --check and score --ci steps, with .ai/)', packageManager: 'pnpm', safe: true, refreshChanges: '' },
+  { hash: 'd1c38e953d1815ceec223b6926dc21111cb4138e236b92ce56da60eb49667e98', origin: '#497, current (adf compile --check step, with .ai/)', packageManager: 'npm', safe: true, refreshChanges: '' },
+  { hash: '6763eef6be208d858abb1c0e83d6cc5ff708a4ac782f88adb15eb7151bb5df22', origin: '#497, current (adf compile --check step, with .ai/)', packageManager: 'pnpm', safe: true, refreshChanges: '' },
+  { hash: 'ea11c938c1bb18a7d4cd4aabf0d61cf862e7974c2dda90d11c938061008a3afa', origin: '#497, current (pnpm pinned; adf compile --check step, with .ai/)', packageManager: 'pnpm', safe: true, refreshChanges: '' },
   { hash: '2aff571396e8bdbcf3f67380c9dd19d70fc8b05b9c73d4f68fc07834452f7877', origin: '#409 (npm event commit range)', packageManager: 'npm', safe: true, refreshChanges: CI_CHECKS_CHANGES },
   { hash: 'c0cc7675b7bcc0103088a8edd02df00b1eac46a23dbd679ac4c58d9f03d8ff0b', origin: '#409 (pnpm event commit range)', packageManager: 'pnpm', safe: true, refreshChanges: CI_CHECKS_CHANGES },
   { hash: 'b98ff9e499bca77656aa220863f2e7b79136aee805f0b63ea87b315ff6b897f2', origin: '#409 (pnpm pinned event commit range)', packageManager: 'pnpm', safe: true, refreshChanges: CI_CHECKS_CHANGES },
-  { hash: 'eaad12be45661b0ebac41a66fb1e0b235cf21636534e9fa3f2a5f339ef430f58', origin: '#398, current (pnpm version from packageManager)', packageManager: 'pnpm', safe: true, refreshChanges: '' },
-  { hash: '66c71b0e133ffc5d555b941302346211d5b62ea43c8f1b0dc95e16d05f7cdf67', origin: '#380, current (Charter run through the package manager)', packageManager: 'npm', safe: true, refreshChanges: '' },
-  { hash: 'afd0be1c5f55dc3628a0012f65e8cf51a3f672030c9af017470ceeb654374fcb', origin: '#380, current (Charter run through the package manager)', packageManager: 'pnpm', safe: true, refreshChanges: '' },
+  { hash: 'eaad12be45661b0ebac41a66fb1e0b235cf21636534e9fa3f2a5f339ef430f58', origin: '#398 (pnpm version from packageManager)', packageManager: 'pnpm', safe: true, refreshChanges: `${COMMIT_RANGE_CHANGES}; ${CI_CHECKS_CHANGES}` },
+  { hash: '66c71b0e133ffc5d555b941302346211d5b62ea43c8f1b0dc95e16d05f7cdf67', origin: '#380 (Charter run through the package manager)', packageManager: 'npm', safe: true, refreshChanges: `${COMMIT_RANGE_CHANGES}; ${CI_CHECKS_CHANGES}` },
+  { hash: 'afd0be1c5f55dc3628a0012f65e8cf51a3f672030c9af017470ceeb654374fcb', origin: '#380 (Charter run through the package manager)', packageManager: 'pnpm', safe: true, refreshChanges: `pnpm version from packageManager (#398); ${COMMIT_RANGE_CHANGES}; ${CI_CHECKS_CHANGES}` },
   // Same permissions and triggers as the current template: refreshed silently.
   { hash: '59b8380e5926f47656fb4870effe234090528bd9b1f0705d5e283e009e0ff225', origin: '003ec8d (score-badge steps, npx charter)', packageManager: 'npm', safe: true, refreshChanges: PM_CLI_CHANGES },
   { hash: '1ff96c6454952dbc630b6cc079cd1fd7840f6b18673098bec030595968a302cd', origin: '003ec8d (score-badge steps, npx charter)', packageManager: 'pnpm', safe: true, refreshChanges: PM_CLI_CHANGES },
@@ -141,8 +145,8 @@ const describeSwitch = (c: PackageManagerChange): string => `package manager ${c
 export type WorkflowOutcome =
   | { action: 'created' }
   | { action: 'unchanged' }
-  /** A safe Charter template refreshed to the current one; names a package-manager switch. */
-  | { action: 'updated'; packageManagerChange?: PackageManagerChange }
+  /** A safe Charter template refreshed to the current one; names a package-manager switch and the steps it adds. */
+  | { action: 'updated'; packageManagerChange?: PackageManagerChange; addedSteps?: string[] }
   /** Kept without --force. */
   | ({ action: 'kept'; warning: string } & Kept)
   /** Replaced under --force after a backup; `note` is what the Replaced line adds after the backup. */
@@ -163,6 +167,28 @@ function forceHint(command: WorkflowCommand, backupLabel: string, verb: string):
 }
 
 const capitalize = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * The names of the steps `content` has and `current` lacks (#497). A safe refresh
+ * keeps permissions and triggers, but can add a step that fails CI where the old
+ * workflow passed, so setup and bootstrap name them.
+ */
+export function addedStepNames(current: string, content: string): string[] {
+  const names = (text: string): string[] => normalizeWorkflow(text).split('\n')
+    .map(line => /^\s*- name: (.+)$/.exec(line)?.[1].trim())
+    .filter((name): name is string => name !== undefined && name !== '');
+  const before = new Set(names(current));
+  return names(content).filter(name => !before.has(name));
+}
+
+/** The parenthesised detail of an `updated` workflow: a package-manager switch and the steps added, if any. */
+export function describeRefresh(change?: PackageManagerChange, addedSteps?: string[]): string {
+  const parts = [
+    ...(change ? [`package manager ${change.from} → ${change.to}; ${change.detail}`] : []),
+    ...(addedSteps && addedSteps.length > 0 ? [`adds step(s): ${addedSteps.join(', ')}`] : []),
+  ];
+  return parts.length > 0 ? ` (${parts.join('; ')})` : '';
+}
 
 /**
  * Write the governance workflow at `targetPath` (relative to the cwd) without
@@ -203,7 +229,8 @@ export function applyGovernanceWorkflow(
   if (known?.safe) {
     fs.writeFileSync(absolute, content);
     const change = packageManagerChangeFor(known.packageManager, options.packageManager);
-    return change ? { action: 'updated', packageManagerChange: change } : { action: 'updated' };
+    const added = addedStepNames(current, content);
+    return { action: 'updated', ...(change ? { packageManagerChange: change } : {}), ...(added.length > 0 ? { addedSteps: added } : {}) };
   }
 
   // An older template's upgrade can also switch package manager; say so (#374).

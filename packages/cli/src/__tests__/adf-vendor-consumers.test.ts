@@ -159,15 +159,17 @@ describe('compile --check is mode-aware', () => {
     ]);
   });
 
-  it('reports fresh, stale and skipped-unmanaged', async () => {
+  it('reports fresh, stale, skipped-unmanaged and skipped-absent', async () => {
     scaffold();
     fs.writeFileSync('CLAUDE.md', await compiledOutput('claude'));
     fs.writeFileSync('AGENTS.md', `${await compiledOutput('agents')}\n# drift\n`);
     fs.writeFileSync('GEMINI.md', HAND_WRITTEN);
     const r = await runJson<CheckJson>(['compile', '--target', 'all', '--check']);
     const status = Object.fromEntries(r.json.targets.map(t => [t.file, t.status]));
-    expect(status).toEqual({ 'CLAUDE.md': 'fresh', 'AGENTS.md': 'stale', '.cursorrules': 'missing', 'GEMINI.md': 'skipped-unmanaged' });
-    expect(r.json.skipped).toEqual(['GEMINI.md']);
+    // .cursorrules is neither on disk nor recorded: under --target all it is not checked (#497).
+    expect(status).toEqual({ 'CLAUDE.md': 'fresh', 'AGENTS.md': 'stale', '.cursorrules': 'skipped-absent', 'GEMINI.md': 'skipped-unmanaged' });
+    expect(r.json.skipped).toEqual(['.cursorrules', 'GEMINI.md']);
+    expect(r.json.missing).toEqual([]);
     expect(r.json.targets.find(t => t.file === 'GEMINI.md')).toMatchObject({ mode: 'unmanaged', source: 'inferred', remedy: null });
   });
 

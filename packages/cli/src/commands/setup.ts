@@ -13,7 +13,7 @@ import { EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import { isAbsoluteAnywhere, trimTrailing } from '../untrusted-path';
 import { initExitCode, initializeCharter, printInitChanges, type StackPreset } from './init';
-import { applyGovernanceWorkflow, canRefreshSilently } from './github-workflow';
+import { applyGovernanceWorkflow, canRefreshSilently, describeRefresh } from './github-workflow';
 import type { PackageManagerChange, WorkflowKeepReason } from './github-workflow';
 import packageJson from '../../package.json';
 import { GITHUB_COMMIT_RANGE_SCRIPT } from './github-commit-range';
@@ -132,12 +132,6 @@ ${installStep}
             git commit -m "chore(charter): refresh score badge [skip ci]" -m "Governed-By: charter-score-badge"
             git push
           fi
-
-      # Last, so a score below the minimum still refreshes the badge first. Only with
-      # .ai/, like the ADF steps: a repo set up without one has no rules yet and scores low.
-      - name: Governance Score
-        run: ${cli} score --ci --format text
-        if: hashFiles('.ai/manifest.adf') != ''
 `;
 }
 
@@ -170,6 +164,8 @@ export interface SetupResult {
     templatePermissions?: string;
     /** A refresh that switched the package manager (#374). */
     packageManagerChange?: PackageManagerChange;
+    /** The steps a refresh added, by name (#497): they can fail CI where the old workflow passed. */
+    addedSteps?: string[];
     /** Where the workflow was backed up before --force replaced it (#374). */
     backup?: string;
     /** Why the workflow was kept or not replaced, or a .backup/.gitignore problem (#374). */
@@ -432,6 +428,7 @@ export async function setupCommand(options: CLIOptions, args: string[]): Promise
       ...('changes' in workflow && workflow.changes ? { changes: workflow.changes } : {}),
       ...('templatePermissions' in workflow ? { templatePermissions: workflow.templatePermissions } : {}),
       ...('packageManagerChange' in workflow && workflow.packageManagerChange ? { packageManagerChange: workflow.packageManagerChange } : {}),
+      ...('addedSteps' in workflow && workflow.addedSteps ? { addedSteps: workflow.addedSteps } : {}),
       ...(workflow.action === 'replaced' ? { backup: workflow.backup } : {}),
       ...('warning' in workflow && workflow.warning ? { warning: workflow.warning } : {}),
     };
@@ -482,9 +479,7 @@ export async function setupCommand(options: CLIOptions, args: string[]): Promise
       : result.workflow.backup
         ? `replaced, backup: ${result.workflow.backup}${workflowNote ? `; ${workflowNote}` : ''}`
         : result.workflow.updated
-          ? result.workflow.packageManagerChange
-            ? `updated (package manager ${result.workflow.packageManagerChange.from} → ${result.workflow.packageManagerChange.to}; ${result.workflow.packageManagerChange.detail})`
-            : 'updated'
+          ? `updated${describeRefresh(result.workflow.packageManagerChange, result.workflow.addedSteps)}`
           : result.workflow.notReplaced
             ? 'not replaced (backup failed)'
             : result.workflow.kept
@@ -1165,7 +1160,7 @@ function hashFileIfExists(targetPath: string): string | null {
   return createHash('sha256').update(content).digest('hex');
 }
 
-/** What applyGovernanceWorkflow will do: only the current template (either package manager) is refreshed without --force; an older Charter template or a hand-edited file only under --force (#374). */
+/** What applyGovernanceWorkflow will do: a Charter template with the current permissions and triggers (either package manager) is refreshed without --force; an older Charter template or a hand-edited file only under --force (#374). */
 function planManagedFile(targetPath: string, content: string, force: boolean): { action: 'create' | 'update' | 'noop' } {
   const absolute = path.resolve(targetPath);
   const exists = fs.existsSync(absolute);
