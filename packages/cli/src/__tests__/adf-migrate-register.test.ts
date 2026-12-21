@@ -114,6 +114,22 @@ describe('adf migrate — manifest registration (#239)', () => {
     return (JSON.parse(logs.join('\n')) as { sources: JsonSource[] }).sources;
   }
 
+  it('a carriage return inside a rule line does not turn a migrated list into text (#488)', async () => {
+    fs.writeFileSync('CLAUDE.md', '# Project\n\n## Rules\n\n- Never force push to main.\n- keep inner\rCR text\n');
+    expect(await adfMigrateCommand(baseOptions, [])).toBe(0);
+    const modules = fs.readdirSync('.ai').filter(f => f.endsWith('.adf'));
+    const all = modules.map(f => fs.readFileSync(path.join('.ai', f), 'utf-8')).join('\n');
+    expect(all).toContain('Never force push to main.');
+    expect(all).toContain('keep inner');
+    expect(all).toContain('CR text');
+    expect(all).not.toContain('\r');
+    for (const f of modules) {
+      for (const section of parseAdf(fs.readFileSync(path.join('.ai', f), 'utf-8')).sections) {
+        if (section.key === 'CONSTRAINTS' || section.key === 'CONTEXT') expect(section.content.type, `${f} ${section.key}`).toBe('list');
+      }
+    }
+  });
+
   it('registers a new module ON_DEMAND, before the pointer index is written (INV-2)', async () => {
     fs.writeFileSync('CLAUDE.md', DEPLOY_MD);
     expect(await adfMigrateCommand(baseOptions, [])).toBe(0);
