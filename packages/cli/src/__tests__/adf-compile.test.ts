@@ -595,8 +595,11 @@ describe('adf compile — --check mode', () => {
     const tmp = makeTmp();
     scaffoldAi(tmp);
 
-    // Write CLAUDE.md but leave AGENTS.md missing
+    // Write CLAUDE.md, and AGENTS.md so it is recorded, then delete AGENTS.md. Under
+    // --target all a file never written and never recorded is skipped instead (#497).
     await adfCommand(TEXT_OPTIONS, ['compile', '--target', 'claude', '--write']);
+    await adfCommand(TEXT_OPTIONS, ['compile', '--target', 'agents', '--write']);
+    fs.rmSync(path.join(tmp, 'AGENTS.md'));
 
     const logs = await captureLog(() =>
       adfCommand(JSON_OPTIONS, ['compile', '--target', 'all', '--check']),

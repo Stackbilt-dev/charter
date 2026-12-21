@@ -97,8 +97,9 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
   // parsing so migrate/tidy never classify charter's own rendered output.
   // CRLF is read as LF: a `\r` left on a line stopped `- item` matching as a
   // rule, so a CRLF list became one prose block (#448). The raw line still
-  // decides whether a code block records its fence, as before.
-  const raw = stripCharterSentinels(input).split('\n');
+  // decides whether a code block records its fence, as before. A lone \r is a line
+  // break, as parseAdf reads it, so a list adf migrate writes reads back as a list (#488).
+  const raw = stripCharterSentinels(input).split(/\n|\r(?!\n)/);
   const lines = raw.map(l => l.replace(/\r$/, ''));
   const sections: MarkdownSection[] = [];
 
@@ -155,7 +156,10 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
     }
 
     // H3+ sub-headings: strip markdown heading syntax, emit as prose
-    const subHeadingMatch = line.match(/^(#{3,})\s+(.*)$/);
+    // The s flag, here and in the two list patterns below: \s+(.*)$ backtracked quadratically
+    // when . could not reach the end of the line, which a U+2028 or U+2029 inside it prevented;
+    // such a line is now read like any other, as parseAdf reads it (#488, #499).
+    const subHeadingMatch = line.match(/^(#{3,})\s+(.*)$/s);
     if (subHeadingMatch) {
       flushTable();
       currentElements.push({
@@ -171,7 +175,7 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
     }
 
     // Rule items: lines starting with `- ` (possibly indented)
-    const ruleMatch = line.match(/^\s*-\s+(.*)$/);
+    const ruleMatch = line.match(/^\s*-\s+(.*)$/s);
     if (ruleMatch) {
       const ruleText = ruleMatch[1];
       currentElements.push({
@@ -184,7 +188,7 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
 
     // Numbered list items: lines starting with `1. `, `2. `, etc.
     // Treated as individual rule elements to prevent prose accumulation (#87).
-    const numberedMatch = line.match(/^\s*\d+\.\s+(.*)$/);
+    const numberedMatch = line.match(/^\s*\d+\.\s+(.*)$/s);
     if (numberedMatch) {
       flushTable();
       const ruleText = numberedMatch[1];
