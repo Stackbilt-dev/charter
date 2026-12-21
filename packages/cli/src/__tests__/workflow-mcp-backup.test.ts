@@ -165,7 +165,8 @@ describe('#374 .mcp.json: CRLF', () => {
 const HISTORY: Array<{ commit: string; packageManager: 'npm' | 'pnpm'; safe?: boolean; text: string }> = JSON.parse(
   fs.readFileSync(path.join(__dirname, 'fixtures', 'charter-governance-history.json'), 'utf-8'),
 );
-const PRE_BADGE = 'contents: read → write; adds push and workflow_dispatch triggers; adds a step that commits and pushes to the repo';
+const PRE_BADGE = 'contents: read → write; adds push and workflow_dispatch triggers; adds a step that commits and pushes to the repo; ' +
+  'adds the adf compile --target all --check step, which can fail CI (#497)';
 const TEMPLATE_LINE = 'the current Charter template grants contents: write and pull-requests: write, runs on push, pull_request and workflow_dispatch, and has a step that commits and pushes to the repo';
 
 // Hand edits that a YAML diff could misread; none may be described as a change.

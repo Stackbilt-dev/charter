@@ -85,7 +85,7 @@ export const MSG = {
   checkPointerOk: '  [ok] {file} is a thin pointer to {aiDir}/ ({source})',
   checkSkippedUnmanaged: '  [skip] {file} is unmanaged ({source}); not checked',
   checkSkippedAbsent: '  [skip] {file} is not on disk and not recorded in VENDORS; not checked',
-  checkMissingUnreadableRecord: '  [missing] {file} — not found on disk, and {manifestPath} has {problem}, so Charter cannot tell whether {file} is recorded.\n          Fix VENDORS (see: charter adf vendor status), or run: charter adf compile --target {target} --write',
+  checkMissingUnreadableRecord: '  [missing] {file} — not found on disk, and {problem}, so Charter cannot tell whether {file} is recorded.\n          {fix}. To see what Charter reads: charter adf vendor status',
   checkStale: '  [stale] {file} — out of date with {aiDir}/ source.\n          Run: charter adf compile --target {target} --write',
   checkMissingCompiled: '  [missing] {file} — not found on disk.\n          Run: charter adf compile --target {target} --write',
   checkMissingPointer: '  [missing] {file} — recorded as a pointer but not found on disk.\n          Restore it (charter adf vendor restore {file}), or stop tracking it: charter adf vendor set {file} unmanaged',
@@ -620,7 +620,9 @@ interface CheckTargetResult {
  */
 function collapseCompileRemedies(rows: CheckTargetResult[], nextActions: string[]): string[] {
   const failing = rows.filter(r => FAILING_CHECK_STATUSES.includes(r.status));
-  const plain = failing.every(r => (r.status === 'stale' || r.status === 'missing') && r.mode !== 'pointer' && r.staleReason !== 'retained-ambiguous');
+  // Each failing row's own remedy must be its compile --write: not one whose VENDORS record is unreadable.
+  const plain = failing.every(r => (r.status === 'stale' || r.status === 'missing') && r.mode !== 'pointer' && r.staleReason !== 'retained-ambiguous'
+    && r.remedy === `charter adf compile --target ${r.target} --write`);
   const skippedAbsent = rows.some(r => r.status === 'skipped-absent');
   return rows.length > 1 && failing.length > 0 && plain && !skippedAbsent ? ['charter adf compile --target all --write'] : nextActions;
 }
@@ -631,12 +633,16 @@ function collapseCompileRemedies(rows: CheckTargetResult[], nextActions: string[
  * Charter cannot read. Such a file might be recorded, so it is checked as missing.
  * Null when the record is readable and has no such entry.
  */
-function unreadableRecordFor(aiDir: string, file: string): string | null {
+function unreadableRecordFor(aiDir: string, displayAiDir: string, file: string): { problem: string; fix: string } | null {
   const record = readVendorRecord(path.join(aiDir, 'manifest.adf'));
-  if (record.readProblem === 'manifest-unparseable') return 'a manifest Charter cannot parse';
-  if (record.readProblem === 'section-not-list') return 'a VENDORS section that is not a list';
-  const entry = record.problems.find(p => p.problem !== 'duplicate' && (p.file === null || p.file.toLowerCase() === file.toLowerCase()));
-  return entry ? `a VENDORS entry Charter cannot read: "${entry.raw}"` : null;
+  const manifest = path.join(displayAiDir, 'manifest.adf');
+  if (record.readProblem === 'manifest-unparseable') return { problem: `${manifest} cannot be parsed`, fix: `Fix ${manifest}` };
+  if (record.readProblem === 'section-not-list') return { problem: `the VENDORS section of ${manifest} is not a list`, fix: 'Fix VENDORS' };
+  // A well-formed entry for a file Charter does not know is ignored, as adf vendor status ignores it.
+  const names: string[] = file === 'AGENTS.md' ? [file, 'agents.md'] : [file];
+  const entry = record.problems.find(p => (p.problem === 'malformed' && p.file === null)
+    || ((p.problem === 'malformed' || p.problem === 'mode-not-allowed') && p.file !== null && names.includes(p.file)));
+  return entry ? { problem: `${manifest} has a VENDORS entry Charter cannot use: "${entry.raw}"`, fix: 'Fix that entry' } : null;
 }
 
 interface VendorCheck {
@@ -653,6 +659,7 @@ function checkVendorTargets(
   aiDir: string,
   displayAiDir: string,
   readFile: (p: string) => string,
+  options: { ignoreLineEndings?: boolean } = {},
 ): VendorCheck {
   const rows: CheckTargetResult[] = [];
   const nextActions: string[] = [];
@@ -663,23 +670,28 @@ function checkVendorTargets(
 
   for (const target of targets) {
     const file = TARGET_FILENAMES[target];
-    const ts = targetState(aiDir, file);
+    let ts = targetState(aiDir, file);
+    if (ts.state === 'absent-unrecorded' && file === 'AGENTS.md') {
+      // The resolver pairs AGENTS.md with a legacy agents.md record only while a file exists.
+      const legacy = readVendorRecord(path.join(aiDir, 'manifest.adf')).recorded.get('agents.md');
+      if (legacy) ts = { state: legacy.mode, source: 'recorded', exists: false, disagrees: false, inferredMode: null };
+    }
     const mode = ts.state === 'absent-unrecorded' ? null : ts.state;
     const row: CheckTargetResult = { target, file, mode, source: ts.source, status: 'fresh', extractable: null, remedy: null, staleReason: null };
     rows.push(row);
     const source = ts.source ?? 'inferred';
     const compileRemedy = `charter adf compile --target ${target} --write`;
 
-    const unreadable = ts.state === 'absent-unrecorded' && all ? unreadableRecordFor(aiDir, file) : null;
+    const unreadable = ts.state === 'absent-unrecorded' && all ? unreadableRecordFor(aiDir, displayAiDir, file) : null;
     if (ts.state === 'absent-unrecorded' && all && unreadable === null) {
       // A file the repo never set up: only one named with --target, or recorded, must exist.
       row.status = 'skipped-absent';
       print(fill(MSG.checkSkippedAbsent, { file }));
     } else if (unreadable !== null) {
+      // No compile --write: it would create a file the repo may never have had.
       row.status = 'missing';
       row.remedy = 'charter adf vendor status';
-      nextActions.push(compileRemedy);
-      print(fill(MSG.checkMissingUnreadableRecord, { file, target, problem: unreadable, manifestPath: path.join(displayAiDir, 'manifest.adf') }));
+      print(fill(MSG.checkMissingUnreadableRecord, { file, problem: unreadable.problem, fix: unreadable.fix }));
     } else if (ts.state === 'absent-unrecorded' || (!ts.exists && ts.state === 'compiled')) {
       row.status = 'missing';
       row.remedy = compileRemedy;
@@ -711,7 +723,9 @@ function checkVendorTargets(
     } else if (ts.state === 'compiled') {
       // Expected bytes are what --write would write: the fresh render plus the
       // file's own retained block, so an edit inside the block is never stale (#303).
-      const onDisk = fs.readFileSync(file, 'utf-8');
+      // ignoreLineEndings: a CRLF checkout (core.autocrlf) is LF in CI, where the warning's claim applies.
+      const raw = fs.readFileSync(file, 'utf-8');
+      const onDisk = options.ignoreLineEndings ? raw.replace(/\r\n/g, '\n') : raw;
       const result = compileAdf({ target, aiDir, displayAiDir, readFile, preamble: preflightBlock() });
       const composed = composeCompiled(result.output, onDisk, file, { aiLines: readAiModuleLines(aiDir) });
       if (onDisk === composed.output) {
@@ -756,12 +770,13 @@ function checkVendorTargets(
 /**
  * What the generated workflow's "Vendor Files Match .ai" step
  * (adf compile --target all --check) would report as failing now, so setup and
- * bootstrap can warn when a refresh adds that step (#497). Null without a manifest.
+ * bootstrap can warn when they add that step (#497). Line endings are ignored, as
+ * CI checks out LF. Null without a manifest. Throws what compileAdf throws.
  */
 export function vendorCheckFailures(aiDir: string): { failing: string[]; nextActions: string[] } | null {
   if (!fs.existsSync(path.join(aiDir, 'manifest.adf'))) return null;
   const displayAiDir = path.relative(process.cwd(), path.resolve(aiDir)) || aiDir;
-  const { rows, nextActions } = checkVendorTargets([...COMPILE_TARGETS], true, aiDir, displayAiDir, p => fs.readFileSync(p, 'utf-8'));
+  const { rows, nextActions } = checkVendorTargets([...COMPILE_TARGETS], true, aiDir, displayAiDir, p => fs.readFileSync(p, 'utf-8'), { ignoreLineEndings: true });
   const failing = rows.filter(r => FAILING_CHECK_STATUSES.includes(r.status));
   return { failing: failing.map(r => `${r.file} (${r.status})`), nextActions: collapseCompileRemedies(rows, dedupe(nextActions)) };
 }

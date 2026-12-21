@@ -318,6 +318,9 @@ export async function scoreCommand(options: CLIOptions, args: string[] = []): Pr
   const badgeMode = args.includes('--badge');
   const writeMode = args.includes('--write');
   // Read before scoring, so a bad --min fails fast; config only matters to --ci.
+  if (args.filter(a => a === '--min').length > 1) {
+    throw new CLIError('score --min was given more than once. Usage: charter score --ci --min 75');
+  }
   if (args.some(a => a.startsWith('--min='))) {
     throw new CLIError('score --min takes its value after a space. Usage: charter score --ci --min 75');
   }

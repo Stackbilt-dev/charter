@@ -34,7 +34,8 @@ const CI_CHECKS_CHANGES = 'adds the adf compile --target all --check step, run w
 const COMMIT_RANGE_CHANGES = 'checks the commits of the event range (#409)';
 
 /** What refreshing any pre-badge template (contents: read, pull_request only) to the current one changes. */
-const PRE_BADGE_CHANGES = 'contents: read → write; adds push and workflow_dispatch triggers; adds a step that commits and pushes to the repo';
+const PRE_BADGE_CHANGES = 'contents: read → write; adds push and workflow_dispatch triggers; adds a step that commits and pushes to the repo; ' +
+  'adds the adf compile --target all --check step, which can fail CI (#497)';
 
 export interface KnownWorkflow {
   /** sha256 of the template after `normalizeWorkflow`. */
@@ -185,18 +186,31 @@ export function addedStepNames(current: string, content: string): string[] {
 /** The name of the step that runs adf compile --target all --check (#497). */
 export const VENDOR_CHECK_STEP = 'Vendor Files Match .ai';
 
+/** True when a written workflow outcome may have brought in the vendor-file step: created, replaced, or a refresh that added it. */
+export function addsVendorCheckStep(outcome: { action: string; addedSteps?: readonly string[] } | undefined): boolean {
+  if (!outcome) return false;
+  return outcome.action === 'created' || outcome.action === 'replaced' || (outcome.addedSteps?.includes(VENDOR_CHECK_STEP) ?? false);
+}
+
 /**
- * When a refresh added the vendor-file step and that step would fail now, the
- * warning that says so and how to fix it, before CI finds out (#497). Else null.
+ * When the workflow just written brings in the vendor-file step and that step
+ * would fail now, the warning that says so and how to fix it, before CI finds
+ * out (#497). Else null. Never throws: a check that cannot run is a warning too.
  */
-export function vendorCheckWarning(addedSteps: readonly string[] | undefined, aiDir: string): string | null {
-  if (!addedSteps?.includes(VENDOR_CHECK_STEP)) return null;
-  const check = vendorCheckFailures(aiDir);
+export function vendorCheckWarning(addsStep: boolean, aiDir: string): string | null {
+  if (!addsStep) return null;
+  let check: ReturnType<typeof vendorCheckFailures>;
+  try {
+    check = vendorCheckFailures(aiDir);
+  } catch (err) {
+    return `Could not run the workflow's step "${VENDOR_CHECK_STEP}" (adf compile --target all --check) here: ` +
+      `${err instanceof Error ? err.message : String(err)}. Run it yourself before you push.`;
+  }
   if (!check || check.failing.length === 0) return null;
   const fix = check.nextActions.length === 1
     ? `Run: ${check.nextActions[0]}`
     : 'To see why and what to run: charter adf compile --target all --check';
-  return `The workflow's new step "${VENDOR_CHECK_STEP}" (adf compile --target all --check) would fail now: ${check.failing.join(', ')}. ` +
+  return `The workflow's step "${VENDOR_CHECK_STEP}" (adf compile --target all --check) would fail now: ${check.failing.join(', ')}. ` +
     `${fix}, then commit the result before you push. A newer Charter can also make compiled files stale.`;
 }
 

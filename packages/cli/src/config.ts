@@ -141,7 +141,6 @@ export interface CharterConfig {
    * ```
    */
   packages?: Record<string, { enabled: boolean; config?: unknown }>;
-
 }
 
 const DEFAULT_CONFIG: CharterConfig = {

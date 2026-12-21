@@ -23,7 +23,7 @@ import {
   getGithubWorkflow,
   syncPackageManifest,
 } from './setup';
-import { applyGovernanceWorkflow, describeRefresh, vendorCheckWarning } from './github-workflow';
+import { addsVendorCheckStep, applyGovernanceWorkflow, describeRefresh, vendorCheckWarning } from './github-workflow';
 import type { PackageManagerChange, WorkflowKeepReason } from './github-workflow';
 
 /** The governance workflow as the #374 JSON fields and messages name it. */
@@ -440,8 +440,8 @@ export async function bootstrapCommand(options: CLIOptions, args: string[]): Pro
   // ========================================================================
   const doctorResult = runDoctorPhase(options, skipDoctor);
   // After every phase that can write a vendor file (#497).
-  const refreshedSteps = (setupResult.step.details.workflow as { addedSteps?: string[] } | undefined)?.addedSteps;
-  const vendorWarning = vendorCheckWarning(refreshedSteps, '.ai');
+  const written = setupResult.step.details.workflow as { action: string; addedSteps?: string[] } | undefined;
+  const vendorWarning = vendorCheckWarning(addsVendorCheckStep(written), '.ai');
   if (vendorWarning) doctorResult.step.warnings.push(vendorWarning);
   warnings += completePhase(result, options, doctorResult.step, () => {
     console.log(`[${leanMode ? '4/4' : '7/7'}] Running health check...`);
