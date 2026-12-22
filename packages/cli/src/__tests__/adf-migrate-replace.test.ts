@@ -58,6 +58,93 @@ describe('adf migrate --merge-strategy replace (#538)', () => {
     expect(fs.readFileSync('CLAUDE.md', 'utf-8')).not.toContain('blue key');
   });
 
+  it.each([
+    ['its body left of the item, as 2.x wrote it', '  - ```sh\n  make a\n  - not an item\n  ```\n'],
+    ['its body at column 0', '  - ```sh\nmake a\n```\n'],
+    ['its body under the item', '  - ```sh\n    make a\n    ```\n'],
+    ['its fence never closed', '  - ```sh\n    make a\n'],
+  ])('counts every rule it removes after code with %s', async (_what, code) => {
+    fs.writeFileSync('.ai/core.adf', `ADF: 0.1\n\nCONSTRAINTS [load-bearing]:\n  - NEVER push\n${code}  - NEVER log secrets\n  - ALWAYS sign\n`);
+    fs.writeFileSync('CLAUDE.md', '# P\n\n## Rules\n\n- NEVER push\n');
+    expect(await migrate('--dry-run')).toEqual([['+1 CONSTRAINTS (in place of 4, 3 of them not in the new text)']]);
+  });
+
+  it('counts code as removed when it cannot tell whether the new text has it', async () => {
+    core('  - ```sh\n  make a\n  ```\n');
+    fs.writeFileSync('CLAUDE.md', '# P\n\n## Notes\n\n```sh\nmake a\n```\n');
+    expect(await migrate('--dry-run')).toEqual([['+1 CONTEXT (in place of 1, 1 of them not in the new text)']]);
+  });
+
+  const onOneCaseDisk = fs.existsSync(path.join(os.tmpdir().toUpperCase())) && fs.existsSync(os.tmpdir().toLowerCase());
+  it.runIf(onOneCaseDisk)('takes two spellings of one module as one', async () => {
+    fs.writeFileSync('.ai/manifest.adf', 'ADF: 0.1\n\nDEFAULT_LOAD:\n  - core.adf\n\nON_DEMAND:\n  - Backend.adf (Triggers on: gizmo)\n');
+    fs.writeFileSync('.ai/Backend.adf', 'ADF: 0.1\n\nCONTEXT:\n  - old one\n');
+    core('  - old one\n');
+    fs.writeFileSync('CLAUDE.md', '# P\n\n## Notes\n\nThe gizmo is blue.\n\n## API Backend\n\nThe red door.\n');
+    await migrate('--no-backup');
+    const text = fs.readFileSync('.ai/Backend.adf', 'utf-8');
+    expect(text).toContain('The gizmo is blue.');
+    expect(text).toContain('The red door.');
+    expect(text).not.toContain('old one');
+  });
+
+  it('keeps a rule in each module and section that the vendor file has it for', async () => {
+    fs.writeFileSync('.ai/core.adf', `ADF: 0.1\n${OLD_RULES}`);
+    fs.writeFileSync('CLAUDE.md', '# P\n\n## Backend\n\n- NEVER delete the vault\n\n## Rules\n\n- NEVER delete the vault\n- NEVER push to main\n- NEVER push to main\n');
+    await migrate();
+    expect(section('CONSTRAINTS')!.content).toEqual({ type: 'list', items: ['NEVER delete the vault', 'NEVER push to main'] });
+    expect(fs.readFileSync('.ai/backend.adf', 'utf-8')).toContain('NEVER delete the vault');
+  });
+
+  it('writes nothing at all when one of the modules cannot be read', async () => {
+    core('  - old one\n');
+    fs.writeFileSync('.ai/backend.adf', 'ADF: 9.9\n\nCONTEXT:\n  - x\n');
+    const before = fs.readFileSync('.ai/core.adf', 'utf-8');
+    fs.writeFileSync('CLAUDE.md', SOURCE);
+    fs.writeFileSync('GEMINI.md', '# P\n\n## Notes\n\nMore.\n\n## API Backend\n\nThe red door.\n');
+    for (const flag of ['--dry-run', '--no-backup']) {
+      await expect(adfMigrateCommand(options, ['--yes', '--merge-strategy', 'replace', flag])).rejects.toThrow(/backend\.adf.*[Nn]othing was (written|changed)/s);
+    }
+    expect(fs.readFileSync('.ai/core.adf', 'utf-8')).toBe(before);
+    expect(fs.readFileSync('CLAUDE.md', 'utf-8')).toBe(SOURCE);
+    expect(fs.readdirSync('.').sort()).toEqual(['.ai', 'CLAUDE.md', 'GEMINI.md']);
+  });
+
+  const backups = () => (fs.existsSync('.ai/.backup') ? fs.readdirSync('.ai/.backup').filter(f => f !== '.gitignore') : []);
+  it('backs a module up once before it replaces anything in it', async () => {
+    core('  - old one\n');
+    const before = fs.readFileSync('.ai/core.adf', 'utf-8');
+    fs.writeFileSync('CLAUDE.md', SOURCE);
+    fs.writeFileSync('GEMINI.md', '# P\n\n## Rules\n\n- NEVER push to main\n');
+    await migrate('--dry-run');
+    expect(backups()).toEqual([]);
+    vi.mocked(console.log).mockClear();
+    await adfMigrateCommand(options, ['--yes', '--merge-strategy', 'replace']);
+    expect(backups()).toHaveLength(1);
+    expect(fs.readFileSync(`.ai/.backup/${backups()[0]}`, 'utf-8')).toBe(before);
+    expect(fs.readFileSync('.ai/.backup/.gitignore', 'utf-8')).toBe('*\n');
+    expect(vi.mocked(console.log).mock.calls.flat().join('\n')).toContain(`.ai/.backup/${backups()[0]}`);
+  });
+
+  it('makes no module backup with --no-backup, or when it replaces nothing', async () => {
+    core('  - old one\n');
+    fs.writeFileSync('CLAUDE.md', SOURCE);
+    await migrate('--no-backup');
+    fs.writeFileSync('.ai/core.adf', `ADF: 0.1\n${OLD_RULES}`);
+    fs.writeFileSync('CLAUDE.md', SOURCE);
+    await migrate();
+    expect(backups()).toEqual([]);
+  });
+
+  it('dedupe writes no empty section or module when all of its text is there already', async () => {
+    core('  - old one\n');
+    fs.writeFileSync('CLAUDE.md', '# P\n\n## Rules\n\n- NEVER push\n\n## API Backend\n\n- NEVER push\n');
+    expect(await adfMigrateCommand(options, ['--yes'])).toBe(0);
+    expect(section('CONSTRAINTS')!.content).toMatchObject({ items: expect.arrayContaining(['NEVER push']) });
+    expect(fs.existsSync('.ai/backend.adf')).toBe(false);
+    expect(fs.readFileSync('.ai/manifest.adf', 'utf-8')).not.toContain('backend.adf');
+  });
+
   it('leaves a section alone that the vendor file has nothing for', async () => {
     core('  - old one\n');
     fs.writeFileSync('CLAUDE.md', SOURCE);

@@ -22,7 +22,7 @@ import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import { itemsForAdf, stayItemText } from './code-block-text';
-import { mergeSection, newMergeRun, replacedNote } from './migrate-merge';
+import { assertModulesReadable, backupModule, copyMergeRun, mergeSection, needsBackup, newMergeRun, replacedNote } from './migrate-merge';
 import type { MergeRun, MergeStrategy } from './migrate-merge';
 import { POINTER_CLAUDE_MD_HYBRID, pointerTemplateFor } from './pointer-templates';
 import { withoutPreflightLines } from './preflight-block';
@@ -133,6 +133,8 @@ export async function adfMigrateCommand(options: CLIOptions, args: string[]): Pr
     }
     return EXIT_CODE.SUCCESS;
   }
+
+  if (mergeStrategy === 'replace') assertModulesReadable(aiDir);
 
   const results: SourceMigrationResult[] = [];
   const plannedModules = new Set<string>();
@@ -325,18 +327,25 @@ export function migrateSource(
 
   // Counted as the merge below will write them. A dry run writes nothing, so what
   // it counts has to stay in `run` for the next source (#529).
-  const counted = dryRun ? run : { seen: run.seen.copy(), replaced: new Set(run.replaced) };
+  const counted = dryRun ? run : copyMergeRun(run);
   const written: MigrationItem[] = [];
+  const moduleBackups = new Map<string, MigrationAction>();
   for (const [module, sectionGroups] of Object.entries(moduleGroups)) {
-    const modulePath = path.join(aiDir, module);
-    const existing = moduleSections(modulePath);
+    const existing = moduleSections(path.join(aiDir, module));
+    let replaces = false;
     if (mergeStrategy === 'dedupe') counted.seen.addSections(existing);
     const counts = Object.entries(sectionGroups).flatMap(([sec, items]) => {
-      const merge = mergeSection(modulePath, existing.find(s => s.key === sec), sec, items, mergeStrategy, counted);
+      const merge = mergeSection(aiDir, module, existing.find(s => s.key === sec), sec, items, mergeStrategy, counted);
+      replaces ||= merge.replaces !== undefined;
       written.push(...merge.items);
       return merge.texts.length > 0 ? [`${merge.texts.length} ${sec}${replacedNote(merge)}`] : [];
     });
     if (counts.length === 0) continue;
+    if (replaces && !noBackup && needsBackup(aiDir, module, counted)) {
+      const target = path.join(aiDir, module);
+      moduleBackups.set(module, { type: 'BACKUP', target, detail: `copied to ${path.join(aiDir, '.backup')} before it is replaced` });
+      actions.push(moduleBackups.get(module)!);
+    }
     actions.push({
       type: 'MERGE',
       target: path.join(aiDir, module),
@@ -344,6 +353,9 @@ export function migrateSource(
     });
   }
   const registerAt = actions.length;
+  // A module that is not there, and that all its text is a duplicate for, is not created
+  const mergedModules = new Set(written.map(i => i.classification.targetModule));
+  const targetModules = plan.targetModules.filter(m => mergedModules.has(m) || fs.existsSync(path.join(aiDir, m)));
 
   if (plan.stayItems.length > 0) {
     const envItems = plan.stayItems.filter(i =>
@@ -374,7 +386,7 @@ export function migrateSource(
   // under dry-run, writes nothing. In a real run it runs after the module merge and
   // before the pointer, so the hybrid CLAUDE.md module index sees the new entries.
   const warn = (w: string) => options.format === 'json' ? console.warn(`Warning: ${w}`) : console.log(`  Warning: ${w}`);
-  const register = () => registerModules(manifestPath, plan.targetModules, plan.migrateItems, { dryRun, onWarning: warn });
+  const register = () => registerModules(manifestPath, targetModules, plan.migrateItems, { dryRun, onWarning: warn });
   let registration = dryRun ? register() : undefined;
 
   // Callers drop recorded-unmanaged files from discovery, so reaching one here is
@@ -402,9 +414,12 @@ export function migrateSource(
       fs.mkdirSync(aiDir, { recursive: true });
 
       // Merge into ADF modules
+      for (const [module, action] of moduleBackups) {
+        needsBackup(aiDir, module, run);
+        action.detail = `copied to ${backupModule(aiDir, module, warn)}`;
+      }
       for (const [module, sectionGroups] of Object.entries(moduleGroups)) {
-        const modulePath = path.join(aiDir, module);
-        applyMigrationToModule(modulePath, sectionGroups, mergeStrategy, run);
+        applyMigrationToModule(aiDir, module, sectionGroups, mergeStrategy, run);
       }
 
       registration = register();
@@ -468,12 +483,14 @@ function moduleSections(modulePath: string): AdfDocument['sections'] {
 }
 
 function applyMigrationToModule(
-  modulePath: string,
+  aiDir: string,
+  module: string,
   sectionGroups: Record<string, MigrationItem[]>,
   mergeStrategy: MergeStrategy,
   run: MergeRun,
 ): void {
   // Load or create module document
+  const modulePath = path.join(aiDir, module);
   let doc: AdfDocument;
   if (fs.existsSync(modulePath)) {
     doc = parseAdf(fs.readFileSync(modulePath, 'utf-8'));
@@ -490,7 +507,8 @@ function applyMigrationToModule(
     const weight = items.some(i => i.classification.weight === 'load-bearing')
       ? 'load-bearing' as const
       : 'advisory' as const;
-    const { texts: newItems, replaces } = mergeSection(modulePath, existingSection, sectionKey, items, mergeStrategy, run);
+    const { texts: newItems, replaces } = mergeSection(aiDir, module, existingSection, sectionKey, items, mergeStrategy, run);
+    if (newItems.length === 0) continue;
 
     if (!existingSection) {
       // Add new section with all items as list
@@ -536,7 +554,7 @@ function applyMigrationToModule(
     }
   }
 
-  fs.writeFileSync(modulePath, formatAdf(doc));
+  if (doc.sections.length > 0 || fs.existsSync(modulePath)) fs.writeFileSync(modulePath, formatAdf(doc));
 }
 
 // ============================================================================

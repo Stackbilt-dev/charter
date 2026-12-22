@@ -547,8 +547,8 @@ npx charter adf migrate --no-backup              # skip .pre-adf-migrate.bak fil
 - `--merge-strategy <append|dedupe|replace>` — what to do with text and sections `.ai/` already has (default: `dedupe`):
   - `dedupe` adds what is not there yet;
   - `append` adds everything;
-  - `replace` puts the migrated text in place of each section it goes to, rules you wrote by hand included. `.ai/` is not backed up, so look at `--dry-run` first: the plan says how many items go, for example `+4 CONTEXT (in place of 6, 2 of them not in the new text)`. A section the vendor files have nothing for stays as it is. With several vendor files, the first one with text for a section replaces it and the later ones add to it.
-- `--no-backup` — skip creating backup files
+  - `replace` puts the migrated text in place of each section it goes to, rules you wrote by hand included. Look at `--dry-run` first: the plan says how many items go, for example `+4 CONTEXT (in place of 6, 2 of them not in the new text)`. A module is copied to `.ai/.backup/<name>.<timestamp>` before anything in it is replaced, which `.ai/.backup/.gitignore` keeps out of git; `--no-backup` turns that off. A section the vendor files have nothing for stays as it is. When one command migrates several vendor files, the first one with text for a section replaces it and the later ones add to it. Two commands, one `--source` each, both replace: the second removes what the first wrote. Nothing is changed, and the command exits 2, when any `.adf` file in `.ai/` cannot be read.
+- `--no-backup` — skip creating backup files: the vendor file's `.pre-adf-migrate.bak` and, with `replace`, the copies in `.ai/.backup/`
 - `--ai-dir <dir>` — path to ADF directory (default: `.ai`)
 
 Without `--source`, a file recorded `unmanaged` in `VENDORS` is skipped with a note. Naming it with `--source` migrates it and changes its entry to `pointer` before the pointer is written; if the migration then fails, the entry goes back to `unmanaged`.
