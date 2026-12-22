@@ -104,7 +104,22 @@ Some intro text.
     });
   });
 
-  describe('parts of a prose element (#529)', () => {
+  describe('role of a prose element (#529)', () => {
+  const roles = (body: string) => parseMarkdownSections(`## A\n${body}\n`)[0].elements.map(e => e.role);
+  it.each([
+    ['a heading over a deeper one', '### a\n\n#### b\ntext', ['parent', undefined]],
+    ['headings of one level, or going up', '#### a\n#### b\n### c', [undefined, undefined, undefined]],
+    ['a heading with text, then a deeper one', '### a\ntext\n#### b', [undefined, undefined]],
+    ['a heading and a deeper one with an item between', '### a\n- x\n#### b', [undefined, undefined, undefined]],
+    ['the wrapped lines of an item', '- x\n  y\n  z\n- w', [undefined, 'wrapped', undefined]],
+    ['a paragraph after an item', '- x\n\ny', [undefined, undefined]],
+    ['wrapped lines and a paragraph', '- x\n  y\n\nz', [undefined, undefined]],
+  ])('%s', (_what, body, expected) => {
+    expect(roles(body)).toEqual(expected);
+  });
+});
+
+describe('parts of a prose element (#529)', () => {
     const parts = (md: string): Array<string[] | undefined> =>
       parseMarkdownSections(`## S\n\n${md}`)[0].elements.filter(e => e.type === 'prose').map(e => e.parts);
 

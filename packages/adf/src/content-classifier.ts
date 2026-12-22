@@ -606,24 +606,46 @@ export function proseItems(element: MarkdownElement): string[] {
   return (element.parts ?? [element.content]).map(part => part.replace(/\n(?=[^\n])/g, '\n  '));
 }
 
+/** The item directly after an item in its source, for text that stands over it: set by pairItems. */
+const standsOver = new WeakMap<MigrationItem, MigrationItem>();
+
+/**
+ * Pair text with what it stands over, for DuplicateIndex (#529): ".ai/ has
+ * 'Staging' and has this code" does not say that the code is there for Staging.
+ * Text is paired with the code or table directly after it, a line of text with a
+ * list item too, and a heading with a deeper one too. What goes to another
+ * section does not stand under the text in .ai/, so that text is on its own:
+ * headings over rules would otherwise all be written again with each new one. So
+ * are the wrapped lines of a list item. `items` are those of one source heading,
+ * in source order.
+ */
+function pairItems(items: readonly MigrationItem[]): void {
+  items.forEach((item, i) => {
+    const next = items[i + 1];
+    const { type, role, content } = item.element;
+    if (!next || type !== 'prose' || role === 'wrapped') return;
+    if (item.classification.decision !== 'MIGRATE' || next.classification.decision !== 'MIGRATE') return;
+    if (item.classification.targetSection !== next.classification.targetSection) return;
+    if (next.element.type === 'prose' && role !== 'parent') return;
+    if (next.element.type === 'rule' && content.includes('\n')) return;
+    standsOver.set(item, next);
+  });
+}
+
 /**
  * The items of one section, split where each can be dropped as a duplicate on
- * its own (#529). Text stays with the code or table after it, and a heading or
- * line of text with the text after it too: ".ai/ has 'Staging' and has this code"
- * does not say that the code is there for Staging. A list item is a unit of its
- * own, since a rule belongs in .ai/ once (ADF spec, 4.3); `rule` is the one a
- * heading or line of text stands over.
+ * its own (#529): text stays with the code, table or sub-heading it stands over
+ * (pairItems). A list item is a unit of its own, since a rule belongs in .ai/ once
+ * (ADF spec, 4.3); `rule` is the one that text stands over.
  */
 function compareUnits(items: readonly MigrationItem[]): Array<{ unit: MigrationItem[]; rule?: MigrationItem }> {
   const units: Array<{ unit: MigrationItem[]; rule?: MigrationItem }> = [];
   let over: MigrationItem | undefined;
   for (const item of items) {
-    const { type } = item.element;
-    const under = over?.element.type === 'prose' && over.sourceHeading === item.sourceHeading;
-    const oneLine = under && !over!.element.content.includes('\n');
     const last = units[units.length - 1];
-    if (oneLine && type === 'rule') last.rule = item;
-    if (type === 'prose' ? oneLine : under && type !== 'rule') last.unit.push(item);
+    const under = over !== undefined && standsOver.get(over) === item;
+    if (under && item.element.type === 'rule') last.rule = item;
+    if (under && item.element.type !== 'rule') last.unit.push(item);
     else units.push({ unit: [item] });
     over = item;
   }
@@ -632,10 +654,10 @@ function compareUnits(items: readonly MigrationItem[]): Array<{ unit: MigrationI
 
 /**
  * The text .ai/ holds, to tell which migrated items are there already (#448).
- * What belongs together (compareUnits) is there only when one section holds all
+ * Text and what it stands over (pairItems) are there only when one section holds all
  * of it, in order and with nothing between; prose either as an item for each of
- * its parts or, from earlier versions, as one item. A heading over a list item
- * that is not there yet counts as not there either. Text in CONTEXT never counts
+ * its parts or, from earlier versions, as one item. A line over a list item that
+ * is not there yet counts as not there either. Text in CONTEXT never counts
  * against a rule bound for another section: a sentence that is also a heading
  * would take the rule out of CONSTRAINTS (#529).
  */
@@ -777,6 +799,8 @@ export function buildMigrationPlan(
       if (!bySection.has(targetSection)) bySection.set(targetSection, []);
       bySection.get(targetSection)!.push(item);
     }
+
+    pairItems(items.slice(items.length - section.elements.length));
 
     // Dedup against existing ADF; still tracked, as STAY (already migrated)
     for (const group of bySection.values()) {

@@ -131,6 +131,30 @@ describe.each(Object.entries(TWO))('a heading is compared with what follows it: 
     expect(text()).toBe(`${once.trimEnd()}\n  - Backup\n`);
   });
 
+  const entry = (name: string): string => `### ${name}\n- NEVER break ${name}\n`;
+  const wrapped = (name: string): string => `- NEVER break ${name} in any\n  way that hurts ${name}.\n`;
+  it.each([
+    ['headings over rules', (names: string[]) => names.map(entry).join('\n'), (name: string) => [name]],
+    ['headings with nothing under them', (names: string[]) => names.map(n => `### ${n}\n`).join(''), (name: string) => [name]],
+    ['wrapped rules', (names: string[]) => names.map(wrapped).join(''), (name: string) => [`way that hurts ${name}.`]],
+    ['lines of text over headings', (names: string[]) => names.map(n => `${n} text.\n\n${entry(n)}`).join('\n'), (name: string) => [`${name} text.`, name]],
+  ])('adds only the new entry to %s', async (_what, body, lines) => {
+    const names = ['git', 'tests', 'docs'];
+    await take(`## Rules\n\n${body(names)}`, `## Rules\n\n${body(['git', 'new', 'tests', 'docs'])}`);
+    expect(context()).toEqual({ type: 'list', items: ['already here', ...[...names, 'new'].flatMap(lines)] });
+  });
+
+  it('does not repeat the wrapped end of a rule in CONTEXT over a new one', async () => {
+    const body = (last: string): string => `## Overview\n\n- NEVER use foo\n  without care.\n- NEVER use ${last}\n`;
+    await take(body('bar'), body('baz'));
+    expect(context()).toEqual({ type: 'list', items: ['already here', 'NEVER use foo', 'without care.', 'NEVER use bar', 'NEVER use baz'] });
+  });
+
+  it('keeps a heading over a sub-heading that comes again', async () => {
+    await take('## Notes\n\n### Staging\nBy hand.\n\n### Production\n#### Ports\nUse 1.\n', '## Notes\n\n### Staging\n#### Ports\nUse 1.\n');
+    expect(fs.readFileSync('.ai/core.adf', 'utf-8')).toContain('  - Staging\n  - Ports\n  - Use 1.\n');
+  });
+
   it('adds a heading with the same code once', async () => {
     const body = `## A\n\n### Examples\n${sh('make demo')}`;
     await take(body, body);

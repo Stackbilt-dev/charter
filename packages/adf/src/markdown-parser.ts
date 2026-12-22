@@ -40,6 +40,12 @@ export interface MarkdownElement {
    * of several lines: its blank lines and nesting are kept, its shared indent is not.
    */
   parts?: string[];
+  /**
+   * For prose elements: 'parent' when it is a heading with a deeper one directly
+   * under it (`###`, then `####`); 'wrapped' when it is only the later lines of the
+   * list item before it.
+   */
+  role?: 'parent' | 'wrapped';
 }
 
 export interface MarkdownSection {
@@ -145,6 +151,10 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
   // Where the current prose element's parts split (#529).
   /** The lines of each part of the last prose element; `code` ones keep their layout. */
   let parts: Array<{ lines: string[]; code: boolean }> = [];
+  /** The role of the last prose element, if it ends with the one part it has. */
+  let role: MarkdownElement['role'];
+  /** How deep the heading is that the last prose element opens with, 0 without one. */
+  let headingLevel = 0;
   /** The next line of text does not continue the line before it. */
   let apart = true;
   /** Blank lines since the last line of text. */
@@ -168,10 +178,15 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
 
   function closeProse(): void {
     const last = currentElements[currentElements.length - 1];
-    if (last?.type === 'prose' && last.content.includes('\n')) {
-      last.parts = parts.map(p => (p.code ? dedent(p.lines) : p.lines.map(l => l.trim()).join(' ')));
+    if (last?.type === 'prose') {
+      if (role && parts.length === 1) last.role = role;
+      if (last.content.includes('\n')) {
+        last.parts = parts.map(p => (p.code ? dedent(p.lines) : p.lines.map(l => l.trim()).join(' ')));
+      }
     }
     parts = [];
+    role = undefined;
+    headingLevel = 0;
   }
 
   function push(element: MarkdownElement): void {
@@ -193,7 +208,10 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
     const item = !code && !alone && OTHER_LIST_ITEM_RE.test(line);
 
     if (last?.type === 'prose') last.content += '\n' + line;
-    else push({ type: 'prose', content: line });
+    else {
+      push({ type: 'prose', content: line });
+      if (!apart && !code && last?.type === 'rule') role = 'wrapped';
+    }
 
     if (code && lastPart?.code) {
       for (; blanks > 0; blanks--) lastPart.lines.push('');
@@ -290,8 +308,11 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
     if (subHeadingMatch) {
       flushTable();
       itemIndent = 0;
+      const level = subHeadingMatch[1].length;
+      if (headingLevel > 0 && level > headingLevel) role = 'parent';
       push({ type: 'prose', content: subHeadingMatch[2] });
       parts.push({ lines: [subHeadingMatch[2]], code: false });
+      headingLevel = level;
       startApart();
       continue;
     }
