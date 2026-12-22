@@ -23,7 +23,7 @@ import type { AdfDocument, PatchOperation, MigrationItem, MigrationPlan, Trigger
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
-import { formatItemForAdf, stayItemText, unseen } from './code-block-text';
+import { itemsForAdf, stayItemText, unseen } from './code-block-text';
 import { POINTER_CLAUDE_MD_HYBRID, pointerTemplateFor } from './pointer-templates';
 import { withoutPreflightLines } from './preflight-block';
 import {
@@ -472,8 +472,7 @@ function applyMigrationToModule(
       ? 'load-bearing' as const
       : 'advisory' as const;
     // dedupe: one copy a run of the same text, from any section or module (#448)
-    const formattedItems = items.map(i => formatItemForAdf(i));
-    const newItems = mergeStrategy === 'dedupe' ? unseen(formattedItems, seen) : formattedItems;
+    const newItems = (mergeStrategy === 'dedupe' ? unseen(items, seen) : items).flatMap(itemsForAdf);
 
     if (!existingSection) {
       // Add new section with all items as list

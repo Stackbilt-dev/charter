@@ -207,7 +207,7 @@ Count sections by weight category (`load-bearing`, `advisory`, unweighted). Usef
 
 ### `parseMarkdownSections(input: string): MarkdownSection[]`
 
-Parse a markdown string into structured sections. Splits on `## ` (H2) headings; content before the first H2 becomes a preamble section. Within each section, sub-elements are classified as rules (with imperative/advisory/neutral strength detection), code blocks (with language tag), table rows, or prose.
+Parse a markdown string into structured sections. Splits on `## ` (H2) headings; content before the first H2 becomes a preamble section. Within each section, sub-elements are classified as rules (with imperative/advisory/neutral strength detection), code blocks (with language tag), table rows, or prose. A prose element of more than one line also has `parts`: its text split into sub-headings, paragraphs, `*`, `+` or `1)` items and `>` lines, each on one line, and indented code as it was typed.
 
 ### `classifyElement(element: MarkdownElement, heading: string): ClassificationResult`
 

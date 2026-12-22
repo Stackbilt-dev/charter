@@ -27,7 +27,7 @@ import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag, getFlagValues } from '../flags';
 import { POINTER_MARKERS } from './adf';
-import { formatItemForAdf, stayItemText, unseen } from './code-block-text';
+import { itemsForAdf, stayItemText, unseen } from './code-block-text';
 import { editedSessionStart, pointerTemplateFor } from './pointer-templates';
 import { splitPreflightBlock, withEditedBlocks, withoutPristineBlocks } from './preflight-block';
 import { discoverAgentConfigFiles, fileIdentity } from './adf-migrate';
@@ -605,7 +605,8 @@ function applyMigrationToModule(
       ? 'load-bearing' as const
       : 'advisory' as const;
     // One copy a run of the same text, from any vendor file, section or module
-    const newItems = unseen(items.map(i => formatItemForAdf(i)), seen);
+    const fresh = unseen(items, seen);
+    const newItems = fresh.flatMap(itemsForAdf);
 
     if (!existingSection) {
       ops.push({
@@ -625,9 +626,7 @@ function applyMigrationToModule(
       // Dedup against existing content: only the same text, never a near-duplicate (#448)
       const content = existingSection.content;
       const existing = new Set(content.type === 'list' ? content.items.map(exactDuplicateKey) : []);
-      for (const formatted of newItems) {
-        if (!existing.has(exactDuplicateKey(formatted))) ops.push({ op: 'ADD_BULLET', section: sectionKey, value: formatted });
-      }
+      for (const value of unseen(fresh, existing).flatMap(itemsForAdf)) ops.push({ op: 'ADD_BULLET', section: sectionKey, value });
     }
   }
 

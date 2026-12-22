@@ -411,7 +411,7 @@ describe('markdown headings and list items stay linear (#488)', () => {
       { type: 'rule', content: 'keep inner' },
       { type: 'prose', content: 'CR text' },
     ]);
-    expect(elements('## A\n### Deploy\rnotes\n')).toEqual([{ type: 'prose', content: 'Deploy\nnotes' }]);
+    expect(elements('## A\n### Deploy\rnotes\n')).toEqual([{ type: 'prose', content: 'Deploy\nnotes', parts: ['Deploy', 'notes'] }]);
     expect(elements('## A\n- a\r\n- b\r\r\n1. c\r\n')).toMatchObject([
       { type: 'rule', content: 'a' },
       { type: 'rule', content: 'b' },

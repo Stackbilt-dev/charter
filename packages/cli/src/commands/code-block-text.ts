@@ -1,13 +1,20 @@
-/** Writing a parsed markdown code block back out, for adf tidy and adf migrate (#448). */
+/** Writing parsed markdown back out, for adf tidy and adf migrate (#448). */
 
 import { exactDuplicateKey } from '@stackbilt/adf';
 import type { MarkdownElement, MigrationItem } from '@stackbilt/adf';
 
-/** The texts not in `seen` yet, the same text once; each is added to `seen` (#448). */
-export function unseen(texts: string[], seen: Set<string>): string[] {
-  return texts.filter(text => {
-    const key = exactDuplicateKey(text);
-    return !seen.has(key) && seen.add(key).size > 0;
+/**
+ * The items whose text is not in `seen` yet, the same text once; each is added
+ * to `seen` (#448). Prose of several parts is judged whole: one part that is
+ * there already, such as a heading "Examples", does not drop out of the rest (#529).
+ */
+export function unseen(items: MigrationItem[], seen: Set<string>): MigrationItem[] {
+  return items.filter(item => {
+    const keys = itemsForAdf(item).map(exactDuplicateKey);
+    const whole = exactDuplicateKey(formatItemForAdf(item));
+    if (seen.has(whole) || keys.every(k => seen.has(k))) return false;
+    for (const k of [whole, ...keys]) seen.add(k);
+    return true;
   });
 }
 
@@ -33,6 +40,14 @@ export function codeBlockItem(el: MarkdownElement): string {
 export function formatItemForAdf(item: MigrationItem): string {
   const el = item.element;
   return el.type === 'code-block' ? codeBlockItem(el) : el.content;
+}
+
+/**
+ * The .adf list items of a moved item: prose of several lines is one for each of
+ * its parts, so that the section still reads back as a list (#529).
+ */
+export function itemsForAdf(item: MigrationItem): string[] {
+  return item.element.parts ?? [formatItemForAdf(item)];
 }
 
 /**

@@ -640,7 +640,9 @@ export function buildMigrationPlan(
 
       // Dedup against existing ADF
       if (classification.decision === 'MIGRATE' && existingItems.size > 0) {
-        const isDup = existingItems.has(exactDuplicateKey(dedupText(element)));
+        // Prose is written as one item a part; before #529 it was one item, its lines as they were.
+        const isDup = existingItems.has(exactDuplicateKey(dedupText(element)))
+          || (element.parts?.every(part => existingItems.has(exactDuplicateKey(part))) ?? false);
         if (isDup) {
           // Still track as STAY (already migrated)
           items.push({

@@ -103,4 +103,30 @@ Some intro text.
       expect(types).toContain('rule');
     });
   });
+
+  describe('parts of a prose element (#529)', () => {
+    const parts = (md: string): Array<string[] | undefined> =>
+      parseMarkdownSections(`## S\n\n${md}`)[0].elements.filter(e => e.type === 'prose').map(e => e.parts);
+
+    it.each([
+      ['a wrapped paragraph on one line', 'one\n  two  \nthree', [['one two three']]],
+      ['paragraphs apart', 'one\ntwo\n\nthree', [['one two', 'three']]],
+      ['a heading apart from its text', '### Deploy\nrun it\nnow', [['Deploy', 'run it now']]],
+      ['*, + and 1) items apart, with their wrapped lines', 'intro\n* a\n  more\n+ b\n1) c', [['intro', '* a more', '+ b', '1) c']]],
+      ['quote lines apart', '> a\n> b\n\nafter', [['> a', '> b', 'after']]],
+      ['indented code whole, with its indents', 'intro\nhere\n\n    a\n      b\n\n    c\n\nafter', [['intro here', '    a\n      b\n    c', 'after']]],
+      ['an indented line that only wraps a paragraph is no code', 'one\n    two', [['one two']]],
+      ['text under a list item is no code', '- item\n\n    one\n    two', [['one two']]],
+      ['code under a list item is code', '- item\n\n      a\n        b', [['      a\n        b']]],
+      ['a tab indents code', 'x\n\n\ta\n\t\tb', [['x', '\ta\n\t\tb']]],
+      ['none for one line', 'one', [undefined]],
+    ])('%s', (_name, md, expected) => {
+      expect(parts(md)).toEqual(expected);
+    });
+
+    it('leaves content as it was', () => {
+      const [prose] = parseMarkdownSections('## S\n\n### H\none\n  two\n\nthree\n')[0].elements;
+      expect(prose.content).toBe('H\none\n  two\nthree');
+    });
+  });
 });

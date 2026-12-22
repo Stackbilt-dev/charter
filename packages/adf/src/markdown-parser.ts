@@ -31,6 +31,14 @@ export interface MarkdownElement {
   fence?: string;
   /** For code-block elements: full block content (multi-line) */
   block?: string;
+  /**
+   * For prose elements of more than one line: `content` split where markdown
+   * splits it, each part on one line, to write as one list item each (#529). A
+   * part is a sub-heading, a paragraph with its lines joined by spaces, a `*`,
+   * `+` or `1)` item, or a `>` line. Indented code is one part, as it was typed:
+   * the only kind that can hold line breaks.
+   */
+  parts?: string[];
 }
 
 export interface MarkdownSection {
@@ -80,6 +88,14 @@ function detectStrength(text: string, config?: StrengthConfig): RuleStrength {
   return 'neutral';
 }
 
+/** A list item the rule patterns do not read: its line starts a part of its own (#529). */
+const OTHER_LIST_ITEM_RE = /^\s*(?:[*+]|\d+\))\s/;
+
+/** Columns before the text of a line, or of a list item's text when `marker` matches it. A tab counts as 4. */
+function indentOf(line: string, marker = /^\s*/): number {
+  return (marker.exec(line)?.[0] ?? '').replace(/\t/g, '    ').length;
+}
+
 // ============================================================================
 // Parser
 // ============================================================================
@@ -108,6 +124,48 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
   const fences = new Map(findCodeFences(lines).map(f => [f.start, f]));
   let tableLines: string[] = [];
 
+  // Where the current prose element's parts split (#529).
+  /** The next line of text does not continue the line before it. */
+  let apart = true;
+  /** The last part is indented code. */
+  let inCode = false;
+  /** Column of the text of the list item above, 0 outside a list: code is indented 4 more. */
+  let itemIndent = 0;
+
+  /** Add a line to the last element, which is prose, or start one with it. */
+  function addProse(line: string, startsElement: boolean): void {
+    const code = apart && indentOf(line) >= itemIndent + 4;
+    const last = startsElement ? undefined : currentElements[currentElements.length - 1];
+    const text = code ? line : line.trim();
+    if (last?.type !== 'prose') {
+      currentElements.push({ type: 'prose', content: line, parts: [text] });
+    } else {
+      const parts = last.parts!;
+      last.content += '\n' + line;
+      if (code && inCode) parts[parts.length - 1] += '\n' + line;
+      else if (apart || code || line.trimStart().startsWith('>') || OTHER_LIST_ITEM_RE.test(line)) parts.push(text);
+      else parts[parts.length - 1] += ' ' + text;
+    }
+    inCode = code;
+    // The next line of code is code too; the next line of anything else continues it.
+    apart = code;
+    if (OTHER_LIST_ITEM_RE.test(line) && !code) itemIndent = indentOf(line, /^\s*\S+\s+/);
+    else if (indentOf(line) === 0) itemIndent = 0;
+  }
+
+  /** What follows a heading, a code block or a table starts afresh. */
+  function startApart(): void {
+    apart = true;
+    inCode = false;
+  }
+
+  /** What follows a rule continues it, unless a blank line comes first. */
+  function afterRule(line: string): void {
+    apart = false;
+    inCode = false;
+    itemIndent = indentOf(line, /^\s*\S+\s+/);
+  }
+
   function flushTable(): void {
     if (tableLines.length > 0) {
       const content = tableLines.join('\n');
@@ -122,6 +180,7 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
   function flushSection(): void {
     flushTable();
     // Only add section if it has content or is not preamble
+    for (const el of currentElements) if (el.parts && !el.content.includes('\n')) delete el.parts;
     if (currentElements.length > 0 || currentHeading !== '') {
       sections.push({ heading: currentHeading, elements: currentElements });
     }
@@ -145,6 +204,7 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
         });
       }
       i = fence.end - 1;
+      startApart();
       continue;
     }
 
@@ -152,6 +212,8 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
     if (line.startsWith('## ')) {
       flushSection();
       currentHeading = line.slice(3).trim();
+      startApart();
+      itemIndent = 0;
       continue;
     }
 
@@ -162,10 +224,9 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
     const subHeadingMatch = line.match(/^(#{3,})\s+(.*)$/s);
     if (subHeadingMatch) {
       flushTable();
-      currentElements.push({
-        type: 'prose',
-        content: subHeadingMatch[2],
-      });
+      itemIndent = 0;
+      addProse(subHeadingMatch[2], true);
+      startApart();
       continue;
     }
 
@@ -183,6 +244,7 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
         content: ruleText,
         strength: detectStrength(ruleText, config),
       });
+      afterRule(line);
       continue;
     }
 
@@ -197,12 +259,14 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
         content: ruleText,
         strength: detectStrength(ruleText, config),
       });
+      afterRule(line);
       continue;
     }
 
     // Table rows: buffer consecutive `| ... |` lines into a single table-block
     if (/^\s*\|.*\|/.test(line)) {
       tableLines.push(line.trim());
+      startApart();
       continue;
     }
 
@@ -213,20 +277,13 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
 
     // Skip blank lines
     if (line.trim() === '') {
+      apart = true;
       continue;
     }
 
     // Everything else is prose
     // Accumulate consecutive prose lines
-    const lastElement = currentElements[currentElements.length - 1];
-    if (lastElement && lastElement.type === 'prose') {
-      lastElement.content += '\n' + line;
-    } else {
-      currentElements.push({
-        type: 'prose',
-        content: line,
-      });
-    }
+    addProse(line, false);
   }
 
   // Flush remaining
