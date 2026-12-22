@@ -109,16 +109,22 @@ Some intro text.
       parseMarkdownSections(`## S\n\n${md}`)[0].elements.filter(e => e.type === 'prose').map(e => e.parts);
 
     it.each([
-      ['a wrapped paragraph on one line', 'one\n  two  \nthree', [['one two three']]],
+      ['a wrapped paragraph on one line', 'one\n  two \nthree', [['one two three']]],
       ['paragraphs apart', 'one\ntwo\n\nthree', [['one two', 'three']]],
       ['a heading apart from its text', '### Deploy\nrun it\nnow', [['Deploy', 'run it now']]],
       ['*, + and 1) items apart, with their wrapped lines', 'intro\n* a\n  more\n+ b\n1) c', [['intro', '* a more', '+ b', '1) c']]],
       ['quote lines apart', '> a\n> b\n\nafter', [['> a', '> b', 'after']]],
-      ['indented code whole, with its indents', 'intro\nhere\n\n    a\n      b\n\n    c\n\nafter', [['intro here', '    a\n      b\n    c', 'after']]],
+      ['indented code whole, with its nesting and blank lines', 'intro\nhere\n\n    a\n      b\n\n    c\n\nafter', [['intro here', 'a\n  b\n\nc', 'after']]],
       ['an indented line that only wraps a paragraph is no code', 'one\n    two', [['one two']]],
       ['text under a list item is no code', '- item\n\n    one\n    two', [['one two']]],
-      ['code under a list item is code', '- item\n\n      a\n        b', [['      a\n        b']]],
-      ['a tab indents code', 'x\n\n\ta\n\t\tb', [['x', '\ta\n\t\tb']]],
+      ['code under a list item is code', '- item\n\n      a\n        b', [['a\n  b']]],
+      ['a tab indents code', 'x\n\n\ta\n\t\tb', [['x', 'a\n\tb']]],
+      ['code that dedents', 'x:\n\n    services:\n      web: x\n    volumes:\n      db: y', [['x:', 'services:\n  web: x\nvolumes:\n  db: y']]],
+      ['code under a heading that starts like a list item', '### 1) Install\n\n    npm install\n    npm test', [['1) Install', 'npm install\nnpm test']]],
+      ['a table without outer pipes, a row each', 'codes\nCode | Meaning\n--- | ---\n1 | bad\n2 | crash\n\nafter\nit', [['codes', 'Code | Meaning', '--- | ---', '1 | bad', '2 | crash', 'after it']]],
+      ['a pipe in a paragraph is no table', 'a | b\nc | d', [['a | b c | d']]],
+      ['hard line breaks', 'one  \ntwo\\\nthree\nfour', [['one', 'two\\', 'three four']]],
+      ['# headings, rules and underlines', 'intro\n# Part Two\nmore\n***\nTitle\n-----\nbody\n===\nend', [['intro', '# Part Two', 'more', '***', 'Title', '-----', 'body', '===', 'end']]],
       ['none for one line', 'one', [undefined]],
     ])('%s', (_name, md, expected) => {
       expect(parts(md)).toEqual(expected);

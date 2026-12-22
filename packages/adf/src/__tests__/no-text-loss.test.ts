@@ -316,7 +316,7 @@ describe('buildMigrationPlan drops only exact duplicates', () => {
   });
 
   it('finds an item inside a text section, but not a code line that only looks like one', () => {
-    const doc = parseAdf('ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  ```md\n  - Second\n  - Third\n  ```\n  - First\n');
+    const doc = parseAdf('ADF: 0.1\n\n\u{26A0}\u{FE0F} CONSTRAINTS:\n  ```md\n  - Second\n  - Third\n  ```\n  - First\n');
     expect(doc.sections[0].content.type).toBe('text');
     const p = buildMigrationPlan([{ heading: 'Notes', elements: [rule('First'), rule('Second'), code('- Second\n- Third', 'md')] }], doc);
     expect(p.items.map(i => i.classification.decision)).toEqual(['STAY', 'MIGRATE', 'STAY']);

@@ -597,6 +597,53 @@ export function sectionItemKeys(section: AdfSection): string[] {
   return keys;
 }
 
+/**
+ * The .adf list items of a prose element: one for each of its parts, so that the
+ * section still reads back as a list (#529). Later lines of indented code go two
+ * spaces in, which puts them under its first line after the `- `.
+ */
+export function proseItems(element: MarkdownElement): string[] {
+  return (element.parts ?? [element.content]).map(part => part.replace(/\n(?=[^\n])/g, '\n  '));
+}
+
+/**
+ * The text .ai/ holds, to tell which migrated elements are there already (#448).
+ * An element is compared whole; prose of several parts is there too when every
+ * part is. Text in CONTEXT never counts against a rule bound for another section:
+ * a sentence that is also a heading would take the rule out of CONSTRAINTS (#529).
+ */
+export class DuplicateIndex {
+  private readonly context = new Set<string>();
+  private readonly rules = new Set<string>();
+
+  constructor(sections: readonly AdfSection[] = []) {
+    this.addSections(sections);
+  }
+
+  private keysFor(sectionKey: string): Set<string> {
+    return sectionKey === 'CONTEXT' ? this.context : this.rules;
+  }
+
+  /** Every item the sections hold. */
+  addSections(sections: readonly AdfSection[]): void {
+    for (const section of sections) for (const key of sectionItemKeys(section)) this.keysFor(section.key).add(key);
+  }
+
+  /** An element written into the section `sectionKey`, as a whole: not each of its parts. */
+  addElement(element: MarkdownElement, sectionKey: string): void {
+    this.keysFor(sectionKey).add(exactDuplicateKey(dedupText(element)));
+  }
+
+  /** Whether the text of an element bound for the section `sectionKey` is there. */
+  has(element: MarkdownElement, sectionKey: string): boolean {
+    const known = (text: string): boolean => {
+      const key = exactDuplicateKey(text);
+      return this.rules.has(key) || (sectionKey === 'CONTEXT' && this.context.has(key));
+    };
+    return known(dedupText(element)) || (element.parts !== undefined && proseItems(element).every(known));
+  }
+}
+
 /** The element as an .adf item holds it: a code block in its fences. */
 function dedupText(element: MarkdownElement): string {
   if (element.type !== 'code-block') return element.content;
@@ -631,18 +678,16 @@ export function buildMigrationPlan(
 ): MigrationPlan {
   const items: MigrationItem[] = [];
 
-  // Collect existing ADF content for dedup, keyed as isExactDuplicate compares
-  const existingItems = new Set((existingAdf?.sections ?? []).flatMap(sectionItemKeys));
+  // Existing ADF content for dedup, keyed as isExactDuplicate compares
+  const existing = new DuplicateIndex(existingAdf?.sections);
 
   for (const section of sections) {
     for (const element of section.elements) {
       const classification = classifyElement(element, section.heading, triggerMap, config);
 
       // Dedup against existing ADF
-      if (classification.decision === 'MIGRATE' && existingItems.size > 0) {
-        // Prose is written as one item a part; before #529 it was one item, its lines as they were.
-        const isDup = existingItems.has(exactDuplicateKey(dedupText(element)))
-          || (element.parts?.every(part => existingItems.has(exactDuplicateKey(part))) ?? false);
+      if (classification.decision === 'MIGRATE') {
+        const isDup = existing.has(element, classification.targetSection);
         if (isDup) {
           // Still track as STAY (already migrated)
           items.push({

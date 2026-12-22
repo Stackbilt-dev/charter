@@ -1,19 +1,13 @@
 /** Writing parsed markdown back out, for adf tidy and adf migrate (#448). */
 
-import { exactDuplicateKey } from '@stackbilt/adf';
-import type { MarkdownElement, MigrationItem } from '@stackbilt/adf';
+import { proseItems } from '@stackbilt/adf';
+import type { DuplicateIndex, MarkdownElement, MigrationItem } from '@stackbilt/adf';
 
-/**
- * The items whose text is not in `seen` yet, the same text once; each is added
- * to `seen` (#448). Prose of several parts is judged whole: one part that is
- * there already, such as a heading "Examples", does not drop out of the rest (#529).
- */
-export function unseen(items: MigrationItem[], seen: Set<string>): MigrationItem[] {
-  return items.filter(item => {
-    const keys = itemsForAdf(item).map(exactDuplicateKey);
-    const whole = exactDuplicateKey(formatItemForAdf(item));
-    if (seen.has(whole) || keys.every(k => seen.has(k))) return false;
-    for (const k of [whole, ...keys]) seen.add(k);
+/** The items whose text is not in `seen` yet, the same text once; each is added to `seen` (#448). */
+export function unseen(items: MigrationItem[], seen: DuplicateIndex): MigrationItem[] {
+  return items.filter(({ element, classification }) => {
+    if (seen.has(element, classification.targetSection)) return false;
+    seen.addElement(element, classification.targetSection);
     return true;
   });
 }
@@ -33,21 +27,14 @@ export function codeBlockItem(el: MarkdownElement): string {
 }
 
 /**
- * A moved item as adf tidy and adf migrate write it into a module: a code
- * block whole, between its own fences (#198, #487); anything else as it is.
- * One copy for both commands, so they cannot drift apart again (#487).
+ * The .adf list items of a moved item, as adf tidy and adf migrate write them:
+ * a code block whole, between its own fences (#198, #487); prose of several lines
+ * as one item for each of its parts (#529); anything else as it is. One copy for
+ * both commands, so they cannot drift apart again (#487).
  */
-export function formatItemForAdf(item: MigrationItem): string {
-  const el = item.element;
-  return el.type === 'code-block' ? codeBlockItem(el) : el.content;
-}
-
-/**
- * The .adf list items of a moved item: prose of several lines is one for each of
- * its parts, so that the section still reads back as a list (#529).
- */
-export function itemsForAdf(item: MigrationItem): string[] {
-  return item.element.parts ?? [formatItemForAdf(item)];
+export function itemsForAdf({ element }: MigrationItem): string[] {
+  if (element.type === 'code-block') return [codeBlockItem(element)];
+  return element.type === 'prose' ? proseItems(element) : [element.content];
 }
 
 /**

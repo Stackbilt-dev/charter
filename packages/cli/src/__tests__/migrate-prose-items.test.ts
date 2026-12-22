@@ -52,6 +52,27 @@ const COMMANDS = {
   },
 };
 
+describe('counts match what is written (#529)', () => {
+  const paragraphs = (n: number): string => Array.from({ length: n }, (_, i) => `Paragraph ${i}.`).join('\n\n');
+  const json = (): { moduleWarnings?: unknown } => JSON.parse(vi.mocked(console.log).mock.calls.at(-1)!.join(' '));
+
+  it('adf tidy --dry-run gives the size warning the real run gives', async () => {
+    fs.writeFileSync('CLAUDE.md', `${POINTER_CLAUDE_MD}\n## Notes\n\n${paragraphs(25)}\n`);
+    await adfTidyCommand(options, ['--source', 'CLAUDE.md', '--dry-run']);
+    const planned = json().moduleWarnings;
+    expect(planned).toEqual([{ module: 'core.adf', section: 'CONTEXT', itemCount: 26 }]);
+    expect(fs.readFileSync('.ai/core.adf', 'utf-8')).toBe(CORE);
+    await adfTidyCommand(options, ['--source', 'CLAUDE.md']);
+    expect(json().moduleWarnings).toEqual(planned);
+  });
+
+  it('adf migrate --dry-run counts the items it would write', async () => {
+    fs.writeFileSync('CLAUDE.md', `# Project\n\n${NOTES}`);
+    await adfMigrateCommand(options, ['--source', 'CLAUDE.md', '--dry-run']);
+    expect(vi.mocked(console.log).mock.calls.flat().join('\n')).toContain('+6 CONTEXT');
+  });
+});
+
 describe.each(Object.entries(COMMANDS))('adf %s writes prose as one-line items (#529)', (_name, run) => {
   it('keeps CONTEXT a list, one item for each heading, paragraph and * item', async () => {
     await run(NOTES);
@@ -78,9 +99,33 @@ describe.each(Object.entries(COMMANDS))('adf %s writes prose as one-line items (
   });
 
   it('keeps the layout of indented code, which one line cannot hold', async () => {
-    await run('## Notes\n\nIntro\nwrapped.\n\n    if x:\n        run\n');
+    const body = '## Notes\n\nIntro\nwrapped.\n\n    services:\n      web: x\n\n    volumes:\n      db: y\n';
+    await run(body);
     const text = fs.readFileSync('.ai/core.adf', 'utf-8');
-    expect(text).toContain('- Intro wrapped.\n');
-    expect(text).toMatch(/if x:\n +run\n/);
+    expect(text.replace(/ +$/gm, '')).toContain('  - Intro wrapped.\n  - services:\n      web: x\n\n    volumes:\n      db: y\n');
+    await run(body);
+    expect(fs.readFileSync('.ai/core.adf', 'utf-8')).toBe(text);
+  });
+
+  const RULE = 'NEVER push to main';
+  it.each([
+    ['a heading with text', `### ${RULE}\nIt breaks the deploy.\n`],
+    ['a heading over code', `### ${RULE}\n\n\`\`\`sh\nmake\n\`\`\`\n`],
+    ['a paragraph', `${RULE}\n\nSee the runbook.\n`],
+  ])('keeps a rule that repeats %s, in one run or two', async (_what, prose) => {
+    const rules = () => parseAdf(fs.readFileSync('.ai/core.adf', 'utf-8')).sections.find(s => s.key === 'CONSTRAINTS')?.content;
+    await run(`## Rules\n\n${prose}\n- ${RULE}\n`);
+    expect(rules()).toEqual({ type: 'list', items: [RULE] });
+    fs.writeFileSync('.ai/core.adf', CORE);
+    await run(`## Rules\n\n${prose}`);
+    await run(`## Rules\n\n- ${RULE}\n`);
+    expect(rules()).toEqual({ type: 'list', items: [RULE] });
+    await run(`## Rules\n\n- ${RULE}\n`);
+    expect(rules()).toEqual({ type: 'list', items: [RULE] });
+  });
+
+  it('keeps a heading over code that repeats one with text', async () => {
+    await run('## A\n\n### Examples\nRun these first.\n\n## B\n\n### Examples\n\n```sh\nmake demo\n```\n');
+    expect(fs.readFileSync('.ai/core.adf', 'utf-8')).toContain('  - Examples\n  - Run these first.\n  - Examples\n  - ```sh\n');
   });
 });
