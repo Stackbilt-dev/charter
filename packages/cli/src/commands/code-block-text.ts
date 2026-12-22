@@ -1,15 +1,7 @@
-/** Writing a parsed markdown code block back out, for adf tidy and adf migrate (#448). */
+/** Writing parsed markdown back out, for adf tidy and adf migrate (#448). */
 
-import { exactDuplicateKey } from '@stackbilt/adf';
+import { proseItems } from '@stackbilt/adf';
 import type { MarkdownElement, MigrationItem } from '@stackbilt/adf';
-
-/** The texts not in `seen` yet, the same text once; each is added to `seen` (#448). */
-export function unseen(texts: string[], seen: Set<string>): string[] {
-  return texts.filter(text => {
-    const key = exactDuplicateKey(text);
-    return !seen.has(key) && seen.add(key).size > 0;
-  });
-}
 
 /** The whole block between the fences it came with, so its own text cannot close it early. */
 export function fencedCodeBlock(el: MarkdownElement): string {
@@ -26,13 +18,14 @@ export function codeBlockItem(el: MarkdownElement): string {
 }
 
 /**
- * A moved item as adf tidy and adf migrate write it into a module: a code
- * block whole, between its own fences (#198, #487); anything else as it is.
- * One copy for both commands, so they cannot drift apart again (#487).
+ * The .adf list items of a moved item, as adf tidy and adf migrate write them:
+ * a code block whole, between its own fences (#198, #487); prose of several lines
+ * as one item for each of its parts (#529); anything else as it is. One copy for
+ * both commands, so they cannot drift apart again (#487).
  */
-export function formatItemForAdf(item: MigrationItem): string {
-  const el = item.element;
-  return el.type === 'code-block' ? codeBlockItem(el) : el.content;
+export function itemsForAdf({ element }: MigrationItem): string[] {
+  if (element.type === 'code-block') return [codeBlockItem(element)];
+  return element.type === 'prose' ? proseItems(element) : [element.content];
 }
 
 /**

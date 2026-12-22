@@ -15,19 +15,19 @@ import {
   applyPatches,
   parseManifest,
   parseMarkdownSections,
-  exactDuplicateKey,
   buildMigrationPlan,
   stripCharterSentinels,
   codeFenceMask,
   findCodeFences,
   COMPILE_BANNER_MARKER,
+  DuplicateIndex,
 } from '@stackbilt/adf';
 import type { AdfDocument, PatchOperation, MigrationItem, TriggerMap } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag, getFlagValues } from '../flags';
 import { POINTER_MARKERS } from './adf';
-import { formatItemForAdf, stayItemText, unseen } from './code-block-text';
+import { itemsForAdf, stayItemText } from './code-block-text';
 import { editedSessionStart, pointerTemplateFor } from './pointer-templates';
 import { splitPreflightBlock, withEditedBlocks, withoutPristineBlocks } from './preflight-block';
 import { discoverAgentConfigFiles, fileIdentity } from './adf-migrate';
@@ -301,11 +301,11 @@ export async function adfTidyCommand(options: CLIOptions, args: string[]): Promi
   }
 
   // Apply accumulated changes to ADF modules, then restore the thin pointers (if not dry-run)
+  const seen = new DuplicateIndex();
   if (!dryRun) {
-    const seen = new Set<string>();
     for (const [module, sectionGroups] of Object.entries(allModuleGroups)) {
       const modulePath = path.join(aiDir, module);
-      applyMigrationToModule(modulePath, sectionGroups, seen);
+      fs.writeFileSync(modulePath, formatAdf(migratedModule(modulePath, sectionGroups, seen)));
     }
     for (const restore of restores) restore();
   }
@@ -314,10 +314,12 @@ export async function adfTidyCommand(options: CLIOptions, args: string[]): Promi
   const modulesModified = Object.keys(allModuleGroups);
 
   // Check module health — warn when sections grow past the threshold.
-  // In dry-run mode project counts (current + incoming); otherwise read written files.
-  const moduleWarnings: ModuleSizeWarning[] = dryRun
-    ? projectModuleWarnings(aiDir, allModuleGroups)
-    : scanModuleWarnings(aiDir, modulesModified);
+  // A dry run reads the text the real run would write, so both warn alike (#529).
+  const moduleWarnings = scanModuleWarnings(modulesModified, module => {
+    const modulePath = path.join(aiDir, module);
+    if (dryRun) return formatAdf(migratedModule(modulePath, allModuleGroups[module], seen));
+    return fs.existsSync(modulePath) ? fs.readFileSync(modulePath, 'utf-8') : null;
+  });
 
   // Collect per-item routing trace when --verbose, in JSON mode, or in dry-run
   // (dry-run always shows the plan so users can review before applying — #198)
@@ -585,11 +587,12 @@ function groupByModule(
   return result;
 }
 
-function applyMigrationToModule(
+/** The module at `modulePath` with the items added; writes nothing. */
+function migratedModule(
   modulePath: string,
   sectionGroups: Record<string, MigrationItem[]>,
-  seen: Set<string>,
-): void {
+  seen: DuplicateIndex,
+): AdfDocument {
   let doc: AdfDocument;
   if (fs.existsSync(modulePath)) {
     doc = parseAdf(fs.readFileSync(modulePath, 'utf-8'));
@@ -605,7 +608,8 @@ function applyMigrationToModule(
       ? 'load-bearing' as const
       : 'advisory' as const;
     // One copy a run of the same text, from any vendor file, section or module
-    const newItems = unseen(items.map(i => formatItemForAdf(i)), seen);
+    const fresh = seen.takeNew(items);
+    const newItems = fresh.flatMap(itemsForAdf);
 
     if (!existingSection) {
       ops.push({
@@ -623,11 +627,8 @@ function applyMigrationToModule(
       });
     } else {
       // Dedup against existing content: only the same text, never a near-duplicate (#448)
-      const content = existingSection.content;
-      const existing = new Set(content.type === 'list' ? content.items.map(exactDuplicateKey) : []);
-      for (const formatted of newItems) {
-        if (!existing.has(exactDuplicateKey(formatted))) ops.push({ op: 'ADD_BULLET', section: sectionKey, value: formatted });
-      }
+      const existing = new DuplicateIndex([existingSection]);
+      for (const value of existing.takeNew(fresh).flatMap(itemsForAdf)) ops.push({ op: 'ADD_BULLET', section: sectionKey, value });
     }
   }
 
@@ -645,7 +646,7 @@ function applyMigrationToModule(
     }
   }
 
-  fs.writeFileSync(modulePath, formatAdf(doc));
+  return doc;
 }
 
 
@@ -762,15 +763,16 @@ function loadAllAdfModules(aiDir: string): AdfDocument | undefined {
 }
 
 /**
- * Scan written modules post-apply for sections that exceed the warning threshold.
+ * The sections of the modules that exceed the warning threshold. `read` gives a
+ * module's text, or null when there is none.
  */
-function scanModuleWarnings(aiDir: string, modules: string[]): ModuleSizeWarning[] {
+function scanModuleWarnings(modules: string[], read: (module: string) => string | null): ModuleSizeWarning[] {
   const warnings: ModuleSizeWarning[] = [];
   for (const mod of modules) {
-    const p = path.join(aiDir, mod);
-    if (!fs.existsSync(p)) continue;
     try {
-      const doc = parseAdf(fs.readFileSync(p, 'utf-8'));
+      const text = read(mod);
+      if (text === null) continue;
+      const doc = parseAdf(text);
       for (const section of doc.sections) {
         if (section.content.type !== 'list') continue;
         const count = section.content.items.length;
@@ -779,37 +781,6 @@ function scanModuleWarnings(aiDir: string, modules: string[]): ModuleSizeWarning
         }
       }
     } catch { /* skip unparseable */ }
-  }
-  return warnings;
-}
-
-/**
- * Project module sizes in dry-run mode: current items + incoming items per section.
- */
-function projectModuleWarnings(
-  aiDir: string,
-  allModuleGroups: Record<string, Record<string, MigrationItem[]>>,
-): ModuleSizeWarning[] {
-  const warnings: ModuleSizeWarning[] = [];
-  for (const [mod, sectionGroups] of Object.entries(allModuleGroups)) {
-    const p = path.join(aiDir, mod);
-    const currentCounts: Record<string, number> = {};
-    if (fs.existsSync(p)) {
-      try {
-        const doc = parseAdf(fs.readFileSync(p, 'utf-8'));
-        for (const section of doc.sections) {
-          if (section.content.type === 'list') {
-            currentCounts[section.key] = section.content.items.length;
-          }
-        }
-      } catch { /* skip */ }
-    }
-    for (const [sectionKey, items] of Object.entries(sectionGroups)) {
-      const projected = (currentCounts[sectionKey] ?? 0) + items.length;
-      if (projected >= SECTION_SIZE_WARN_THRESHOLD) {
-        warnings.push({ module: mod, section: sectionKey, itemCount: projected });
-      }
-    }
   }
   return warnings;
 }

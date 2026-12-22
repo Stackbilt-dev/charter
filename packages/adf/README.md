@@ -207,7 +207,7 @@ Count sections by weight category (`load-bearing`, `advisory`, unweighted). Usef
 
 ### `parseMarkdownSections(input: string): MarkdownSection[]`
 
-Parse a markdown string into structured sections. Splits on `## ` (H2) headings; content before the first H2 becomes a preamble section. Within each section, sub-elements are classified as rules (with imperative/advisory/neutral strength detection), code blocks (with language tag), table rows, or prose.
+Parse a markdown string into structured sections. Splits on `## ` (H2) headings; content before the first H2 becomes a preamble section. Within each section, sub-elements are classified as rules (with imperative/advisory/neutral strength detection), code blocks (with language tag), table rows, or prose. A prose element of more than one line also has `parts`: its text split where markdown splits it (headings, paragraphs, list items, hard line breaks), each on one line. Only indented code is one part of several lines, with its blank lines and nesting but without the indent its lines share. `role` marks a heading directly over a deeper one (`parent`) and the later lines of a list item (`wrapped`). `proseItems(element)` gives the parts as `.adf` list items.
 
 ### `classifyElement(element: MarkdownElement, heading: string): ClassificationResult`
 
@@ -215,7 +215,7 @@ Classify a single markdown element into an ADF routing decision. Returns STAY (e
 
 ### `buildMigrationPlan(sections: MarkdownSection[], existingAdf?: AdfDocument): MigrationPlan`
 
-Build a complete migration plan from parsed markdown sections. If `existingAdf` is provided, an item the document already holds as the same text (see `exactDuplicateKey`) is marked STAY with reason `Already exists in ADF (deduplicated)`. A code block matches its fenced form, and items inside a text section are found too. Before 3.0.0 this used Jaccard similarity (`isDuplicateItem`), which also skipped near-duplicates such as a command that differs by one flag. Returns classified items, STAY/MIGRATE split, target modules, and summary counts.
+Build a complete migration plan from parsed markdown sections. If `existingAdf` is provided, an item the document already holds as the same text (see `exactDuplicateKey`) is marked STAY with reason `Already exists in ADF (deduplicated)`. A code block matches its fenced form, and items inside a text section are found too. Prose is there when one section holds all of its `parts` in order, text only together with the code or table directly after it, and text in `CONTEXT` never counts against a rule bound for another section (see `DuplicateIndex`, which needs the item objects of the plan itself, not copies). Before 3.0.0 this used Jaccard similarity (`isDuplicateItem`), which also skipped near-duplicates such as a command that differs by one flag. Returns classified items, STAY/MIGRATE split, target modules, and summary counts.
 
 ### `isDuplicateItem(existing: string, candidate: string): boolean`
 

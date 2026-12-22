@@ -48,7 +48,7 @@ import {
   manifestForPreset,
 } from './adf';
 import { loadPatterns } from '../config';
-import { parseAdf, parseManifest, TARGET_FILENAMES } from '@stackbilt/adf';
+import { DuplicateIndex, parseAdf, parseManifest, TARGET_FILENAMES } from '@stackbilt/adf';
 import type { CompileTarget } from '@stackbilt/adf';
 import { discoverAgentConfigFiles, fileIdentity, migrateSource, updateModuleIndex } from './adf-migrate';
 import { inferVendorMode, recordedModeOf, recordWrittenVendorModes, resolveVendorMode } from './adf-vendor';
@@ -1346,7 +1346,7 @@ function runMigratePhase(
     }
 
     // Auto-migrate with --yes; dedupe keeps one copy a run, across every source (#448)
-    const seen = new Set<string>();
+    const seen = new DuplicateIndex();
     const results: SourceMigrationResult[] = [];
     for (const source of sources) {
       const result = migrateSource(source, aiDir, 'dedupe', false, false, false, options, true, seen);

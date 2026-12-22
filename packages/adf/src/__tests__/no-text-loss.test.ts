@@ -316,7 +316,7 @@ describe('buildMigrationPlan drops only exact duplicates', () => {
   });
 
   it('finds an item inside a text section, but not a code line that only looks like one', () => {
-    const doc = parseAdf('ADF: 0.1\n\n\u{1F4CB} CONTEXT:\n  ```md\n  - Second\n  - Third\n  ```\n  - First\n');
+    const doc = parseAdf('ADF: 0.1\n\n\u{26A0}\u{FE0F} CONSTRAINTS:\n  ```md\n  - Second\n  - Third\n  ```\n  - First\n');
     expect(doc.sections[0].content.type).toBe('text');
     const p = buildMigrationPlan([{ heading: 'Notes', elements: [rule('First'), rule('Second'), code('- Second\n- Third', 'md')] }], doc);
     expect(p.items.map(i => i.classification.decision)).toEqual(['STAY', 'MIGRATE', 'STAY']);
@@ -411,7 +411,7 @@ describe('markdown headings and list items stay linear (#488)', () => {
       { type: 'rule', content: 'keep inner' },
       { type: 'prose', content: 'CR text' },
     ]);
-    expect(elements('## A\n### Deploy\rnotes\n')).toEqual([{ type: 'prose', content: 'Deploy\nnotes' }]);
+    expect(elements('## A\n### Deploy\rnotes\n')).toEqual([{ type: 'prose', content: 'Deploy\nnotes', parts: ['Deploy', 'notes'] }]);
     expect(elements('## A\n- a\r\n- b\r\r\n1. c\r\n')).toMatchObject([
       { type: 'rule', content: 'a' },
       { type: 'rule', content: 'b' },

@@ -15,15 +15,14 @@ import {
   applyPatches,
   parseManifest,
   parseMarkdownSections,
-  classifyElement,
-  sectionItemKeys,
   buildMigrationPlan,
+  DuplicateIndex,
 } from '@stackbilt/adf';
 import type { AdfDocument, PatchOperation, MigrationItem, MigrationPlan, TriggerMap } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
-import { formatItemForAdf, stayItemText, unseen } from './code-block-text';
+import { itemsForAdf, stayItemText } from './code-block-text';
 import { POINTER_CLAUDE_MD_HYBRID, pointerTemplateFor } from './pointer-templates';
 import { withoutPreflightLines } from './preflight-block';
 import {
@@ -136,7 +135,7 @@ export async function adfMigrateCommand(options: CLIOptions, args: string[]): Pr
 
   const results: SourceMigrationResult[] = [];
   const plannedModules = new Set<string>();
-  const seen = new Set<string>(); // dedupe: one copy a run, across every source (#448)
+  const seen = new DuplicateIndex(); // dedupe: one copy a run, across every source (#448)
 
   for (const source of sources) {
     if (leftAlone.has(source)) {
@@ -254,7 +253,7 @@ export function migrateSource(
   keepSummary: boolean,
   options: CLIOptions,
   coexist: boolean = true,
-  seen: Set<string> = new Set(),
+  seen: DuplicateIndex = new DuplicateIndex(),
 ): SourceMigrationResult {
   const fullPath = path.resolve(sourcePath);
   if (!fs.existsSync(fullPath)) {
@@ -323,10 +322,18 @@ export function migrateSource(
   // Group migrate items by target module and section
   const moduleGroups = groupByModule(plan.migrateItems);
 
+  // Counted as the merge below will write them. A dry run writes nothing, so what
+  // it counts has to stay in `seen` for the next source (#529).
+  const counted = dryRun ? seen : seen.copy();
+  const written: MigrationItem[] = [];
   for (const [module, sectionGroups] of Object.entries(moduleGroups)) {
-    const counts = Object.entries(sectionGroups).map(
-      ([sec, items]) => `${items.length} ${sec}`
-    );
+    if (mergeStrategy === 'dedupe') counted.addSections(moduleSections(path.join(aiDir, module)));
+    const counts = Object.entries(sectionGroups).map(([sec, items]) => {
+      const fresh = mergeStrategy === 'dedupe' ? counted.takeNew(items) : items;
+      written.push(...fresh);
+      return { sec, count: fresh.flatMap(itemsForAdf).length };
+    }).filter(({ count }) => count > 0).map(({ sec, count }) => `${count} ${sec}`);
+    if (counts.length === 0) continue;
     actions.push({
       type: 'MERGE',
       target: path.join(aiDir, module),
@@ -400,7 +407,7 @@ export function migrateSource(
       registration = register();
 
       // Write pointer with retained STAY items (and optional architecture summary)
-      writePointerWithRetained(fullPath, sourcePath, plan.stayItems, keepSummary ? plan : undefined, coexist, aiDir);
+      writePointerWithRetained(fullPath, sourcePath, plan.stayItems, keepSummary ? { ...plan, migrateItems: written } : undefined, coexist, aiDir);
       pointerWritten = true;
       recordWrittenVendorModes(aiDir, [sourcePath], 'pointer', 'adf migrate', warn);
 
@@ -448,11 +455,20 @@ function groupByModule(
   return result;
 }
 
+/** The sections of a module, for counting: none when it is not there or does not parse. */
+function moduleSections(modulePath: string): AdfDocument['sections'] {
+  try {
+    return parseAdf(fs.readFileSync(modulePath, 'utf-8')).sections;
+  } catch {
+    return [];
+  }
+}
+
 function applyMigrationToModule(
   modulePath: string,
   sectionGroups: Record<string, MigrationItem[]>,
   mergeStrategy: 'append' | 'dedupe' | 'replace',
-  seen: Set<string>,
+  seen: DuplicateIndex,
 ): void {
   // Load or create module document
   let doc: AdfDocument;
@@ -464,7 +480,7 @@ function applyMigrationToModule(
 
   const ops: PatchOperation[] = [];
   // dedupe: what the module holds counts as seen, in a text section too (#448)
-  if (mergeStrategy === 'dedupe') for (const key of doc.sections.flatMap(sectionItemKeys)) seen.add(key);
+  if (mergeStrategy === 'dedupe') seen.addSections(doc.sections);
 
   for (const [sectionKey, items] of Object.entries(sectionGroups)) {
     const existingSection = doc.sections.find(s => s.key === sectionKey);
@@ -472,8 +488,7 @@ function applyMigrationToModule(
       ? 'load-bearing' as const
       : 'advisory' as const;
     // dedupe: one copy a run of the same text, from any section or module (#448)
-    const formattedItems = items.map(i => formatItemForAdf(i));
-    const newItems = mergeStrategy === 'dedupe' ? unseen(formattedItems, seen) : formattedItems;
+    const newItems = (mergeStrategy === 'dedupe' ? seen.takeNew(items) : items).flatMap(itemsForAdf);
 
     if (!existingSection) {
       // Add new section with all items as list
@@ -619,7 +634,7 @@ function buildArchitectureSummary(plan: MigrationPlan): string {
   for (const item of plan.migrateItems) {
     const mod = item.classification.targetModule;
     if (!moduleGroups.has(mod)) moduleGroups.set(mod, { CONSTRAINTS: 0, CONTEXT: 0, ADVISORY: 0 });
-    moduleGroups.get(mod)![item.classification.targetSection as 'CONSTRAINTS' | 'CONTEXT' | 'ADVISORY']++;
+    moduleGroups.get(mod)![item.classification.targetSection as 'CONSTRAINTS' | 'CONTEXT' | 'ADVISORY'] += itemsForAdf(item).length;
   }
   const today = new Date().toISOString().slice(0, 10);
   let summary = `\n## Architecture Summary\n> Auto-generated by \`charter adf migrate\` on ${today}.\n> Rules live in \`.ai/\` — do not duplicate them here.\n\n`;
@@ -698,10 +713,11 @@ function buildAuditReport(result: SourceMigrationResult): AuditReport {
       moduleMap.set(mod, { module: mod, constraints: 0, context: 0, advisory: 0, total: 0, potentialMisroutes: [] });
     }
     const entry = moduleMap.get(mod)!;
-    entry.total++;
-    if (item.classification.targetSection === 'CONSTRAINTS') entry.constraints++;
-    if (item.classification.targetSection === 'CONTEXT') entry.context++;
-    if (item.classification.targetSection === 'ADVISORY') entry.advisory++;
+    const count = itemsForAdf(item).length;
+    entry.total += count;
+    if (item.classification.targetSection === 'CONSTRAINTS') entry.constraints += count;
+    if (item.classification.targetSection === 'CONTEXT') entry.context += count;
+    if (item.classification.targetSection === 'ADVISORY') entry.advisory += count;
 
     // Flag potential misroutes: routed to core.adf but has non-zero scores for specialized modules
     if (mod === 'core.adf' && item.classification.routingTrace) {
