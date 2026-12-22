@@ -812,6 +812,8 @@ export interface RestoreResult {
   refusal: RestoreRefusal | null;
   /** Retained headings carrying the user's own content, carried over verbatim. */
   keptSections: string[];
+  /** On a compiled-differs refusal: sections that read as compiler output, so they would not be kept (#525). Else []. */
+  retainedSkipped: string[];
   remedy: string | null;
   /** Set iff refusal is write-failed: the file write itself failed (as compile --write's writeError). */
   writeError: string | null;
@@ -953,9 +955,9 @@ export function restoreVendorFile(aiDir: string, file: VendorFile, options: Rest
   const ev = r.evidence;
   const current = ev.exists ? readText(path.resolve(file)) : null;
   const handAuthored = ev.inferredMode === 'unmanaged' && (current ?? '').trim() !== '';
-  const refuse = (refusal: RestoreRefusal, remedy: string | null, line: string): RestoreResult => {
+  const refuse = (refusal: RestoreRefusal, remedy: string | null, line: string, retainedSkipped: string[] = []): RestoreResult => {
     print(line, true);
-    return { file, status: 'refused', refusal, keptSections: [], remedy, writeError: null };
+    return { file, status: 'refused', refusal, keptSections: [], retainedSkipped, remedy, writeError: null };
   };
   const migrateRemedy = `charter adf migrate --source ${file}`;
 
@@ -990,9 +992,9 @@ export function restoreVendorFile(aiDir: string, file: VendorFile, options: Rest
     const fresh = older !== null && compiledMatchesFresh(older, current, file, opts) ? older : render(preflightBlock());
     const composed = fresh === null ? null : composeCompiled(fresh, current, file, opts);
     if (fresh === null || composed === null || !compiledMatchesFresh(fresh, current, file, opts)) {
-      const note = willSkipNote(composed?.skipped ?? []);
+      const note = composed && willSkipNote(composed);
       return refuse('compiled-differs', `charter adf vendor set ${file} compiled`,
-        fill(MSG.restoreCompiledDiffers, { file, target: target ?? 'all' }) + (note ? `\n         ${note}` : ''));
+        fill(MSG.restoreCompiledDiffers, { file, target: target ?? 'all' }) + (note ? `\n         ${note}` : ''), composed?.skipped);
     }
     // A pointer keeps only retained sections; anything else in the block would
     // become bloat there, so it is refused rather than half-carried.
@@ -1022,11 +1024,11 @@ export function restoreVendorFile(aiDir: string, file: VendorFile, options: Rest
   }
   if (next === current) {
     print(fill(MSG.restoreUnchanged, { file }), false);
-    return { file, status: 'unchanged', refusal: null, keptSections, remedy: null, writeError: null };
+    return { file, status: 'unchanged', refusal: null, keptSections, retainedSkipped: [], remedy: null, writeError: null };
   }
   if (options.dryRun) {
     print(fill(MSG.restorePlanned, { file, kept }), false);
-    return { file, status: 'planned', refusal: null, keptSections, remedy: null, writeError: null };
+    return { file, status: 'planned', refusal: null, keptSections, retainedSkipped: [], remedy: null, writeError: null };
   }
 
   // Record before write (PR2 pattern). A recorded pointer needs no record write.
@@ -1066,7 +1068,7 @@ export function restoreVendorFile(aiDir: string, file: VendorFile, options: Rest
     return { ...refuse('write-failed', `charter adf vendor restore ${file}`, fill(MSG.restoreWriteFailed, { file, error, note })), writeError: error };
   }
   print(fill(MSG.restoreOk, { file, kept }), false);
-  return { file, status: 'restored', refusal: null, keptSections, remedy: null, writeError: null };
+  return { file, status: 'restored', refusal: null, keptSections, retainedSkipped: [], remedy: null, writeError: null };
 }
 
 function vendorRestore(options: CLIOptions, aiDir: string, rest: string[], dryRun: boolean): number {

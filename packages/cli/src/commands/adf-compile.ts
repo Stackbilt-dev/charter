@@ -47,7 +47,7 @@ import {
 import { countExtractable, readRetainedSections } from './adf-tidy';
 import { inferVendorMode, legacyKeyFor, MSG as VENDOR_MSG, readVendorRecord, recordedSpelling, recordVendorModes, resolveVendorMode } from './adf-vendor';
 import type { ModeSource, VendorFile, VendorMode } from './adf-vendor';
-import { composeCompiled, linesConvertWouldDrop, readAiModuleLines, RETAINED_END, RETAINED_MSG, RETAINED_START, willSkipNote } from './adf-retained';
+import { composeCompiled, linesConvertWouldDrop, readAiModuleLines, RETAINED_END, RETAINED_MSG, RETAINED_START, skippedWarnings, willSkipNote } from './adf-retained';
 import type { RetainedSource } from './adf-retained';
 import { preflightBlock, withoutPreflightLines } from './preflight-block';
 
@@ -468,7 +468,9 @@ function runWriteMode(
       row.remedy = ambiguousKeepRemedy(target, filename, headings);
       extraActions.set(filename, `charter adf compile --target ${target} --write${modeSuffix} --force`);
       if (!json) console.error(fill(MSG.refusedAmbiguous, { file: filename, headings, target, start: RETAINED_START, end: RETAINED_END }));
-      const note = willSkipNote(composed.skipped);
+      // Nothing is written; as on a --check row, these are what --write would leave out.
+      row.retainedSkipped = composed.skipped;
+      const note = willSkipNote(composed);
       if (note) warn(`${filename}: ${note}`);
       continue;
     }
@@ -543,7 +545,7 @@ function runWriteMode(
     row.retainedSections = composed.retainedSections;
     row.retainedSource = composed.retainedSource;
     row.retainedSkipped = [...composed.skipped, ...composed.ambiguous];
-    for (const heading of composed.skipped) warn(fill(RETAINED_MSG.skipped, { file: filename, heading }));
+    for (const w of skippedWarnings(composed, filename)) warn(w);
     for (const heading of composed.ambiguous) warn(fill(RETAINED_MSG.discarded, { file: filename, heading }));
     for (const heading of composed.collisions) warn(fill(MSG.collision, { file: filename, heading }));
     if (!json) {
@@ -750,7 +752,7 @@ function checkVendorTargets(
             : fill(MSG.checkStale, { file, aiDir: displayAiDir, target }));
         }
         row.retainedSkipped = composed.skipped;
-        const note = willSkipNote(composed.skipped);
+        const note = willSkipNote(composed);
         if (note) print(`          ${note}`);
       }
     } else if (ts.state === 'pointer') {

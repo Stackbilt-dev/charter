@@ -717,7 +717,7 @@ describe('adf vendor restore', () => {
     const text = await run(['vendor', 'restore', 'CLAUDE.md']);
     expect(text.code).toBe(1);
     expect(text.err).toContain('  [warn] CLAUDE.md is compiled (recorded); restore writes a pointer. Record that intent first: charter adf vendor set CLAUDE.md pointer');
-    expect((await restore('AGENTS.md')).json).toEqual({ file: 'AGENTS.md', status: 'refused', refusal: 'mode-not-pointer', keptSections: [], remedy: 'charter adf vendor set AGENTS.md pointer', writeError: null });
+    expect((await restore('AGENTS.md')).json).toEqual({ file: 'AGENTS.md', status: 'refused', refusal: 'mode-not-pointer', keptSections: [], retainedSkipped: [], remedy: 'charter adf vendor set AGENTS.md pointer', writeError: null });
     expect((await restore('GEMINI.md')).json.refusal).toBe('mode-not-pointer');
     expect(snapshot()).toEqual(before);
   });
@@ -793,7 +793,7 @@ describe('adf vendor restore', () => {
     scaffold();
     const r = await restore('GEMINI.md');
     expect(r.code).toBe(0);
-    expect(r.json).toEqual({ file: 'GEMINI.md', status: 'restored', refusal: null, keptSections: [], remedy: null, writeError: null });
+    expect(r.json).toEqual({ file: 'GEMINI.md', status: 'restored', refusal: null, keptSections: [], retainedSkipped: [], remedy: null, writeError: null });
     expect(read('GEMINI.md')).toBe(POINTER_GEMINI_MD);
     expect(manifestText()).toBe(vendors('GEMINI.md: pointer'));
   });

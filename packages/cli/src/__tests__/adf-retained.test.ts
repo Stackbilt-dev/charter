@@ -236,6 +236,41 @@ describe('composeCompiled', () => {
     expect(composeCompiled(fresh, `${fresh}\n${rendered}\n`, 'CLAUDE.md').skipped).toEqual([]);
   });
 
+  // FRESH with a section before the module index, where the compiler writes it.
+  const withSection = (text: string): string => FRESH.replace('<!-- agents-modules -->', () => `${text}\n\n<!-- agents-modules -->`);
+
+  it.each(['DEPLOY PROTOCOL', 'PROTOCOL'])('reports the user\'s ## %s after the module index or the block when .ai/ later gains that key (#525)', (key) => {
+    const mine = `## ${key}\n\n- mine`;
+    const fresh = withSection(`## ${key}\n\n- see runbook`);
+    expect(composeCompiled(fresh, `${FRESH}\n${mine}\n`, 'CLAUDE.md').skipped).toEqual([`## ${key}`]);
+    expect(composeCompiled(fresh, `${FRESH}\n${block(ENV)}\n${mine}\n`, 'CLAUDE.md').skipped).toEqual([`## ${key}`]);
+    // It takes no slot from the rendered copy, whose own text has changed.
+    const stale = withSection(`## ${key}\n\n- old runbook`);
+    expect(composeCompiled(fresh, `${stale}\n${mine}\n`, 'CLAUDE.md').skipped).toEqual([`## ${key}`]);
+  });
+
+  it('cannot tell the user\'s section among the rendered ones from a changed one, so says nothing (#525, documented)', () => {
+    const noIndex = FRESH.slice(0, FRESH.indexOf('<!-- agents-modules -->'));
+    const c = composeCompiled(`${noIndex}## DEPLOY PROTOCOL\n\n- see runbook\n`, `${noIndex}## DEPLOY PROTOCOL\n\n- mine or old\n`, 'CLAUDE.md');
+    expect(c.skipped).toEqual([]);
+  });
+
+  it('reads a module index fence quoted in .ai/ text as text, not as the end of the render (#525)', () => {
+    const quoted = `${FRESH.slice(0, FRESH.indexOf('<!-- agents-modules -->'))}## NOTES\n\n<!-- /agents-modules -->\n\n`;
+    const c = composeCompiled(`${quoted}## SESSION NOTES\n\n- new\n`, `${quoted}## SESSION NOTES\n\n- old\n`, 'CLAUDE.md');
+    expect(c.skipped).toEqual([]);
+  });
+
+  it.each(['RELEASE NOTES', 'STATE'])('carries ## Environment after the second rendered copy of ## %s (#525)', (key) => {
+    const noIndex = FRESH.slice(0, FRESH.indexOf('<!-- agents-modules -->'));
+    for (const [a, b] of [['- one', '- two'], ['- one', '- one\n- two'], ['- one\n- two', '- one']]) {
+      const fresh = `${noIndex}## ${key}\n\n${a}\n\n## ${key}\n\n${b}\n`;
+      const c = composeCompiled(fresh, `${fresh}\n${ENV}\n`, 'CLAUDE.md');
+      expect(c.ambiguous).toEqual([]);
+      expect(c.output).toBe(`${fresh.trimEnd()}\n\n${block(ENV)}`);
+    }
+  });
+
   it('names the heading the render does not have when copies differ in weight (#525)', () => {
     const fresh = `${FRESH}\n## SESSION NOTES _(advisory)_\n\n- new\n`;
     const c = composeCompiled(fresh, `${FRESH}\n## SESSION NOTES\n\n- mine\n\n## SESSION NOTES _(advisory)_\n\n- old\n`, 'CLAUDE.md');
@@ -602,7 +637,7 @@ describe('the untouched ## Environment placeholder is never carried (#364)', () 
 // 4. vendor restore (K2, K3)
 // ============================================================================
 
-interface RestoreJson { status: string; refusal: string | null; keptSections: string[] }
+interface RestoreJson { status: string; refusal: string | null; keptSections: string[]; retainedSkipped: string[] }
 
 describe('adf vendor restore of a compiled file with a retained block', () => {
   it('restores the pointer and carries the block sections into it', async () => {
@@ -738,7 +773,7 @@ describe('rendered .ai/ text is never carried as the user\'s (review item 1)', (
     expect(again.err).not.toContain('was not carried');
   });
 
-  const WILL_SKIP = '## DEPLOY PROTOCOL will not be kept: it looks like compiler output from .ai/. If it is yours, first move it into the retained block';
+  const WILL_SKIP = `## DEPLOY PROTOCOL will not be kept: it looks like compiler output from .ai/. If it is yours, first move it into the retained block (between ${RETAINED_START} and ${RETAINED_END}).`;
 
   it('--check names a section --write will leave out, in text and JSON; moved into the block, it is kept (#525)', async () => {
     scaffold();
@@ -769,9 +804,41 @@ describe('rendered .ai/ text is never carried as the user\'s (review item 1)', (
     expect(json.json.targets[0]).toMatchObject({ staleReason: 'retained-ambiguous', retainedSkipped: ['## DEPLOY PROTOCOL'] });
     const write = await run(['compile', '--target', 'claude', '--write']);
     expect(write.code).toBe(1);
+    const writeJson = await runJson<SkipJson>(['compile', '--target', 'claude', '--write']);
+    expect(writeJson.json.targets[0]).toMatchObject({ status: 'refused-ambiguous', retainedSkipped: ['## DEPLOY PROTOCOL'], retainedAmbiguous: ['## Environment'] });
     expect(write.err).toContain('## Environment sit(s) inside a section');
     expect(write.err).toContain(WILL_SKIP);
     expect(read('CLAUDE.md')).toBe(file);
+  });
+
+  it('with a block already there, points at that block; a second pair of markers does not keep the section (#525)', async () => {
+    scaffold();
+    await run(['compile', '--target', 'claude', '--write', '--mode', 'compiled']);
+    fs.writeFileSync('CLAUDE.md', `${read('CLAUDE.md')}\n${ENV}\n`);
+    await run(['compile', '--target', 'claude', '--write']);
+    const one = read('CLAUDE.md');
+    const mine = '## DEPLOY PROTOCOL\n- my-steps-525';
+    fs.writeFileSync('CLAUDE.md', `${one}\n${RETAINED_START}\n${mine}\n${RETAINED_END}\n`);
+    const check = await run(['compile', '--target', 'claude', '--check']);
+    expect(check.out).toContain('If it is yours, first move it into the file\'s first retained block.');
+    const write = await run(['compile', '--target', 'claude', '--write']);
+    expect(write.err).toContain('If it is yours, move it into the file\'s first retained block.');
+    expect(read('CLAUDE.md')).toBe(one);
+    fs.writeFileSync('CLAUDE.md', one.replace(RETAINED_END, () => `\n${mine}\n${RETAINED_END}`));
+    expect((await run(['compile', '--target', 'claude', '--check'])).code).toBe(0);
+  });
+
+  it('names each heading once, and words the message for one or several (#525)', async () => {
+    scaffold();
+    await run(['compile', '--target', 'claude', '--write', '--mode', 'compiled']);
+    fs.writeFileSync('CLAUDE.md', `${read('CLAUDE.md')}\n## DEPLOY PROTOCOL\n- a\n\n## DEPLOY PROTOCOL\n- b\n\n## SESSION NOTES\n- c\n`);
+    const check = await runJson<CheckJson>(['compile', '--target', 'claude', '--check']);
+    expect(check.json.targets[0].retainedSkipped).toEqual(['## DEPLOY PROTOCOL', '## SESSION NOTES']);
+    expect((await run(['compile', '--target', 'claude', '--check'])).out)
+      .toContain('## DEPLOY PROTOCOL, ## SESSION NOTES will not be kept: they look like compiler output from .ai/. If they are yours, first move them into the retained block');
+    const write = await runJson<SkipJson>(['compile', '--target', 'claude', '--write']);
+    expect(write.json.targets[0].retainedSkipped).toEqual(['## DEPLOY PROTOCOL', '## SESSION NOTES']);
+    expect(write.err.split('## DEPLOY PROTOCOL was not carried')).toHaveLength(2);
   });
 
   it('vendor restore refuses over an all-caps retained section outside the block, and names it (#525)', async () => {
@@ -784,6 +851,8 @@ describe('rendered .ai/ text is never carried as the user\'s (review item 1)', (
     const r = await run(['vendor', 'restore', 'CLAUDE.md']);
     expect(r.code).toBe(1);
     expect(r.out + r.err).toContain(WILL_SKIP);
+    const refused = await run(['vendor', 'restore', 'CLAUDE.md', '--format', 'json'], JSON_OPTS);
+    expect(JSON.parse(refused.out) as RestoreJson).toMatchObject({ status: 'refused', refusal: 'compiled-differs', retainedSkipped: ['## DEPLOY PROTOCOL'] });
     expect(read('CLAUDE.md')).toContain('my-steps-525');
     fs.writeFileSync('CLAUDE.md', `${render}\n${RETAINED_START}\n${mine}\n${RETAINED_END}\n`);
     expect((await run(['vendor', 'restore', 'CLAUDE.md'])).code).toBe(0);
