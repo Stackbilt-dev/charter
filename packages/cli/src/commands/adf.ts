@@ -905,7 +905,7 @@ function printHelp(): void {
   console.log('      Replaces originals with thin pointers that retain environment-specific rules.');
   console.log('      --dry-run: preview migration plan without writing files');
   console.log('      --source: migrate a single file instead of scanning all agent configs');
-  console.log('      --no-backup: skip creating .pre-adf-migrate.bak backups');
+  console.log('      --no-backup: skip the backups (.pre-adf-migrate.bak; with replace, .ai/.backup/)');
   console.log('      --merge-strategy: append (always add), dedupe (skip duplicates, default), replace (overwrite the sections it writes to)');
   console.log('');
   console.log('    charter adf tidy [--dry-run] [--source <file>]... [--print-paths] [--ai-dir <dir>] [--ci]');
