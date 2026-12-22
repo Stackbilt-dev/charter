@@ -16,13 +16,14 @@ import {
   parseManifest,
   parseMarkdownSections,
   buildMigrationPlan,
-  DuplicateIndex,
 } from '@stackbilt/adf';
 import type { AdfDocument, PatchOperation, MigrationItem, MigrationPlan, TriggerMap } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import { itemsForAdf, stayItemText } from './code-block-text';
+import { mergeSection, newMergeRun, replacedNote } from './migrate-merge';
+import type { MergeRun, MergeStrategy } from './migrate-merge';
 import { POINTER_CLAUDE_MD_HYBRID, pointerTemplateFor } from './pointer-templates';
 import { withoutPreflightLines } from './preflight-block';
 import {
@@ -109,7 +110,7 @@ export async function adfMigrateCommand(options: CLIOptions, args: string[]): Pr
   const replaceMode = args.includes('--replace');
   const coexist = !replaceMode; // default: coexist; opt-out with --replace
   const sourceFile = getFlag(args, '--source');
-  const mergeStrategy = (getFlag(args, '--merge-strategy') || 'dedupe') as 'append' | 'dedupe' | 'replace';
+  const mergeStrategy = (getFlag(args, '--merge-strategy') || 'dedupe') as MergeStrategy;
   const aiDir = getFlag(args, '--ai-dir') || '.ai';
 
   if (!['append', 'dedupe', 'replace'].includes(mergeStrategy)) {
@@ -135,7 +136,7 @@ export async function adfMigrateCommand(options: CLIOptions, args: string[]): Pr
 
   const results: SourceMigrationResult[] = [];
   const plannedModules = new Set<string>();
-  const seen = new DuplicateIndex(); // dedupe: one copy a run, across every source (#448)
+  const run = newMergeRun();
 
   for (const source of sources) {
     if (leftAlone.has(source)) {
@@ -144,7 +145,7 @@ export async function adfMigrateCommand(options: CLIOptions, args: string[]): Pr
       results.push({ source, skipped: true, skipReason: detail, lineCount, sectionCount: 0, actions: [{ type: 'SKIP', target: source, detail }], registrations: [] });
       continue;
     }
-    const result = migrateSource(source, aiDir, mergeStrategy, dryRun, noBackup, keepSummary, options, coexist, seen);
+    const result = migrateSource(source, aiDir, mergeStrategy, dryRun, noBackup, keepSummary, options, coexist, run);
     if (dryRun) dedupePlannedRegistrations(result, plannedModules);
     results.push(result);
   }
@@ -247,13 +248,13 @@ function escapeRegexStr(str: string): string {
 export function migrateSource(
   sourcePath: string,
   aiDir: string,
-  mergeStrategy: 'append' | 'dedupe' | 'replace',
+  mergeStrategy: MergeStrategy,
   dryRun: boolean,
   noBackup: boolean,
   keepSummary: boolean,
   options: CLIOptions,
   coexist: boolean = true,
-  seen: DuplicateIndex = new DuplicateIndex(),
+  run: MergeRun = newMergeRun(),
 ): SourceMigrationResult {
   const fullPath = path.resolve(sourcePath);
   if (!fs.existsSync(fullPath)) {
@@ -323,16 +324,18 @@ export function migrateSource(
   const moduleGroups = groupByModule(plan.migrateItems);
 
   // Counted as the merge below will write them. A dry run writes nothing, so what
-  // it counts has to stay in `seen` for the next source (#529).
-  const counted = dryRun ? seen : seen.copy();
+  // it counts has to stay in `run` for the next source (#529).
+  const counted = dryRun ? run : { seen: run.seen.copy(), replaced: new Set(run.replaced) };
   const written: MigrationItem[] = [];
   for (const [module, sectionGroups] of Object.entries(moduleGroups)) {
-    if (mergeStrategy === 'dedupe') counted.addSections(moduleSections(path.join(aiDir, module)));
-    const counts = Object.entries(sectionGroups).map(([sec, items]) => {
-      const fresh = mergeStrategy === 'dedupe' ? counted.takeNew(items) : items;
-      written.push(...fresh);
-      return { sec, count: fresh.flatMap(itemsForAdf).length };
-    }).filter(({ count }) => count > 0).map(({ sec, count }) => `${count} ${sec}`);
+    const modulePath = path.join(aiDir, module);
+    const existing = moduleSections(modulePath);
+    if (mergeStrategy === 'dedupe') counted.seen.addSections(existing);
+    const counts = Object.entries(sectionGroups).flatMap(([sec, items]) => {
+      const merge = mergeSection(modulePath, existing.find(s => s.key === sec), sec, items, mergeStrategy, counted);
+      written.push(...merge.items);
+      return merge.texts.length > 0 ? [`${merge.texts.length} ${sec}${replacedNote(merge)}`] : [];
+    });
     if (counts.length === 0) continue;
     actions.push({
       type: 'MERGE',
@@ -401,7 +404,7 @@ export function migrateSource(
       // Merge into ADF modules
       for (const [module, sectionGroups] of Object.entries(moduleGroups)) {
         const modulePath = path.join(aiDir, module);
-        applyMigrationToModule(modulePath, sectionGroups, mergeStrategy, seen);
+        applyMigrationToModule(modulePath, sectionGroups, mergeStrategy, run);
       }
 
       registration = register();
@@ -467,8 +470,8 @@ function moduleSections(modulePath: string): AdfDocument['sections'] {
 function applyMigrationToModule(
   modulePath: string,
   sectionGroups: Record<string, MigrationItem[]>,
-  mergeStrategy: 'append' | 'dedupe' | 'replace',
-  seen: DuplicateIndex,
+  mergeStrategy: MergeStrategy,
+  run: MergeRun,
 ): void {
   // Load or create module document
   let doc: AdfDocument;
@@ -480,15 +483,14 @@ function applyMigrationToModule(
 
   const ops: PatchOperation[] = [];
   // dedupe: what the module holds counts as seen, in a text section too (#448)
-  if (mergeStrategy === 'dedupe') seen.addSections(doc.sections);
+  if (mergeStrategy === 'dedupe') run.seen.addSections(doc.sections);
 
   for (const [sectionKey, items] of Object.entries(sectionGroups)) {
     const existingSection = doc.sections.find(s => s.key === sectionKey);
     const weight = items.some(i => i.classification.weight === 'load-bearing')
       ? 'load-bearing' as const
       : 'advisory' as const;
-    // dedupe: one copy a run of the same text, from any section or module (#448)
-    const newItems = (mergeStrategy === 'dedupe' ? seen.takeNew(items) : items).flatMap(itemsForAdf);
+    const { texts: newItems, replaces } = mergeSection(modulePath, existingSection, sectionKey, items, mergeStrategy, run);
 
     if (!existingSection) {
       // Add new section with all items as list
@@ -498,6 +500,8 @@ function applyMigrationToModule(
         content: { type: 'list', items: newItems },
         weight,
       });
+    } else if (replaces) {
+      ops.push({ op: 'REPLACE_SECTION', key: sectionKey, content: { type: 'list', items: newItems } });
     } else if (existingSection.content.type === 'text') {
       // Text sections can't receive ADD_BULLET — convert to list via REPLACE_SECTION
       const existingText = existingSection.content.value.trim();
@@ -509,11 +513,6 @@ function applyMigrationToModule(
     } else {
       // Add individual bullets to existing list/map section
       for (const formatted of newItems) {
-        if (mergeStrategy === 'replace') {
-          // Replace strategy: skip adds to existing sections (they get replaced below)
-          continue;
-        }
-
         ops.push({
           op: 'ADD_BULLET',
           section: sectionKey,

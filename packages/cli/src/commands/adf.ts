@@ -906,7 +906,7 @@ function printHelp(): void {
   console.log('      --dry-run: preview migration plan without writing files');
   console.log('      --source: migrate a single file instead of scanning all agent configs');
   console.log('      --no-backup: skip creating .pre-adf-migrate.bak backups');
-  console.log('      --merge-strategy: append (always add), dedupe (skip duplicates, default), replace');
+  console.log('      --merge-strategy: append (always add), dedupe (skip duplicates, default), replace (overwrite the sections it writes to)');
   console.log('');
   console.log('    charter adf tidy [--dry-run] [--source <file>]... [--print-paths] [--ai-dir <dir>] [--ci]');
   console.log('      Scan vendor config files for content added beyond the thin pointer,');
