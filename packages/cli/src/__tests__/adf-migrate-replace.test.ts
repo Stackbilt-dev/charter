@@ -66,7 +66,9 @@ describe('adf migrate --merge-strategy replace (#538)', () => {
   ])('counts every rule it removes after code with %s', async (_what, code) => {
     fs.writeFileSync('.ai/core.adf', `ADF: 0.1\n\nCONSTRAINTS [load-bearing]:\n  - NEVER push\n${code}  - NEVER log secrets\n  - ALWAYS sign\n`);
     fs.writeFileSync('CLAUDE.md', '# P\n\n## Rules\n\n- NEVER push\n');
-    expect(await migrate('--dry-run')).toEqual([['+1 CONSTRAINTS (in place of 4, 3 of them not in the new text)']]);
+    // Left of the item's text, a `- ` line in code cannot be told from a rule, so it counts
+    const n = code.includes('not an item') ? 5 : 4;
+    expect(await migrate('--dry-run')).toEqual([[`+1 CONSTRAINTS (in place of ${n}, ${n - 1} of them not in the new text)`]]);
   });
 
   it.each([
@@ -74,19 +76,70 @@ describe('adf migrate --merge-strategy replace (#538)', () => {
     ['a fence never closed before another one', '  - ```sh\n    make a\n  - NEVER log secrets\n  - ```sh\n    make\n    ```\n', 4],
     ['a fence never closed before a bare one in a rule', '  - ```sh\n    make a\n  - NEVER log secrets\n  - Run\n    ```\n    make\n    ```\n', 4],
     ['an empty fence never closed before another one', '  - ```\n  - NEVER log secrets\n  - ~~~\n    make\n    ~~~\n', 4],
+    ['an empty fence never closed before a bare one in a rule', '  - ```\n  - NEVER log secrets\n  - Run\n    ```\n    make\n    ```\n', 4],
+    ['a fence never closed before a bare one at column 0', '  - ```sh\nmake a\n  - NEVER log secrets\n  - Run\n```\nmake\n```\n', 4],
   ])('does not hide a rule after %s', async (_what, rules, count) => {
     fs.writeFileSync('.ai/core.adf', `ADF: 0.1\n\nCONSTRAINTS [load-bearing]:\n${rules}  - NEVER push\n`);
     fs.writeFileSync('CLAUDE.md', '# P\n\n## Rules\n\n- NEVER push\n');
     expect(await migrate('--dry-run')).toEqual([[`+1 CONSTRAINTS (in place of ${count}, ${count - 1} of them not in the new text)`]]);
   });
 
-  it('replaces every copy of a section, and says that the text on its header line stays', async () => {
+  it('replaces every copy of a section, with the text on its header line', async () => {
     fs.writeFileSync('.ai/core.adf', 'ADF: 0.1\n\nCONTEXT: Header fact\n  - old one\n\nCONTEXT:\n  - old two\n  - old three\n');
     fs.writeFileSync('CLAUDE.md', '# P\n\n## Notes\n\nNew text.\n');
-    expect(await migrate()).toEqual([['+1 CONTEXT (in place of 3, 3 of them not in the new text; the text after "CONTEXT:" stays)']]);
+    expect(await migrate()).toEqual([['+1 CONTEXT (in place of 4, 4 of them not in the new text)']]);
     const text = fs.readFileSync('.ai/core.adf', 'utf-8');
-    expect(text).toContain('CONTEXT: Header fact\n  - New text.');
+    expect(text).toContain('CONTEXT:\n  - New text.');
+    expect(text).not.toContain('Header fact');
     expect(text).not.toContain('old');
+  });
+
+  it('keeps the load-bearing weight of any copy of a section', async () => {
+    fs.writeFileSync('.ai/core.adf', 'ADF: 0.1\n\nCONTEXT [advisory]:\n  - a\n\nCONTEXT [load-bearing]:\n  - b\n');
+    fs.writeFileSync('CLAUDE.md', '# P\n\n## Notes\n\nNew text.\n');
+    await migrate();
+    expect(section('CONTEXT')).toMatchObject({ weight: 'load-bearing', content: { items: ['New text.'] } });
+  });
+
+  it('routes a later vendor file in a dry run as in a real one', async () => {
+    fs.writeFileSync('.ai/core.adf', 'ADF: 0.1\n\nCONTEXT:\n  - old one\n');
+    fs.writeFileSync('.ai/infra.adf', 'ADF: 0.1\n\nCONSTRAINTS:\n  - NEVER drop the volume\n  - ALWAYS tag images\n');
+    fs.writeFileSync('CLAUDE.md', '# P\n\n## Docker Deployment\n\nWe ship containers.\n');
+    fs.writeFileSync('GEMINI.md', '# P\n\n## Rules\n\n- NEVER run docker as root during deployment\n');
+    const manifest = fs.readFileSync('.ai/manifest.adf', 'utf-8');
+    const planned = await migrate('--dry-run');
+    expect(planned[1]).toEqual(['+1 CONSTRAINTS (in place of 2, 2 of them not in the new text)']);
+    expect(fs.readFileSync('.ai/manifest.adf', 'utf-8')).toBe(manifest);
+    expect(await migrate()).toEqual(planned);
+  });
+
+  it('takes two paths to one module as one', async () => {
+    fs.writeFileSync('.ai/manifest.adf', 'ADF: 0.1\n\nDEFAULT_LOAD:\n  - core.adf\n\nON_DEMAND:\n  - sub/../backend.adf (Triggers on: gizmo)\n');
+    fs.writeFileSync('.ai/backend.adf', 'ADF: 0.1\n\nCONTEXT:\n  - old one\n');
+    fs.writeFileSync('CLAUDE.md', '# P\n\n## Notes\n\nThe gizmo is blue.\n\n## API Backend\n\nThe red door.\n');
+    await migrate();
+    const text = fs.readFileSync('.ai/backend.adf', 'utf-8');
+    expect(text).toContain('The gizmo is blue.');
+    expect(text).toContain('The red door.');
+    expect(text).not.toContain('old one');
+    expect(fs.readdirSync('.ai/.backup').filter(f => f !== '.gitignore')).toHaveLength(1);
+  });
+
+  it('warns when the module index of an earlier pointer cannot be refreshed, and goes on', async () => {
+    core('  - old one\n');
+    fs.writeFileSync('CLAUDE.md', SOURCE);
+    await migrate('--no-backup');
+    fs.writeFileSync('AGENTS.md', '# P\n\n## API Backend\n\n- NEVER expose x\n');
+    fs.writeFileSync('GEMINI.md', '# P\n\n## Notes\n\nRed.\n');
+    fs.chmodSync('CLAUDE.md', 0o444);
+    try {
+      await migrate('--no-backup');
+    } finally {
+      fs.chmodSync('CLAUDE.md', 0o644);
+    }
+    expect(vi.mocked(console.warn).mock.calls.flat().join('\n')).toMatch(/AGENTS\.md is a pointer now, but .*(EPERM|EACCES)/);
+    const vendors = parseAdf(fs.readFileSync('.ai/manifest.adf', 'utf-8')).sections.find(s => s.key === 'VENDORS');
+    expect(JSON.stringify(vendors)).toMatch(/AGENTS\.md.*GEMINI\.md/);
   });
 
   describe('a run that fails partway', () => {

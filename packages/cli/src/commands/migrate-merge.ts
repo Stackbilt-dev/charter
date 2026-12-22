@@ -7,6 +7,7 @@ import type { AdfSection, MigrationItem } from '@stackbilt/adf';
 import { CLIError } from '../index';
 import { isCaseInsensitiveDir, moduleKey } from './adf-manifest-register';
 import { backupFile, dirLabel, tryEnsureBackupGitignore } from './adf-scaffold-merge';
+import { normalizeModulePath } from './adf-wiring';
 import { itemsForAdf } from './code-block-text';
 import type { PendingPointer } from './migrate-pointers';
 
@@ -26,6 +27,8 @@ export interface MergeRun {
   backedUp: Set<string>;
   /** The vendor files to turn into pointers when every source is merged. */
   pointers: PendingPointer[];
+  /** Dry run: manifest.adf as the sources so far would leave it; a later one is routed by it. */
+  manifestText?: string;
 }
 
 export function newMergeRun(): MergeRun {
@@ -41,9 +44,17 @@ export function copyMergeRun(run: MergeRun): MergeRun {
   };
 }
 
-/** A module's file: two spellings are one where the filesystem takes them as one. */
+/** A module's file: two paths to one file are one, in any case where the filesystem ignores it. */
 function fileKey(aiDir: string, module: string): string {
-  return moduleKey(module, isCaseInsensitiveDir(aiDir));
+  const full = path.resolve(aiDir, normalizeModulePath(module));
+  let file = full;
+  try {
+    // The folder, when the file is not there yet: writing it must not change its key
+    file = fs.existsSync(full) ? fs.realpathSync.native(full) : path.join(fs.realpathSync.native(path.dirname(full)), path.basename(full));
+  } catch {
+    // Not there: the path as it is
+  }
+  return moduleKey(file, isCaseInsensitiveDir(aiDir));
 }
 
 export interface SectionMerge {
@@ -74,42 +85,14 @@ export function mergeSection(
   return { ...result(index.takeNew(items)), replaces: before || existing.length === 0 ? undefined : existing };
 }
 
-/** The closing line of code that opens on the `- ` line `at`; undefined when it has none. */
-function codeEnd(lines: readonly string[], at: number): number | undefined {
-  const fenceOf = (line: string): RegExpExecArray | null => {
-    const m = /^(- )?\s*(`{3,}(?!`)|~{3,}(?!~))(.*)$/.exec(line);
-    return m && m[2][0] === '`' && m[3].includes('`') ? null : m; // inline code
-  };
-  const open = fenceOf(lines[at]);
-  if (!open?.[1]) return undefined;
-  const first = lines.slice(at + 1).find(l => l.trim() !== '') ?? '';
-  const indented = first.startsWith('  ');
-  for (let i = at + 1; i < lines.length; i++) {
-    const fence = fenceOf(lines[i]);
-    if (fence && !fence[1] && fence[3].trim() === '' && fence[2][0] === open[2][0] && fence[2].length >= open[2].length) return i;
-    // Never closed: another block opens, or the item with its indented code ends
-    if (fence || (indented && lines[i].trim() !== '' && !lines[i].startsWith('  '))) return undefined;
-  }
-  return undefined;
-}
-
 /**
- * The items of a text section, for counting: each `- ` line begins one, unless it
- * is in code that opens on a `- ` line. 2.x wrote such code left of the item's
- * text, where findCodeFences does not look for its end. Where it is not clear what
- * is code, a line counts as an item: the plan may name too many, never too few.
+ * The items of a text section, for counting: each `- ` line begins one. Lines of
+ * code are under their item's text, so they are not taken for one, except in code
+ * as 2.x wrote it, left of that text: there a `- ` line cannot be told from a
+ * rule. So the plan may name too many items, never too few.
  */
 function textItems(value: string): string[] {
-  const lines = value.split('\n');
-  const items: string[][] = [];
-  let bodyEnd = -1;
-  lines.forEach((line, i) => {
-    const begins = i > bodyEnd && line.startsWith('- ');
-    if (items.length === 0 || begins) items.push([]);
-    items[items.length - 1].push(line);
-    if (begins) bodyEnd = codeEnd(lines, i) ?? bodyEnd;
-  });
-  return items.map(item => item.join('\n').replace(/^- /, '')).filter(item => item.trim() !== '');
+  return value.split(/\n(?=- )/).map(item => item.replace(/^- /, '')).filter(item => item.trim() !== '');
 }
 
 /** An old item to compare with the new text; undefined for code whose indent the parser lost (sectionItemKeys). */
@@ -123,14 +106,14 @@ export function replacedNote({ replaces, texts }: SectionMerge): string {
   if (!replaces) return '';
   const kept = new Set(texts.map(exactDuplicateKey));
   // A map or metric row is never the text of a list item, so all of them go
-  const old = replaces.flatMap(({ content, inline }, copy) => [
-    // The first copy keeps its header line; another one goes with it
-    ...(inline && copy > 0 ? [undefined] : []),
+  const old = replaces.flatMap(({ content, inline }) => [
+    // Text on the header line, above the items
+    ...(inline ? [exactDuplicateKey(inline)] : []),
     ...('entries' in content ? content.entries.map(() => undefined)
       : content.type === 'list' ? content.items.map(exactDuplicateKey) : textItems(content.value).map(comparableKey)),
   ]);
   const gone = old.filter(key => key === undefined || !kept.has(key)).length;
-  return ` (in place of ${old.length}${gone > 0 ? `, ${gone} of them not in the new text` : ''}${replaces[0].inline ? `; the text after "${replaces[0].key}:" stays` : ''})`;
+  return ` (in place of ${old.length}${gone > 0 ? `, ${gone} of them not in the new text` : ''})`;
 }
 
 /**

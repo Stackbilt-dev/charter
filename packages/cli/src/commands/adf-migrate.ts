@@ -309,7 +309,7 @@ export function migrateSource(
   const manifestPath = path.join(aiDir, 'manifest.adf');
   if (fs.existsSync(manifestPath)) {
     try {
-      const manifestDoc = parseAdf(fs.readFileSync(manifestPath, 'utf-8'));
+      const manifestDoc = parseAdf(run.manifestText ?? fs.readFileSync(manifestPath, 'utf-8'));
       const manifest = parseManifest(manifestDoc);
       triggerMap = {};
       for (const mod of manifest.onDemand) {
@@ -389,8 +389,9 @@ export function migrateSource(
   // under dry-run, writes nothing. In a real run it runs after the module merge and
   // before the pointer, so the hybrid CLAUDE.md module index sees the new entries.
   const warn = (w: string) => options.format === 'json' ? console.warn(`Warning: ${w}`) : console.log(`  Warning: ${w}`);
-  const register = () => registerModules(manifestPath, targetModules, plan.migrateItems, { dryRun, onWarning: warn });
+  const register = () => registerModules(manifestPath, targetModules, plan.migrateItems, { dryRun, onWarning: warn, manifestText: run.manifestText });
   let registration = dryRun ? register() : undefined;
+  if (dryRun) run.manifestText = registration?.text ?? run.manifestText;
 
   // Callers drop recorded-unmanaged files from discovery, so reaching one here is
   // an explicit --source: an intent change. Record pointer first (upsert), and
@@ -430,17 +431,18 @@ export function migrateSource(
 
       const { registrations } = registration = register();
       run.pointers.push({
+        source: sourcePath,
         fullPath,
         undo,
         // With retained STAY items (and optional architecture summary)
         write: () => writePointerWithRetained(fullPath, sourcePath, plan.stayItems, keepSummary ? { ...plan, migrateItems: written } : undefined, coexist, aiDir),
-        after: () => {
-          recordWrittenVendorModes(aiDir, [sourcePath], 'pointer', 'adf migrate', warn);
+        after: [
+          () => recordWrittenVendorModes(aiDir, [sourcePath], 'pointer', 'adf migrate', warn),
           // CLAUDE.md can be a pointer from before this run
-          if (path.basename(sourcePath) !== 'CLAUDE.md' && registrations.some(r => r.status === 'added')) {
-            updateModuleIndex('CLAUDE.md', aiDir);
-          }
-        },
+          () => {
+            if (path.basename(sourcePath) !== 'CLAUDE.md' && registrations.some(r => r.status === 'added')) updateModuleIndex('CLAUDE.md', aiDir);
+          },
+        ],
       });
     } catch (err: unknown) {
       undo();
@@ -529,7 +531,10 @@ function applyMigrationToModule(
         weight,
       });
     } else if (replaces) {
+      // One section for all copies, without the text on the header line
       doc.sections = doc.sections.filter(s => s === existingSection || s.key !== sectionKey);
+      delete existingSection.inline;
+      if (copies.some(s => s.weight === 'load-bearing')) existingSection.weight = 'load-bearing';
       ops.push({ op: 'REPLACE_SECTION', key: sectionKey, content: { type: 'list', items: newItems } });
     } else if (existingSection.content.type === 'text') {
       // Text sections can't receive ADD_BULLET — convert to list via REPLACE_SECTION

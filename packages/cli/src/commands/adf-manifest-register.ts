@@ -132,6 +132,8 @@ export interface RegisterManifestModulesResult {
   /** True iff manifest.adf was rewritten (never under dry-run). */
   written: boolean;
   registrations: ModuleRegistration[];
+  /** The manifest with the new entries, written or not; undefined when nothing is added. */
+  text?: string;
 }
 
 export interface RegisterOptions {
@@ -139,6 +141,8 @@ export interface RegisterOptions {
   onWarning?: (message: string) => void;
   /** Compare module paths case-insensitively. Default: isCaseInsensitiveDir(the manifest's directory). */
   caseInsensitive?: boolean;
+  /** Read this in place of the file: the manifest as an earlier source of a dry run would leave it. */
+  manifestText?: string;
 }
 
 type ParsedManifest = ReturnType<typeof parseManifest>;
@@ -539,7 +543,7 @@ export function registerManifestModules(
   let doc: AdfDocument;
   let manifest: ParsedManifest;
   try {
-    text = fs.readFileSync(manifestPath, 'utf-8');
+    text = options.manifestText ?? fs.readFileSync(manifestPath, 'utf-8');
     doc = parseAdf(text);
     manifest = parseManifest(doc);
   } catch {
@@ -676,7 +680,7 @@ export function registerManifestModules(
 
   const written = !options.dryRun;
   if (written) fs.writeFileSync(manifestPath, next);
-  return { manifestPath, written, registrations };
+  return { manifestPath, written, registrations, text: next };
 }
 
 /**
@@ -691,7 +695,7 @@ export function registerModules(
 ): RegisterManifestModulesResult {
   let manifest: ParsedManifest | undefined;
   try {
-    if (fs.existsSync(manifestPath)) manifest = parseManifest(parseAdf(fs.readFileSync(manifestPath, 'utf-8')));
+    if (fs.existsSync(manifestPath)) manifest = parseManifest(parseAdf(options.manifestText ?? fs.readFileSync(manifestPath, 'utf-8')));
   } catch {
     // The writer reports an unparseable manifest as skipped.
   }
@@ -751,19 +755,18 @@ export function toRegisterAction(reg: ModuleRegistration, manifestPath: string):
 /**
  * Dry-run only: report each planned module once across sources. A later
  * source's planned registration of an already-planned module becomes
- * 'already-registered'. Known gap: a later source's dry-run routing does not
- * see the triggers planned by earlier sources; a real run does.
+ * 'already-registered', and says which entry that is: it is not in the file yet.
  */
 export function dedupePlannedRegistrations(
   result: { registrations: ModuleRegistration[]; actions: Array<{ type: string }> },
   plannedSoFar: Set<string>,
 ): void {
   for (const reg of result.registrations) {
-    if (reg.status !== 'planned') continue;
     if (!plannedSoFar.has(reg.module)) {
-      plannedSoFar.add(reg.module);
+      if (reg.status === 'planned') plannedSoFar.add(reg.module);
       continue;
     }
+    if (reg.status === 'skipped') continue;
     reg.status = 'already-registered';
     reg.reason = 'planned by an earlier source in this run; reported once';
     const action = result.actions.find((a): a is RegisterAction => a.type === 'REGISTER' && (a as RegisterAction).module === reg.module);

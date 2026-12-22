@@ -10,13 +10,17 @@ import { itemsForAdf } from './code-block-text';
 
 /** A vendor file whose text is in its modules, still to become a pointer. */
 export interface PendingPointer {
+  /** As the user names it. */
+  source: string;
   fullPath: string;
   write: () => void;
-  /** Once every pointer is written: record its mode, refresh the module index. */
-  after: () => void;
+  /** Once every pointer is written: record its mode, refresh the module index. One that fails is a warning. */
+  after: Array<() => void>;
   /** When a pointer of the run could not be written. */
   undo: () => void;
 }
+
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** Write the pointers, all or none: when one fails, the files are put back and the error is thrown. */
 export function writePointers(pending: readonly PendingPointer[], onWarning: (w: string) => void): void {
@@ -31,13 +35,21 @@ export function writePointers(pending: readonly PendingPointer[], onWarning: (w:
       try {
         if (!fs.readFileSync(fullPath).equals(content)) fs.writeFileSync(fullPath, content);
       } catch (restoreErr: unknown) {
-        onWarning(`Could not put back the text of ${fullPath} (${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}). Its rules are in the .adf modules.`);
+        onWarning(`Could not put back the text of ${fullPath} (${messageOf(restoreErr)}). Its rules are in the .adf modules.`);
       }
     }
     for (const { undo } of pending) undo();
     throw err;
   }
-  for (const { after } of pending) after();
+  for (const { source, after } of pending) {
+    for (const step of after) {
+      try {
+        step();
+      } catch (err: unknown) {
+        onWarning(`${source} is a pointer now, but its mode or the module index in CLAUDE.md could not be updated (${messageOf(err)})`);
+      }
+    }
+  }
 }
 
 /** --keep-summary: what the modules got, for the pointer. */
