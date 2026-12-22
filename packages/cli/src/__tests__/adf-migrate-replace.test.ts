@@ -69,6 +69,64 @@ describe('adf migrate --merge-strategy replace (#538)', () => {
     expect(await migrate('--dry-run')).toEqual([['+1 CONSTRAINTS (in place of 4, 3 of them not in the new text)']]);
   });
 
+  it.each([
+    ['inline code that starts a rule', '  - ```npm test``` before a push\n  - NEVER log secrets\n  - ```sh\n    make\n    ```\n', 4],
+    ['a fence never closed before another one', '  - ```sh\n    make a\n  - NEVER log secrets\n  - ```sh\n    make\n    ```\n', 4],
+    ['a fence never closed before a bare one in a rule', '  - ```sh\n    make a\n  - NEVER log secrets\n  - Run\n    ```\n    make\n    ```\n', 4],
+    ['an empty fence never closed before another one', '  - ```\n  - NEVER log secrets\n  - ~~~\n    make\n    ~~~\n', 4],
+  ])('does not hide a rule after %s', async (_what, rules, count) => {
+    fs.writeFileSync('.ai/core.adf', `ADF: 0.1\n\nCONSTRAINTS [load-bearing]:\n${rules}  - NEVER push\n`);
+    fs.writeFileSync('CLAUDE.md', '# P\n\n## Rules\n\n- NEVER push\n');
+    expect(await migrate('--dry-run')).toEqual([[`+1 CONSTRAINTS (in place of ${count}, ${count - 1} of them not in the new text)`]]);
+  });
+
+  it('replaces every copy of a section, and says that the text on its header line stays', async () => {
+    fs.writeFileSync('.ai/core.adf', 'ADF: 0.1\n\nCONTEXT: Header fact\n  - old one\n\nCONTEXT:\n  - old two\n  - old three\n');
+    fs.writeFileSync('CLAUDE.md', '# P\n\n## Notes\n\nNew text.\n');
+    expect(await migrate()).toEqual([['+1 CONTEXT (in place of 3, 3 of them not in the new text; the text after "CONTEXT:" stays)']]);
+    const text = fs.readFileSync('.ai/core.adf', 'utf-8');
+    expect(text).toContain('CONTEXT: Header fact\n  - New text.');
+    expect(text).not.toContain('old');
+  });
+
+  describe('a run that fails partway', () => {
+    const GIZMO = 'ADF: 0.1\n\nCONTEXT:\n  - gizmo\n';
+    const GEMINI = '# P\n\n## Notes\n\nThe red door.\n\n## Other\n\nThe gizmo is red.\n';
+    beforeEach(() => {
+      core('  - old one\n');
+      fs.writeFileSync('.ai/manifest.adf', 'ADF: 0.1\n\nDEFAULT_LOAD:\n  - core.adf\n\nON_DEMAND:\n  - gizmo.adf (Triggers on: gizmo)\n');
+      fs.writeFileSync('.ai/gizmo.adf', GIZMO);
+      fs.writeFileSync('CLAUDE.md', '# P\n\n## Notes\n\nRemember the blue key.\n');
+      fs.writeFileSync('GEMINI.md', GEMINI);
+    });
+
+    it.each(['.ai/gizmo.adf', 'GEMINI.md'])('leaves every vendor file as it was when %s cannot be written, and can be run again', async (file) => {
+      const claude = fs.readFileSync('CLAUDE.md', 'utf-8');
+      fs.chmodSync(file, 0o444);
+      try {
+        await expect(migrate('--no-backup')).rejects.toThrow(/EPERM|EACCES/);
+      } finally {
+        fs.chmodSync(file, 0o644);
+      }
+      expect(fs.readFileSync('CLAUDE.md', 'utf-8')).toBe(claude);
+      expect(fs.readFileSync('GEMINI.md', 'utf-8')).toBe(GEMINI);
+      expect(fs.readFileSync('.ai/manifest.adf', 'utf-8')).not.toContain('VENDORS');
+      await migrate('--no-backup');
+      const all = fs.readFileSync('.ai/core.adf', 'utf-8') + fs.readFileSync('.ai/gizmo.adf', 'utf-8');
+      for (const text of ['Remember the blue key.', 'The red door.', 'The gizmo is red.']) expect(all.split(text)).toHaveLength(2);
+      expect(all).not.toContain('old one');
+    });
+
+    it.each(['../shared-gizmo.adf', '.x/gizmo.adf', 'gizmo.md'])('checks the module %s that the manifest names', async (module) => {
+      fs.writeFileSync('.ai/manifest.adf', `ADF: 0.1\n\nDEFAULT_LOAD:\n  - core.adf\n\nON_DEMAND:\n  - ${module} (Triggers on: gizmo)\n`);
+      fs.mkdirSync('.ai/.x');
+      fs.writeFileSync(path.join('.ai', module), 'ADF: 9.9\n');
+      const before = fs.readFileSync('.ai/core.adf', 'utf-8');
+      for (const flag of ['--dry-run', '--no-backup']) await expect(migrate(flag)).rejects.toThrow(/gizmo.*Nothing was changed/s);
+      expect(fs.readFileSync('.ai/core.adf', 'utf-8')).toBe(before);
+    });
+  });
+
   it('counts code as removed when it cannot tell whether the new text has it', async () => {
     core('  - ```sh\n  make a\n  ```\n');
     fs.writeFileSync('CLAUDE.md', '# P\n\n## Notes\n\n```sh\nmake a\n```\n');

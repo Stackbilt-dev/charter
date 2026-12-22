@@ -2,12 +2,13 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { DuplicateIndex, exactDuplicateKey, parseAdf } from '@stackbilt/adf';
+import { DuplicateIndex, exactDuplicateKey, parseAdf, parseManifest } from '@stackbilt/adf';
 import type { AdfSection, MigrationItem } from '@stackbilt/adf';
 import { CLIError } from '../index';
 import { isCaseInsensitiveDir, moduleKey } from './adf-manifest-register';
 import { backupFile, dirLabel, tryEnsureBackupGitignore } from './adf-scaffold-merge';
 import { itemsForAdf } from './code-block-text';
+import type { PendingPointer } from './migrate-pointers';
 
 export type MergeStrategy = 'append' | 'dedupe' | 'replace';
 
@@ -23,10 +24,12 @@ export interface MergeRun {
   placed: Map<string, DuplicateIndex>;
   /** replace: the modules backed up, by moduleKey. */
   backedUp: Set<string>;
+  /** The vendor files to turn into pointers when every source is merged. */
+  pointers: PendingPointer[];
 }
 
 export function newMergeRun(): MergeRun {
-  return { seen: new DuplicateIndex(), placed: new Map(), backedUp: new Set() };
+  return { seen: new DuplicateIndex(), placed: new Map(), backedUp: new Set(), pointers: [] };
 }
 
 export function copyMergeRun(run: MergeRun): MergeRun {
@@ -34,6 +37,7 @@ export function copyMergeRun(run: MergeRun): MergeRun {
     seen: run.seen.copy(),
     placed: new Map([...run.placed].map(([place, index]) => [place, index.copy()])),
     backedUp: new Set(run.backedUp),
+    pointers: [...run.pointers],
   };
 }
 
@@ -46,15 +50,15 @@ export interface SectionMerge {
   items: MigrationItem[];
   /** The items as .adf list items. */
   texts: string[];
-  /** The section these take the place of; undefined when they are added. */
-  replaces?: AdfSection;
+  /** The section these take the place of, every copy of it; undefined when they are added. */
+  replaces?: AdfSection[];
 }
 
 /** What the strategy writes to one section. The plan and the merge both ask this, so that they agree. */
 export function mergeSection(
   aiDir: string,
   module: string,
-  existing: AdfSection | undefined,
+  existing: AdfSection[],
   sectionKey: string,
   items: MigrationItem[],
   strategy: MergeStrategy,
@@ -67,29 +71,43 @@ export function mergeSection(
   const before = run.placed.get(place);
   const index = before ?? new DuplicateIndex();
   run.placed.set(place, index);
-  return { ...result(index.takeNew(items)), replaces: before ? undefined : existing };
+  return { ...result(index.takeNew(items)), replaces: before || existing.length === 0 ? undefined : existing };
+}
+
+/** The closing line of code that opens on the `- ` line `at`; undefined when it has none. */
+function codeEnd(lines: readonly string[], at: number): number | undefined {
+  const fenceOf = (line: string): RegExpExecArray | null => {
+    const m = /^(- )?\s*(`{3,}(?!`)|~{3,}(?!~))(.*)$/.exec(line);
+    return m && m[2][0] === '`' && m[3].includes('`') ? null : m; // inline code
+  };
+  const open = fenceOf(lines[at]);
+  if (!open?.[1]) return undefined;
+  const first = lines.slice(at + 1).find(l => l.trim() !== '') ?? '';
+  const indented = first.startsWith('  ');
+  for (let i = at + 1; i < lines.length; i++) {
+    const fence = fenceOf(lines[i]);
+    if (fence && !fence[1] && fence[3].trim() === '' && fence[2][0] === open[2][0] && fence[2].length >= open[2].length) return i;
+    // Never closed: another block opens, or the item with its indented code ends
+    if (fence || (indented && lines[i].trim() !== '' && !lines[i].startsWith('  '))) return undefined;
+  }
+  return undefined;
 }
 
 /**
  * The items of a text section, for counting: each `- ` line begins one, unless it
- * is in a code fence, which can open on the `- ` line. Not sectionItemKeys: that
- * leaves out code it cannot compare, and with it the items after that code.
+ * is in code that opens on a `- ` line. 2.x wrote such code left of the item's
+ * text, where findCodeFences does not look for its end. Where it is not clear what
+ * is code, a line counts as an item: the plan may name too many, never too few.
  */
 function textItems(value: string): string[] {
   const lines = value.split('\n');
   const items: string[][] = [];
   let bodyEnd = -1;
   lines.forEach((line, i) => {
-    const inCode = i <= bodyEnd;
-    if (items.length === 0 || (!inCode && line.startsWith('- '))) items.push([]);
+    const begins = i > bodyEnd && line.startsWith('- ');
+    if (items.length === 0 || begins) items.push([]);
     items[items.length - 1].push(line);
-    const open = inCode ? null : /^(?:- )?\s*(`{3,}|~{3,})/.exec(line);
-    if (!open) return;
-    const close = lines.findIndex((l, j) => {
-      const fence = j > i ? /^\s*(`{3,}|~{3,})\s*$/.exec(l)?.[1] : undefined;
-      return fence !== undefined && fence[0] === open[1][0] && fence.length >= open[1].length;
-    });
-    if (close !== -1) bodyEnd = close;
+    if (begins) bodyEnd = codeEnd(lines, i) ?? bodyEnd;
   });
   return items.map(item => item.join('\n').replace(/^- /, '')).filter(item => item.trim() !== '');
 }
@@ -103,38 +121,54 @@ function comparableKey(item: string): string | undefined {
 /** For the plan: how many items a replaced section had, and how many of them go. */
 export function replacedNote({ replaces, texts }: SectionMerge): string {
   if (!replaces) return '';
-  const { content } = replaces;
   const kept = new Set(texts.map(exactDuplicateKey));
   // A map or metric row is never the text of a list item, so all of them go
-  const old = 'entries' in content ? content.entries.map(() => undefined)
-    : content.type === 'list' ? content.items.map(exactDuplicateKey) : textItems(content.value).map(comparableKey);
+  const old = replaces.flatMap(({ content, inline }, copy) => [
+    // The first copy keeps its header line; another one goes with it
+    ...(inline && copy > 0 ? [undefined] : []),
+    ...('entries' in content ? content.entries.map(() => undefined)
+      : content.type === 'list' ? content.items.map(exactDuplicateKey) : textItems(content.value).map(comparableKey)),
+  ]);
   const gone = old.filter(key => key === undefined || !kept.has(key)).length;
-  return ` (in place of ${old.length}${gone > 0 ? `, ${gone} of them not in the new text` : ''})`;
+  return ` (in place of ${old.length}${gone > 0 ? `, ${gone} of them not in the new text` : ''}${replaces[0].inline ? `; the text after "${replaces[0].key}:" stays` : ''})`;
 }
 
 /**
  * replace cannot be undone by running it again, so it starts only when every .adf
- * file can be read: a module that fails halfway would leave others replaced (#538).
+ * file in it, and every module the manifest can route to, can be read (#538).
  */
 export function assertModulesReadable(aiDir: string): void {
   const unreadable: string[] = [];
+  const checked = new Set<string>();
+  const check = (file: string): void => {
+    if (checked.has(path.resolve(file))) return;
+    checked.add(path.resolve(file));
+    try {
+      parseAdf(fs.readFileSync(file, 'utf-8'));
+    } catch (err: unknown) {
+      unreadable.push(`${file.split(path.sep).join('/')} (${err instanceof Error ? err.message : String(err)})`);
+    }
+  };
   const walk = (dir: string): void => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         if (!entry.name.startsWith('.')) walk(file);
       } else if (entry.name.toLowerCase().endsWith('.adf')) {
-        try {
-          parseAdf(fs.readFileSync(file, 'utf-8'));
-        } catch (err: unknown) {
-          unreadable.push(`${file.split(path.sep).join('/')} (${err instanceof Error ? err.message : String(err)})`);
-        }
+        check(file);
       }
     }
   };
   if (fs.existsSync(aiDir)) walk(aiDir);
+  const manifest = path.join(aiDir, 'manifest.adf');
+  if (unreadable.length === 0 && fs.existsSync(manifest)) {
+    for (const module of parseManifest(parseAdf(fs.readFileSync(manifest, 'utf-8'))).onDemand) {
+      const file = path.join(aiDir, module.path);
+      if (fs.existsSync(file)) check(file);
+    }
+  }
   if (unreadable.length > 0) {
-    throw new CLIError(`--merge-strategy replace needs every .adf file to be readable: ${unreadable.join('; ')}. Nothing was changed.`);
+    throw new CLIError(`--merge-strategy replace needs every module to be readable: ${unreadable.join('; ')}. Nothing was changed.`);
   }
 }
 
