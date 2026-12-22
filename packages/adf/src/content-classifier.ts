@@ -608,18 +608,23 @@ export function proseItems(element: MarkdownElement): string[] {
 
 /**
  * The items of one section, split where each can be dropped as a duplicate on
- * its own (#529). A heading or line of text stays with the item it stands over,
- * and text of several lines with the code, table or list item after it: ".ai/ has
- * 'Staging' and has this code" does not say that the code is there for Staging.
+ * its own (#529). Text stays with the code or table after it, and a heading or
+ * line of text with the text after it too: ".ai/ has 'Staging' and has this code"
+ * does not say that the code is there for Staging. A list item is a unit of its
+ * own, since a rule belongs in .ai/ once (ADF spec, 4.3); `rule` is the one a
+ * heading or line of text stands over.
  */
-function compareUnits(items: readonly MigrationItem[]): MigrationItem[][] {
-  const units: MigrationItem[][] = [];
+function compareUnits(items: readonly MigrationItem[]): Array<{ unit: MigrationItem[]; rule?: MigrationItem }> {
+  const units: Array<{ unit: MigrationItem[]; rule?: MigrationItem }> = [];
   let over: MigrationItem | undefined;
   for (const item of items) {
-    const joined = over?.element.type === 'prose' && over.sourceHeading === item.sourceHeading
-      && (item.element.type !== 'prose' || !over.element.content.includes('\n'));
-    if (joined) units[units.length - 1].push(item);
-    else units.push([item]);
+    const { type } = item.element;
+    const under = over?.element.type === 'prose' && over.sourceHeading === item.sourceHeading;
+    const oneLine = under && !over!.element.content.includes('\n');
+    const last = units[units.length - 1];
+    if (oneLine && type === 'rule') last.rule = item;
+    if (type === 'prose' ? oneLine : under && type !== 'rule') last.unit.push(item);
+    else units.push({ unit: [item] });
     over = item;
   }
   return units;
@@ -629,14 +634,19 @@ function compareUnits(items: readonly MigrationItem[]): MigrationItem[][] {
  * The text .ai/ holds, to tell which migrated items are there already (#448).
  * What belongs together (compareUnits) is there only when one section holds all
  * of it, in order and with nothing between; prose either as an item for each of
- * its parts or, from earlier versions, as one item. Text in CONTEXT never counts
+ * its parts or, from earlier versions, as one item. A heading over a list item
+ * that is not there yet counts as not there either. Text in CONTEXT never counts
  * against a rule bound for another section: a sentence that is also a heading
  * would take the rule out of CONSTRAINTS (#529).
  */
 export class DuplicateIndex {
   /** The keys of the items of each section, in order. */
   private readonly runs: Array<{ sectionKey: string; keys: string[] }> = [];
-  /** Where each key is: a run, and a position in it. */
+  /**
+   * Where each key is, and each key with the one after it (pairOf): a run, and a
+   * position in it. Text is looked up by its first two keys, so that a heading that
+   * comes thousands of times is not compared with all of its copies.
+   */
   private readonly places = new Map<string, Array<[run: number, at: number]>>();
 
   constructor(sections: readonly AdfSection[] = []) {
@@ -644,9 +654,16 @@ export class DuplicateIndex {
   }
 
   private add(run: number, key: string): void {
-    const places = this.places.get(key) ?? [];
-    places.push([run, this.runs[run].keys.push(key) - 1]);
-    this.places.set(key, places);
+    const { keys } = this.runs[run];
+    const at = keys.push(key) - 1;
+    this.place(key, run, at);
+    if (at > 0) this.place(pairOf(keys[at - 1], key), run, at - 1);
+  }
+
+  private place(key: string, run: number, at: number): void {
+    const places = this.places.get(key);
+    if (places) places.push([run, at]);
+    else this.places.set(key, [[run, at]]);
   }
 
   /** Every item the sections hold. */
@@ -673,8 +690,8 @@ export class DuplicateIndex {
   takeNew(items: readonly MigrationItem[]): MigrationItem[] {
     if (items.length === 0) return [];
     const run = this.runs.push({ sectionKey: items[0].classification.targetSection, keys: [] }) - 1;
-    return compareUnits(items).flatMap(unit => {
-      if (this.has(unit)) return [];
+    return compareUnits(items).flatMap(({ unit, rule }) => {
+      if (this.has(unit) && (!rule || this.has([rule]))) return [];
       for (const { element } of unit) this.add(run, exactDuplicateKey(dedupText(element)));
       return unit;
     });
@@ -682,7 +699,7 @@ export class DuplicateIndex {
 
   /** The items, all bound for one section, that are there already. */
   known(items: readonly MigrationItem[]): MigrationItem[] {
-    return compareUnits(items).filter(unit => this.has(unit)).flat();
+    return compareUnits(items).flatMap(({ unit, rule }) => (this.has(unit) && (!rule || this.has([rule])) ? unit : []));
   }
 
   private has(unit: readonly MigrationItem[]): boolean {
@@ -691,9 +708,10 @@ export class DuplicateIndex {
       whole: exactDuplicateKey(dedupText(element)),
       parts: element.parts && proseItems(element).map(exactDuplicateKey),
     }));
-    const { whole, parts } = wanted[0];
-    const starts = [...(this.places.get(whole) ?? []), ...((parts && this.places.get(parts[0])) ?? [])];
-    return starts.some(([run, start]) => {
+    const [{ whole, parts }, next] = wanted;
+    const firsts = next ? [next.whole, ...(next.parts?.slice(0, 1) ?? [])].map(key => pairOf(whole, key)) : [whole];
+    if (parts) firsts.push(parts.length > 1 ? pairOf(parts[0], parts[1]) : parts[0]);
+    return firsts.flatMap(key => this.places.get(key) ?? []).some(([run, start]) => {
       const { sectionKey, keys } = this.runs[run];
       if (sectionKey === 'CONTEXT' && target !== 'CONTEXT') return false;
       let at = start;
@@ -705,6 +723,10 @@ export class DuplicateIndex {
       });
     });
   }
+}
+
+function pairOf(key: string, next: string): string {
+  return `${key}\0${next}`;
 }
 
 /** The element as an .adf item holds it: a code block in its fences. */

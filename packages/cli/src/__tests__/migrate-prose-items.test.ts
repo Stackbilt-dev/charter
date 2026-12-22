@@ -117,6 +117,20 @@ describe.each(Object.entries(TWO))('a heading is compared with what follows it: 
     expect(fs.readFileSync('.ai/core.adf', 'utf-8')).toBe(text);
   });
 
+  // The ADF spec, 4.3: every source rule appears in exactly one module
+  it('keeps a heading over a new list item, but never writes a list item twice', async () => {
+    const text = () => fs.readFileSync('.ai/core.adf', 'utf-8');
+    const first = '## Overview\n\n### Staging\nBy hand.\n\n### Production\n- NEVER use port 8080\n';
+    await take(first, '## Overview\n\n### Staging\n- NEVER use port 9090\n');
+    expect(text()).toContain('  - Staging\n  - NEVER use port 9090\n');
+    const once = text();
+    await COMMANDS.migrate('## Overview\n\n### Staging\n- NEVER use port 8080\n');
+    await COMMANDS.tidy(first);
+    expect(text()).toBe(once);
+    await COMMANDS.tidy('## Overview\n\n### Backup\n- NEVER use port 8080\n');
+    expect(text()).toBe(`${once.trimEnd()}\n  - Backup\n`);
+  });
+
   it('adds a heading with the same code once', async () => {
     const body = `## A\n\n### Examples\n${sh('make demo')}`;
     await take(body, body);
@@ -154,6 +168,15 @@ describe.each(Object.entries(COMMANDS))('adf %s writes prose as one-line items (
     await run(body);
     const text = fs.readFileSync('.ai/core.adf', 'utf-8');
     expect(text.replace(/ +$/gm, '')).toContain('  - Intro wrapped.\n  - services:\n      web: x\n\n    volumes:\n      db: y\n');
+    await run(body);
+    expect(fs.readFileSync('.ai/core.adf', 'utf-8')).toBe(text);
+  });
+
+  it('adds indented code with nothing around it once', async () => {
+    const body = '## Notes\n\n    services:\n      web: x\n';
+    await run(body);
+    const text = fs.readFileSync('.ai/core.adf', 'utf-8');
+    expect(text).toContain('  - services:\n      web: x\n');
     await run(body);
     expect(fs.readFileSync('.ai/core.adf', 'utf-8')).toBe(text);
   });
