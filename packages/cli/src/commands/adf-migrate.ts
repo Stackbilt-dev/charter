@@ -23,7 +23,7 @@ import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import { itemsForAdf, stayItemText } from './code-block-text';
 import { buildArchitectureSummary, writePointers } from './migrate-pointers';
-import { assertModulesReadable, backupModule, copyMergeRun, mergeSection, needsBackup, newMergeRun, replacedNote } from './migrate-merge';
+import { assertModulesReadable, backupModule, copyMergeRun, mergeSection, moduleSections, needsBackup, newMergeRun, readModule, replacedNote, writeModule } from './migrate-merge';
 import type { MergeRun, MergeStrategy } from './migrate-merge';
 import { POINTER_CLAUDE_MD_HYBRID, pointerTemplateFor } from './pointer-templates';
 import { withoutPreflightLines } from './preflight-block';
@@ -239,8 +239,10 @@ export function updateModuleIndex(filePath: string, aiDir: string): void {
   const re = new RegExp(
     escapeRegexStr(MODULE_INDEX_START) + '[\\s\\S]*?' + escapeRegexStr(MODULE_INDEX_END),
   );
-  if (re.test(content)) {
-    content = content.replace(re, `${MODULE_INDEX_START}\n${index}${MODULE_INDEX_END}`);
+  const block = `${MODULE_INDEX_START}\n${index}${MODULE_INDEX_END}`;
+  // Up to date already, CRLF or not: leave the file alone
+  if (re.test(content) && re.exec(content)![0].replace(/\r\n/g, '\n') !== block) {
+    content = content.replace(re, () => block);
     fs.writeFileSync(fullPath, content);
   }
 }
@@ -295,10 +297,10 @@ export function migrateSource(
 
   // Load existing ADF for dedup
   let existingAdf: AdfDocument | undefined;
-  const coreAdfPath = path.join(aiDir, 'core.adf');
-  if (fs.existsSync(coreAdfPath) && mergeStrategy === 'dedupe') {
+  if (mergeStrategy === 'dedupe') {
     try {
-      existingAdf = parseAdf(fs.readFileSync(coreAdfPath, 'utf-8'));
+      const core = readModule(aiDir, 'core.adf', run);
+      if (core !== undefined) existingAdf = parseAdf(core);
     } catch {
       // If parse fails, proceed without dedup
     }
@@ -328,13 +330,12 @@ export function migrateSource(
   // Group migrate items by target module and section
   const moduleGroups = groupByModule(plan.migrateItems);
 
-  // Counted as the merge below will write them. A dry run writes nothing, so what
-  // it counts has to stay in `run` for the next source (#529).
-  const counted = dryRun ? run : copyMergeRun(run);
+  // Counted as the merge below will write them
+  const counted = copyMergeRun(run);
   const written: MigrationItem[] = [];
   const moduleBackups = new Map<string, MigrationAction>();
   for (const [module, sectionGroups] of Object.entries(moduleGroups)) {
-    const existing = moduleSections(path.join(aiDir, module));
+    const existing = moduleSections(aiDir, module, run);
     let replaces = false;
     if (mergeStrategy === 'dedupe') counted.seen.addSections(existing);
     const counts = Object.entries(sectionGroups).flatMap(([sec, items]) => {
@@ -358,7 +359,7 @@ export function migrateSource(
   const registerAt = actions.length;
   // A module that is not there, and that all its text is a duplicate for, is not created
   const mergedModules = new Set(written.map(i => i.classification.targetModule));
-  const targetModules = plan.targetModules.filter(m => mergedModules.has(m) || fs.existsSync(path.join(aiDir, m)));
+  const targetModules = plan.targetModules.filter(m => mergedModules.has(m) || readModule(aiDir, m, run) !== undefined);
 
   if (plan.stayItems.length > 0) {
     const envItems = plan.stayItems.filter(i =>
@@ -409,8 +410,17 @@ export function migrateSource(
     if (switchMode && !upsert('unmanaged')) warn(`${vendorName} is still recorded as pointer; restore it with: charter adf vendor set ${vendorName} unmanaged`);
   };
 
-  // Apply if not dry-run
-  if (!dryRun) {
+  if (dryRun) {
+    // The same merge in memory, so that the next source is planned on what this one would leave (#538)
+    for (const module of moduleBackups.keys()) needsBackup(aiDir, module, run);
+    for (const [module, sectionGroups] of Object.entries(moduleGroups)) {
+      try {
+        applyMigrationToModule(aiDir, module, sectionGroups, mergeStrategy, run, true);
+      } catch {
+        // The plan is of the modules that can be read
+      }
+    }
+  } else {
     try {
       // Backup
       if (!noBackup) {
@@ -440,7 +450,8 @@ export function migrateSource(
           () => recordWrittenVendorModes(aiDir, [sourcePath], 'pointer', 'adf migrate', warn),
           // CLAUDE.md can be a pointer from before this run
           () => {
-            if (path.basename(sourcePath) !== 'CLAUDE.md' && registrations.some(r => r.status === 'added')) updateModuleIndex('CLAUDE.md', aiDir);
+            // already-registered too: a run that failed can have added it (#538)
+            if (path.basename(sourcePath) !== 'CLAUDE.md' && registrations.some(r => r.status !== 'skipped')) updateModuleIndex('CLAUDE.md', aiDir);
           },
         ],
       });
@@ -484,30 +495,17 @@ function groupByModule(
   return result;
 }
 
-/** The sections of a module, for counting: none when it is not there or does not parse. */
-function moduleSections(modulePath: string): AdfDocument['sections'] {
-  try {
-    return parseAdf(fs.readFileSync(modulePath, 'utf-8')).sections;
-  } catch {
-    return [];
-  }
-}
-
 function applyMigrationToModule(
   aiDir: string,
   module: string,
   sectionGroups: Record<string, MigrationItem[]>,
   mergeStrategy: MergeStrategy,
   run: MergeRun,
+  dryRun = false,
 ): void {
   // Load or create module document
-  const modulePath = path.join(aiDir, module);
-  let doc: AdfDocument;
-  if (fs.existsSync(modulePath)) {
-    doc = parseAdf(fs.readFileSync(modulePath, 'utf-8'));
-  } else {
-    doc = { version: '0.1', sections: [] };
-  }
+  const before = readModule(aiDir, module, run);
+  let doc: AdfDocument = before === undefined ? { version: '0.1', sections: [] } : parseAdf(before);
 
   const ops: PatchOperation[] = [];
   // dedupe: what the module holds counts as seen, in a text section too (#448)
@@ -570,7 +568,7 @@ function applyMigrationToModule(
     }
   }
 
-  if (doc.sections.length > 0 || fs.existsSync(modulePath)) fs.writeFileSync(modulePath, formatAdf(doc));
+  if (doc.sections.length > 0 || before !== undefined) writeModule(aiDir, module, formatAdf(doc), run, dryRun);
 }
 
 // ============================================================================

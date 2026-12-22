@@ -8,6 +8,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseAdf } from '@stackbilt/adf';
 import { adfMigrateCommand } from '../commands/adf-migrate';
+import { bootstrapCommand } from '../commands/bootstrap';
 import type { CLIOptions } from '../index';
 
 const options: CLIOptions = { configPath: '.charter', format: 'json', ciMode: false, yes: true };
@@ -111,6 +112,106 @@ describe('adf migrate --merge-strategy replace (#538)', () => {
     expect(planned[1]).toEqual(['+1 CONSTRAINTS (in place of 2, 2 of them not in the new text)']);
     expect(fs.readFileSync('.ai/manifest.adf', 'utf-8')).toBe(manifest);
     expect(await migrate()).toEqual(planned);
+  });
+
+  // The dry run merges in memory, so a later vendor file sees what an earlier one would write
+  describe('a dry run with several vendor files', () => {
+    type Action = { type: string; target: string; detail: string; module?: string };
+    async function plan(strategy: string, ...args: string[]): Promise<string[][]> {
+      vi.mocked(console.log).mockClear();
+      expect(await adfMigrateCommand(options, ['--yes', '--merge-strategy', strategy, ...args])).toBe(0);
+      const { sources } = JSON.parse(vi.mocked(console.log).mock.calls.at(-1)!.join(' ')) as { sources: Array<{ actions: Action[] }> };
+      return sources.map(s => s.actions.filter(a => a.type === 'MERGE' || a.type === 'REGISTER')
+        .map(a => (a.type === 'MERGE' ? `${a.target} ${a.detail}` : `REGISTER ${a.module}`)));
+    }
+
+    it('dedupe leaves the rules an earlier file would add out when it picks a module', async () => {
+      core('  - old one\n');
+      fs.writeFileSync('.ai/manifest.adf', 'ADF: 0.1\n\nDEFAULT_LOAD:\n  - core.adf\n\nON_DEMAND:\n  - gizmo.adf (Triggers on: gizmo)\n');
+      fs.writeFileSync('.ai/gizmo.adf', 'ADF: 0.1\n\nCONTEXT:\n  - g\n');
+      const rules = '# P\n\n## Rules\n\n- NEVER push to main\n- NEVER log secrets\n';
+      fs.writeFileSync('CLAUDE.md', rules);
+      fs.writeFileSync('GEMINI.md', `${rules}- NEVER touch the gizmo\n`);
+      const before = fs.readFileSync('.ai/core.adf', 'utf-8');
+      const planned = await plan('dedupe', '--dry-run');
+      expect(fs.readFileSync('.ai/core.adf', 'utf-8')).toBe(before);
+      expect(await plan('dedupe')).toEqual(planned);
+    });
+
+    it.each(['dedupe', 'append', 'replace'])('%s names a module that an earlier file would create', async (strategy) => {
+      core('  - old one\n');
+      for (const f of ['CLAUDE.md', 'GEMINI.md']) fs.writeFileSync(f, '# P\n\n## API Backend\n\n- NEVER expose x\n');
+      const planned = await plan(strategy, '--dry-run');
+      expect(planned[1]).toContain('REGISTER backend.adf');
+      expect(fs.existsSync('.ai/backend.adf')).toBe(false);
+      expect(await plan(strategy)).toEqual(planned);
+    });
+  });
+
+  it('refreshes the module index of an earlier pointer when a failed run is run again', async () => {
+    core('  - old one\n');
+    fs.writeFileSync('CLAUDE.md', SOURCE);
+    await migrate('--no-backup');
+    fs.writeFileSync('AGENTS.md', '# P\n\n## API Backend\n\n- NEVER expose x\n');
+    fs.writeFileSync('GEMINI.md', '# P\n\n## Notes\n\nRed.\n');
+    fs.chmodSync('GEMINI.md', 0o444);
+    try {
+      await expect(migrate('--no-backup')).rejects.toThrow(/EPERM|EACCES/);
+    } finally {
+      fs.chmodSync('GEMINI.md', 0o644);
+    }
+    expect(fs.readFileSync('CLAUDE.md', 'utf-8')).not.toContain('| backend.adf |');
+    await migrate('--no-backup');
+    expect(fs.readFileSync('CLAUDE.md', 'utf-8')).toContain('| backend.adf |');
+  });
+
+  it('leaves the module index alone when the manifest cannot be read, or lists nothing new', async () => {
+    core('  - old one\n');
+    fs.writeFileSync('CLAUDE.md', SOURCE);
+    await migrate('--no-backup');
+    // As a checkout with CRLF line endings has it
+    const pointer = fs.readFileSync('CLAUDE.md', 'utf-8').replace(/\r?\n/g, '\r\n');
+    fs.writeFileSync('CLAUDE.md', pointer);
+    fs.writeFileSync('AGENTS.md', '# P\n\n## Notes\n\nGreen.\n');
+    await migrate('--no-backup');
+    expect(fs.readFileSync('CLAUDE.md', 'utf-8')).toBe(pointer);
+    fs.rmSync('.ai/manifest.adf');
+    fs.writeFileSync('GEMINI.md', '# P\n\n## Notes\n\nRed.\n');
+    await migrate('--no-backup');
+    expect(fs.readFileSync('CLAUDE.md', 'utf-8')).toBe(pointer);
+  });
+
+  it('bootstrap leaves every vendor file as it was when one cannot become a pointer, and can be run again', async () => {
+    fs.rmSync('.ai', { recursive: true });
+    fs.writeFileSync('package.json', '{"name":"x"}');
+    fs.writeFileSync('CLAUDE.md', SOURCE);
+    fs.writeFileSync('GEMINI.md', '# P\n\n## API Backend\n\n- NEVER expose x\n');
+    const bootstrap = () => bootstrapCommand(options, ['--yes', '--skip-install', '--skip-doctor']);
+    fs.chmodSync('GEMINI.md', 0o444);
+    try {
+      await bootstrap().catch(() => undefined);
+    } finally {
+      fs.chmodSync('GEMINI.md', 0o644);
+    }
+    expect(fs.readFileSync('CLAUDE.md', 'utf-8')).toBe(SOURCE);
+    expect(fs.readFileSync('GEMINI.md', 'utf-8')).toContain('NEVER expose x');
+    await bootstrap();
+    expect(fs.readFileSync('CLAUDE.md', 'utf-8')).toContain('| backend.adf |');
+    expect(fs.readFileSync('GEMINI.md', 'utf-8')).not.toContain('NEVER expose x');
+    expect(fs.readFileSync('.ai/core.adf', 'utf-8').split('Remember the blue key.')).toHaveLength(2);
+    expect(fs.readFileSync('.ai/backend.adf', 'utf-8').split('NEVER expose x')).toHaveLength(2);
+  });
+
+  it.each([
+    ['under sub-headings', '  Security:\n    - NEVER log secrets\n    - NEVER commit .env\n  Git:\n    - NEVER push to main\n', 4],
+    ['under another item', '  - Security:\n    - NEVER log secrets\n    - NEVER commit .env\n  Prose\n', 3],
+    ['after a fence of the same item that never closes', '  - Security:\n    ```sh\n    make\n    - NEVER log secrets\n  - Run\n    ```\n    make\n    ```\n', 3],
+    ['in tabs', '\tSecurity:\n\t\t- NEVER log secrets\n\t\t- NEVER commit .env\n', 3],
+    ['but not a list in the code of an item', '  - Config\n    ```yaml\n    - a\n    - b\n    ```\n  - NEVER log secrets\n', 2],
+  ])('counts indented items %s', async (_what, rules, count) => {
+    fs.writeFileSync('.ai/core.adf', `ADF: 0.1\n\nCONSTRAINTS [load-bearing]:\n${rules}`);
+    fs.writeFileSync('CLAUDE.md', '# P\n\n## Rules\n\n- ALWAYS sign\n');
+    expect(await migrate('--dry-run')).toEqual([[`+1 CONSTRAINTS (in place of ${count}, ${count} of them not in the new text)`]]);
   });
 
   it('takes two paths to one module as one', async () => {

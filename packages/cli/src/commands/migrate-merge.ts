@@ -29,10 +29,12 @@ export interface MergeRun {
   pointers: PendingPointer[];
   /** Dry run: manifest.adf as the sources so far would leave it; a later one is routed by it. */
   manifestText?: string;
+  /** Dry run: the modules as the sources so far would leave them, by fileKey. Read with readModule. */
+  planned: Map<string, string>;
 }
 
 export function newMergeRun(): MergeRun {
-  return { seen: new DuplicateIndex(), placed: new Map(), backedUp: new Set(), pointers: [] };
+  return { seen: new DuplicateIndex(), placed: new Map(), backedUp: new Set(), pointers: [], planned: new Map() };
 }
 
 export function copyMergeRun(run: MergeRun): MergeRun {
@@ -41,6 +43,8 @@ export function copyMergeRun(run: MergeRun): MergeRun {
     placed: new Map([...run.placed].map(([place, index]) => [place, index.copy()])),
     backedUp: new Set(run.backedUp),
     pointers: [...run.pointers],
+    manifestText: run.manifestText,
+    planned: new Map(run.planned),
   };
 }
 
@@ -55,6 +59,27 @@ function fileKey(aiDir: string, module: string): string {
     // Not there: the path as it is
   }
   return moduleKey(file, isCaseInsensitiveDir(aiDir));
+}
+
+/** A module as this run has left it so far, in a dry run too; undefined when it is not there. */
+export function readModule(aiDir: string, module: string, run: MergeRun): string | undefined {
+  const file = path.join(aiDir, module);
+  return run.planned.get(fileKey(aiDir, module)) ?? (fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : undefined);
+}
+
+/** Write a module; a dry run keeps it in memory, for the sources after this one. */
+export function writeModule(aiDir: string, module: string, text: string, run: MergeRun, dryRun: boolean): void {
+  if (dryRun) run.planned.set(fileKey(aiDir, module), text);
+  else fs.writeFileSync(path.join(aiDir, module), text);
+}
+
+/** The sections of a module, for counting: none when it is not there or does not parse. */
+export function moduleSections(aiDir: string, module: string, run: MergeRun): AdfSection[] {
+  try {
+    return parseAdf(readModule(aiDir, module, run) ?? '').sections;
+  } catch {
+    return [];
+  }
 }
 
 export interface SectionMerge {
@@ -85,14 +110,45 @@ export function mergeSection(
   return { ...result(index.takeNew(items)), replaces: before || existing.length === 0 ? undefined : existing };
 }
 
+const indentOf = (line: string): number => line.length - line.trimStart().length;
+
+/** The line that closes the fence which lines[at] opens, in the item indented by `indent`; -1 when it opens none or the item ends first. */
+function fenceEnd(lines: string[], at: number, indent: number): number {
+  const open = /^\s*(?:-\s+)?(?:(`{3,})[^`]*|(~{3,}).*)$/s.exec(lines[at]);
+  if (!open) return -1;
+  const fence = open[1] ?? open[2];
+  for (let i = at + 1; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (line === '') continue;
+    if (indentOf(lines[i]) <= indent) return -1;
+    if (line.length >= fence.length && line === fence[0].repeat(line.length)) return i;
+  }
+  return -1;
+}
+
 /**
- * The items of a text section, for counting: each `- ` line begins one. Lines of
- * code are under their item's text, so they are not taken for one, except in code
- * as 2.x wrote it, left of that text: there a `- ` line cannot be told from a
- * rule. So the plan may name too many items, never too few.
+ * The items of a text section, for counting: each `- ` line begins one, however
+ * far it is indented, unless it is in a code block that its item opens and closes.
+ * In other code (as 2.x wrote it, left of the item's text, or without a fence) a
+ * `- ` line cannot be told from a rule, so the plan may name too many items.
  */
 function textItems(value: string): string[] {
-  return value.split(/\n(?=- )/).map(item => item.replace(/^- /, '')).filter(item => item.trim() !== '');
+  const lines = value.split('\n');
+  const items: string[][] = [[]];
+  let indent = -1; // of the item the line is in; -1 for none
+  for (let i = 0; i < lines.length; i++) {
+    const own = indentOf(lines[i]);
+    if (/^\s*-\s/.test(lines[i])) {
+      indent = own;
+      items.push([lines[i].replace(/^\s*-\s+/, '')]);
+    } else {
+      if (lines[i].trim() !== '' && own <= indent) indent = -1;
+      items.at(-1)!.push(lines[i].slice(Math.min(own, Math.max(indent, 0))));
+    }
+    const end = indent < 0 ? -1 : fenceEnd(lines, i, indent);
+    for (; i < end; i++) items.at(-1)!.push(lines[i + 1].slice(Math.min(indentOf(lines[i + 1]), indent)));
+  }
+  return items.map(item => item.join('\n').trimEnd()).filter(item => item.trim() !== '');
 }
 
 /** An old item to compare with the new text; undefined for code whose indent the parser lost (sectionItemKeys). */
