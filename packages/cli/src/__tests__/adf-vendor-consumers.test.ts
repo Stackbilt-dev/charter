@@ -142,7 +142,7 @@ describe('compile --check is mode-aware', () => {
     const byFile = Object.fromEntries(r.json.targets.map(t => [t.file, t]));
     expect(byFile['CLAUDE.md']).toMatchObject({ status: 'pointer-bloated', mode: 'pointer', source: 'inferred', remedy: 'charter adf tidy --source CLAUDE.md' });
     expect(byFile['CLAUDE.md'].extractable).toBeGreaterThan(0);
-    expect(byFile['AGENTS.md']).toEqual({ target: 'agents', file: 'AGENTS.md', mode: 'pointer', source: 'inferred', status: 'pointer-ok', extractable: null, remedy: null, staleReason: null });
+    expect(byFile['AGENTS.md']).toEqual({ target: 'agents', file: 'AGENTS.md', mode: 'pointer', source: 'inferred', status: 'pointer-ok', extractable: null, remedy: null, staleReason: null, retainedSkipped: [] });
     expect(byFile['GEMINI.md']).toMatchObject({ status: 'mode-drift', mode: 'compiled', source: 'recorded', remedy: 'charter adf vendor set GEMINI.md pointer' });
     expect(byFile['.cursorrules']).toMatchObject({ status: 'missing', mode: 'compiled', remedy: 'charter adf compile --target cursor --write' });
     // Legacy keys keep their names and types (INV-P2-9).
