@@ -102,6 +102,17 @@ const TWO = {
 };
 const sh = (body: string): string => `\n\`\`\`sh\n${body}\n\`\`\`\n`;
 
+it('the adf migrate plan leaves out a merge that adds nothing (#529)', async () => {
+  const body = '# Project\n\n## Notes\n\nOne\ntwo.\n';
+  fs.writeFileSync('CLAUDE.md', body);
+  fs.writeFileSync('GEMINI.md', body);
+  await adfMigrateCommand(options, ['--dry-run']);
+  const { sources } = JSON.parse(vi.mocked(console.log).mock.calls.at(-1)!.join(' '));
+  const merges = (sources as Array<{ actions: Array<{ type: string; detail: string }> }>)
+    .map(r => r.actions.filter(a => a.type === 'MERGE').map(a => a.detail));
+  expect(merges).toEqual([['+1 CONTEXT'], []]);
+});
+
 describe.each(Object.entries(TWO))('a heading is compared with what follows it: %s (#529)', (_name, take) => {
   it.each([
     ['text that is elsewhere', '## Notes\n\n### Staging\nUse port 9090.\n\n## B\n\n### Production\nUse port 8080.\n', '## Notes\n\n### Staging\nUse port 8080.\n', '  - Staging\n  - Use port 8080.\n'],
@@ -148,6 +159,12 @@ describe.each(Object.entries(TWO))('a heading is compared with what follows it: 
     const body = (last: string): string => `## Overview\n\n- NEVER use foo\n  without care.\n- NEVER use ${last}\n`;
     await take(body('bar'), body('baz'));
     expect(context()).toEqual({ type: 'list', items: ['already here', 'NEVER use foo', 'without care.', 'NEVER use bar', 'NEVER use baz'] });
+  });
+
+  it('does not repeat text of several lines over a new list item', async () => {
+    const body = (port: number): string => `## Overview\n\n### Staging\nKeep in mind:\n- NEVER use port ${port}\n`;
+    await take(body(1), body(9));
+    expect(context()).toEqual({ type: 'list', items: ['already here', 'Staging', 'Keep in mind:', 'NEVER use port 1', 'NEVER use port 9'] });
   });
 
   it('keeps a heading over a sub-heading that comes again', async () => {

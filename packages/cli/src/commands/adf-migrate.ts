@@ -331,8 +331,9 @@ export function migrateSource(
     const counts = Object.entries(sectionGroups).map(([sec, items]) => {
       const fresh = mergeStrategy === 'dedupe' ? counted.takeNew(items) : items;
       written.push(...fresh);
-      return `${fresh.flatMap(itemsForAdf).length} ${sec}`;
-    });
+      return { sec, count: fresh.flatMap(itemsForAdf).length };
+    }).filter(({ count }) => count > 0).map(({ sec, count }) => `${count} ${sec}`);
+    if (counts.length === 0) continue;
     actions.push({
       type: 'MERGE',
       target: path.join(aiDir, module),

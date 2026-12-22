@@ -660,6 +660,9 @@ function compareUnits(items: readonly MigrationItem[]): Array<{ unit: MigrationI
  * is not there yet counts as not there either. Text in CONTEXT never counts
  * against a rule bound for another section: a sentence that is also a heading
  * would take the rule out of CONSTRAINTS (#529).
+ *
+ * The pairs are known only for the item objects buildMigrationPlan returns: a
+ * copy of an item ({ ...item }, or one read back from JSON) is compared on its own.
  */
 export class DuplicateIndex {
   /** The keys of the items of each section, in order. */
