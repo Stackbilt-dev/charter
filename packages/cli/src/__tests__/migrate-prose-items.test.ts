@@ -70,6 +70,57 @@ describe('counts match what is written (#529)', () => {
     fs.writeFileSync('CLAUDE.md', `# Project\n\n${NOTES}`);
     await adfMigrateCommand(options, ['--source', 'CLAUDE.md', '--dry-run']);
     expect(vi.mocked(console.log).mock.calls.flat().join('\n')).toContain('+6 CONTEXT');
+    // A paragraph that comes twice is written once, from one file or two
+    vi.mocked(console.log).mockClear();
+    fs.writeFileSync('CLAUDE.md', '# Project\n\n## A\n\nOne\ntwo.\n\n- NEVER push\n\nOne\ntwo.\n');
+    fs.writeFileSync('GEMINI.md', '# Project\n\n## A\n\nOne\ntwo.\n\nMore.\n\nText.\n');
+    await adfMigrateCommand(options, ['--dry-run']);
+    const details = () => vi.mocked(console.log).mock.calls.flat().join('\n').match(/\+\d+ C\w+(?:, \+\d+ C\w+)*/g);
+    const planned = details();
+    expect(planned).toEqual(['+1 CONTEXT, +1 CONSTRAINTS', '+3 CONTEXT']);
+    vi.mocked(console.log).mockClear();
+    await adfMigrateCommand(options, ['--yes']);
+    expect(details()).toEqual(planned);
+    expect(context()).toEqual({ type: 'list', items: ['already here', 'One two.', 'One two.', 'More.', 'Text.'] });
+  });
+});
+
+/** What two vendor files hold, taken in by one run, or by one run each. */
+const TWO = {
+  'migrate, two runs': async (a: string, b: string) => { await COMMANDS.migrate(a); await COMMANDS.migrate(b); },
+  'tidy, two runs': async (a: string, b: string) => { await COMMANDS.tidy(a); await COMMANDS.tidy(b); },
+  'migrate, two files': async (a: string, b: string) => {
+    fs.writeFileSync('CLAUDE.md', `# Project\n\n${a}`);
+    fs.writeFileSync('GEMINI.md', `# Project\n\n${b}`);
+    expect(await adfMigrateCommand(options, ['--yes'])).toBe(0);
+  },
+  'tidy, two files': async (a: string, b: string) => {
+    fs.writeFileSync('CLAUDE.md', `${POINTER_CLAUDE_MD}\n${a}`);
+    fs.writeFileSync('GEMINI.md', `${POINTER_CLAUDE_MD}\n${b}`);
+    expect(await adfTidyCommand(options, ['--source', 'CLAUDE.md', '--source', 'GEMINI.md'])).toBe(0);
+  },
+};
+const sh = (body: string): string => `\n\`\`\`sh\n${body}\n\`\`\`\n`;
+
+describe.each(Object.entries(TWO))('a heading is compared with what follows it: %s (#529)', (_name, take) => {
+  it.each([
+    ['text that is elsewhere', '## Notes\n\n### Staging\nUse port 9090.\n\n## B\n\n### Production\nUse port 8080.\n', '## Notes\n\n### Staging\nUse port 8080.\n', '  - Staging\n  - Use port 8080.\n'],
+    ['new code', '## A\n\n### Examples\nRun these first.\n', `## B\n\n### Examples\n${sh('make demo')}`, '  - Examples\n  - ```sh\n    make demo\n'],
+    ['code that is elsewhere', `## A\n\n### Staging\nBy hand.\n\n### Production\n${sh('make b')}`, `## A\n\n### Staging\n${sh('make b')}`, '  - Staging\n  - ```sh\n    make b\n'],
+    ['new code after a line of text', '## A\n\n### Setup\nRun this:\n', `## B\n\nRun this:\n${sh('make b')}`, '  - Run this:\n  - ```sh\n    make b\n'],
+  ])('keeps a heading or line over %s', async (_what, first, second, expected) => {
+    await take(first, second);
+    const text = fs.readFileSync('.ai/core.adf', 'utf-8');
+    expect(text).toContain(expected);
+    await COMMANDS.migrate(second);
+    await COMMANDS.tidy(first);
+    expect(fs.readFileSync('.ai/core.adf', 'utf-8')).toBe(text);
+  });
+
+  it('adds a heading with the same code once', async () => {
+    const body = `## A\n\n### Examples\n${sh('make demo')}`;
+    await take(body, body);
+    expect(fs.readFileSync('.ai/core.adf', 'utf-8').match(/make demo|- Examples/g)).toEqual(['- Examples', 'make demo']);
   });
 });
 

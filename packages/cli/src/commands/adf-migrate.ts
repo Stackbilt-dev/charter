@@ -22,7 +22,7 @@ import type { AdfDocument, PatchOperation, MigrationItem, MigrationPlan, Trigger
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
-import { itemsForAdf, stayItemText, unseen } from './code-block-text';
+import { itemsForAdf, stayItemText } from './code-block-text';
 import { POINTER_CLAUDE_MD_HYBRID, pointerTemplateFor } from './pointer-templates';
 import { withoutPreflightLines } from './preflight-block';
 import {
@@ -322,10 +322,17 @@ export function migrateSource(
   // Group migrate items by target module and section
   const moduleGroups = groupByModule(plan.migrateItems);
 
+  // Counted as the merge below will write them. A dry run writes nothing, so what
+  // it counts has to stay in `seen` for the next source (#529).
+  const counted = dryRun ? seen : seen.copy();
+  const written: MigrationItem[] = [];
   for (const [module, sectionGroups] of Object.entries(moduleGroups)) {
-    const counts = Object.entries(sectionGroups).map(
-      ([sec, items]) => `${items.flatMap(itemsForAdf).length} ${sec}`
-    );
+    if (mergeStrategy === 'dedupe') counted.addSections(moduleSections(path.join(aiDir, module)));
+    const counts = Object.entries(sectionGroups).map(([sec, items]) => {
+      const fresh = mergeStrategy === 'dedupe' ? counted.takeNew(items) : items;
+      written.push(...fresh);
+      return `${fresh.flatMap(itemsForAdf).length} ${sec}`;
+    });
     actions.push({
       type: 'MERGE',
       target: path.join(aiDir, module),
@@ -399,7 +406,7 @@ export function migrateSource(
       registration = register();
 
       // Write pointer with retained STAY items (and optional architecture summary)
-      writePointerWithRetained(fullPath, sourcePath, plan.stayItems, keepSummary ? plan : undefined, coexist, aiDir);
+      writePointerWithRetained(fullPath, sourcePath, plan.stayItems, keepSummary ? { ...plan, migrateItems: written } : undefined, coexist, aiDir);
       pointerWritten = true;
       recordWrittenVendorModes(aiDir, [sourcePath], 'pointer', 'adf migrate', warn);
 
@@ -447,6 +454,15 @@ function groupByModule(
   return result;
 }
 
+/** The sections of a module, for counting: none when it is not there or does not parse. */
+function moduleSections(modulePath: string): AdfDocument['sections'] {
+  try {
+    return parseAdf(fs.readFileSync(modulePath, 'utf-8')).sections;
+  } catch {
+    return [];
+  }
+}
+
 function applyMigrationToModule(
   modulePath: string,
   sectionGroups: Record<string, MigrationItem[]>,
@@ -471,7 +487,7 @@ function applyMigrationToModule(
       ? 'load-bearing' as const
       : 'advisory' as const;
     // dedupe: one copy a run of the same text, from any section or module (#448)
-    const newItems = (mergeStrategy === 'dedupe' ? unseen(items, seen) : items).flatMap(itemsForAdf);
+    const newItems = (mergeStrategy === 'dedupe' ? seen.takeNew(items) : items).flatMap(itemsForAdf);
 
     if (!existingSection) {
       // Add new section with all items as list

@@ -1,16 +1,7 @@
 /** Writing parsed markdown back out, for adf tidy and adf migrate (#448). */
 
 import { proseItems } from '@stackbilt/adf';
-import type { DuplicateIndex, MarkdownElement, MigrationItem } from '@stackbilt/adf';
-
-/** The items whose text is not in `seen` yet, the same text once; each is added to `seen` (#448). */
-export function unseen(items: MigrationItem[], seen: DuplicateIndex): MigrationItem[] {
-  return items.filter(({ element, classification }) => {
-    if (seen.has(element, classification.targetSection)) return false;
-    seen.addElement(element, classification.targetSection);
-    return true;
-  });
-}
+import type { MarkdownElement, MigrationItem } from '@stackbilt/adf';
 
 /** The whole block between the fences it came with, so its own text cannot close it early. */
 export function fencedCodeBlock(el: MarkdownElement): string {

@@ -215,7 +215,7 @@ Classify a single markdown element into an ADF routing decision. Returns STAY (e
 
 ### `buildMigrationPlan(sections: MarkdownSection[], existingAdf?: AdfDocument): MigrationPlan`
 
-Build a complete migration plan from parsed markdown sections. If `existingAdf` is provided, an item the document already holds as the same text (see `exactDuplicateKey`) is marked STAY with reason `Already exists in ADF (deduplicated)`. A code block matches its fenced form, and items inside a text section are found too. Prose is there when all of its `parts` are, and text in `CONTEXT` never counts against a rule bound for another section (see `DuplicateIndex`). Before 3.0.0 this used Jaccard similarity (`isDuplicateItem`), which also skipped near-duplicates such as a command that differs by one flag. Returns classified items, STAY/MIGRATE split, target modules, and summary counts.
+Build a complete migration plan from parsed markdown sections. If `existingAdf` is provided, an item the document already holds as the same text (see `exactDuplicateKey`) is marked STAY with reason `Already exists in ADF (deduplicated)`. A code block matches its fenced form, and items inside a text section are found too. Prose is there when one section holds all of its `parts` in order, a heading or text only together with the item after it, and text in `CONTEXT` never counts against a rule bound for another section (see `DuplicateIndex`). Before 3.0.0 this used Jaccard similarity (`isDuplicateItem`), which also skipped near-duplicates such as a command that differs by one flag. Returns classified items, STAY/MIGRATE split, target modules, and summary counts.
 
 ### `isDuplicateItem(existing: string, candidate: string): boolean`
 

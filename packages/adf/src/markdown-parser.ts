@@ -149,10 +149,22 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
   let apart = true;
   /** Blank lines since the last line of text. */
   let blanks = 0;
+  /** The last line of text was indented code; blank lines and list lines in the code leave this set. */
+  let inCode = false;
   /** In a table without outer pipes. */
   let inTable = false;
   /** Column of the text of the list item above, 0 outside a list: code is indented 4 more. */
   let itemIndent = 0;
+
+  /** A line that starts a block of its own ends the list items whose text it is left of. */
+  function endItems(line: string): void {
+    const indent = indentOf(line);
+    itemIndent = indent < 2 ? 0 : Math.min(itemIndent, indent);
+  }
+
+  function isCode(line: string): boolean {
+    return (apart || inCode) && indentOf(line) >= itemIndent + 4;
+  }
 
   function closeProse(): void {
     const last = currentElements[currentElements.length - 1];
@@ -169,11 +181,14 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
 
   /** Add a line of text to the last element when it is prose, or start one with it. */
   function addText(line: string, next: string | undefined): void {
-    if (apart) inTable = false;
+    if (apart) {
+      inTable = false;
+      endItems(line);
+    }
     if (!inTable && line.includes('|') && isTableDelimiter(next)) inTable = true;
     const last = currentElements[currentElements.length - 1];
     const lastPart = last?.type === 'prose' ? parts[parts.length - 1] : undefined;
-    const code = !inTable && (apart || lastPart?.code === true) && indentOf(line) >= itemIndent + 4;
+    const code = !inTable && isCode(line);
     const alone = !code && (inTable || STANDALONE_RE.test(line));
     const item = !code && !alone && OTHER_LIST_ITEM_RE.test(line);
 
@@ -188,6 +203,7 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
 
     if (item) itemIndent = indentOf(line, /^\s*\S+\s+/);
     else if (indentOf(line) === 0) itemIndent = 0;
+    inCode = code;
     blanks = 0;
     // The line after a heading, a rule or a hard line break starts a part; so does each row of a table.
     apart = !code && !inTable && (alone || / {2}$|\\$/.test(line));
@@ -196,13 +212,20 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
   /** What follows a heading, a code block or a table starts afresh. */
   function startApart(): void {
     apart = true;
+    inCode = false;
     blanks = 0;
     inTable = false;
   }
 
-  /** What follows a rule continues it, unless a blank line comes first. */
+  /**
+   * What follows a rule continues it, unless a blank line comes first. A list line
+   * in indented code is read as a rule too, but the lines after it are still code.
+   */
   function afterRule(line: string): void {
+    const code = isCode(line);
     startApart();
+    inCode = code;
+    if (code) return;
     apart = false;
     itemIndent = indentOf(line, /^\s*\S+\s+/);
   }
@@ -245,6 +268,7 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
         });
       }
       i = fence.end - 1;
+      endItems(line);
       startApart();
       continue;
     }
@@ -308,6 +332,7 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
     // Table rows: buffer consecutive `| ... |` lines into a single table-block
     if (/^\s*\|.*\|/.test(line)) {
       tableLines.push(line.trim());
+      endItems(line);
       startApart();
       continue;
     }

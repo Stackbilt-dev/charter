@@ -607,40 +607,103 @@ export function proseItems(element: MarkdownElement): string[] {
 }
 
 /**
- * The text .ai/ holds, to tell which migrated elements are there already (#448).
- * An element is compared whole; prose of several parts is there too when every
- * part is. Text in CONTEXT never counts against a rule bound for another section:
- * a sentence that is also a heading would take the rule out of CONSTRAINTS (#529).
+ * The items of one section, split where each can be dropped as a duplicate on
+ * its own (#529). A heading or line of text stays with the item it stands over,
+ * and text of several lines with the code, table or list item after it: ".ai/ has
+ * 'Staging' and has this code" does not say that the code is there for Staging.
+ */
+function compareUnits(items: readonly MigrationItem[]): MigrationItem[][] {
+  const units: MigrationItem[][] = [];
+  let over: MigrationItem | undefined;
+  for (const item of items) {
+    const joined = over?.element.type === 'prose' && over.sourceHeading === item.sourceHeading
+      && (item.element.type !== 'prose' || !over.element.content.includes('\n'));
+    if (joined) units[units.length - 1].push(item);
+    else units.push([item]);
+    over = item;
+  }
+  return units;
+}
+
+/**
+ * The text .ai/ holds, to tell which migrated items are there already (#448).
+ * What belongs together (compareUnits) is there only when one section holds all
+ * of it, in order and with nothing between; prose either as an item for each of
+ * its parts or, from earlier versions, as one item. Text in CONTEXT never counts
+ * against a rule bound for another section: a sentence that is also a heading
+ * would take the rule out of CONSTRAINTS (#529).
  */
 export class DuplicateIndex {
-  private readonly context = new Set<string>();
-  private readonly rules = new Set<string>();
+  /** The keys of the items of each section, in order. */
+  private readonly runs: Array<{ sectionKey: string; keys: string[] }> = [];
+  /** Where each key is: a run, and a position in it. */
+  private readonly places = new Map<string, Array<[run: number, at: number]>>();
 
   constructor(sections: readonly AdfSection[] = []) {
     this.addSections(sections);
   }
 
-  private keysFor(sectionKey: string): Set<string> {
-    return sectionKey === 'CONTEXT' ? this.context : this.rules;
+  private add(run: number, key: string): void {
+    const places = this.places.get(key) ?? [];
+    places.push([run, this.runs[run].keys.push(key) - 1]);
+    this.places.set(key, places);
   }
 
   /** Every item the sections hold. */
   addSections(sections: readonly AdfSection[]): void {
-    for (const section of sections) for (const key of sectionItemKeys(section)) this.keysFor(section.key).add(key);
+    for (const section of sections) {
+      const run = this.runs.push({ sectionKey: section.key, keys: [] }) - 1;
+      for (const key of sectionItemKeys(section)) this.add(run, key);
+    }
   }
 
-  /** An element written into the section `sectionKey`, as a whole: not each of its parts. */
-  addElement(element: MarkdownElement, sectionKey: string): void {
-    this.keysFor(sectionKey).add(exactDuplicateKey(dedupText(element)));
+  copy(): DuplicateIndex {
+    const copy = new DuplicateIndex();
+    for (const { sectionKey, keys } of this.runs) {
+      const run = copy.runs.push({ sectionKey, keys: [] }) - 1;
+      for (const key of keys) copy.add(run, key);
+    }
+    return copy;
   }
 
-  /** Whether the text of an element bound for the section `sectionKey` is there. */
-  has(element: MarkdownElement, sectionKey: string): boolean {
-    const known = (text: string): boolean => {
-      const key = exactDuplicateKey(text);
-      return this.rules.has(key) || (sectionKey === 'CONTEXT' && this.context.has(key));
-    };
-    return known(dedupText(element)) || (element.parts !== undefined && proseItems(element).every(known));
+  /**
+   * The items, all bound for one section, whose text is not there yet. Each is
+   * added, so the same text comes back once.
+   */
+  takeNew(items: readonly MigrationItem[]): MigrationItem[] {
+    if (items.length === 0) return [];
+    const run = this.runs.push({ sectionKey: items[0].classification.targetSection, keys: [] }) - 1;
+    return compareUnits(items).flatMap(unit => {
+      if (this.has(unit)) return [];
+      for (const { element } of unit) this.add(run, exactDuplicateKey(dedupText(element)));
+      return unit;
+    });
+  }
+
+  /** The items, all bound for one section, that are there already. */
+  known(items: readonly MigrationItem[]): MigrationItem[] {
+    return compareUnits(items).filter(unit => this.has(unit)).flat();
+  }
+
+  private has(unit: readonly MigrationItem[]): boolean {
+    const target = unit[0].classification.targetSection;
+    const wanted = unit.map(({ element }) => ({
+      whole: exactDuplicateKey(dedupText(element)),
+      parts: element.parts && proseItems(element).map(exactDuplicateKey),
+    }));
+    const { whole, parts } = wanted[0];
+    const starts = [...(this.places.get(whole) ?? []), ...((parts && this.places.get(parts[0])) ?? [])];
+    return starts.some(([run, start]) => {
+      const { sectionKey, keys } = this.runs[run];
+      if (sectionKey === 'CONTEXT' && target !== 'CONTEXT') return false;
+      let at = start;
+      return wanted.every(want => {
+        if (keys[at] === want.whole) return ++at > 0;
+        if (!want.parts?.every((key, i) => keys[at + i] === key)) return false;
+        at += want.parts.length;
+        return true;
+      });
+    });
   }
 }
 
@@ -667,7 +730,7 @@ function tokenize(text: string): string[] {
  * Build a complete migration plan from parsed markdown sections.
  *
  * If existingAdf is provided, an item that is already there, word for word
- * (isExactDuplicate), is marked STAY with reason 'Already exists in ADF
+ * (see DuplicateIndex), is marked STAY with reason 'Already exists in ADF
  * (deduplicated)'. A near-duplicate is migrated, so no text is dropped (#448).
  */
 export function buildMigrationPlan(
@@ -682,32 +745,23 @@ export function buildMigrationPlan(
   const existing = new DuplicateIndex(existingAdf?.sections);
 
   for (const section of sections) {
+    const bySection = new Map<string, MigrationItem[]>();
     for (const element of section.elements) {
       const classification = classifyElement(element, section.heading, triggerMap, config);
+      const item: MigrationItem = { element, sourceHeading: section.heading, classification };
+      items.push(item);
+      if (classification.decision !== 'MIGRATE') continue;
+      const { targetSection } = classification;
+      if (!bySection.has(targetSection)) bySection.set(targetSection, []);
+      bySection.get(targetSection)!.push(item);
+    }
 
-      // Dedup against existing ADF
-      if (classification.decision === 'MIGRATE') {
-        const isDup = existing.has(element, classification.targetSection);
-        if (isDup) {
-          // Still track as STAY (already migrated)
-          items.push({
-            element,
-            sourceHeading: section.heading,
-            classification: {
-              ...classification,
-              decision: 'STAY',
-              reason: 'Already exists in ADF (deduplicated)',
-            },
-          });
-          continue;
-        }
+    // Dedup against existing ADF; still tracked, as STAY (already migrated)
+    for (const group of bySection.values()) {
+      for (const { classification } of existing.known(group)) {
+        classification.decision = 'STAY';
+        classification.reason = 'Already exists in ADF (deduplicated)';
       }
-
-      items.push({
-        element,
-        sourceHeading: section.heading,
-        classification,
-      });
     }
   }
 

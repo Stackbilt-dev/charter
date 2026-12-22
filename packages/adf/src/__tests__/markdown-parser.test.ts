@@ -125,6 +125,11 @@ Some intro text.
       ['a pipe in a paragraph is no table', 'a | b\nc | d', [['a | b c | d']]],
       ['hard line breaks', 'one  \ntwo\\\nthree\nfour', [['one', 'two\\', 'three four']]],
       ['# headings, rules and underlines', 'intro\n# Part Two\nmore\n***\nTitle\n-----\nbody\n===\nend', [['intro', '# Part Two', 'more', '***', 'Title', '-----', 'body', '===', 'end']]],
+      ['a list line inside code leaves the lines after it code', 'Config:\n\n    jobs:\n      - run: x\n        name: y\n    other:\n      key: v', [['Config:', 'jobs:'], ['    name: y\nother:\n  key: v']]],
+      ['code that opens with a list line', 'Config:\n\n    - run: x\n      name: y\n      with: z', [undefined, ['name: y\nwith: z']]],
+      ['a list under a list item is no code', '- a\n\n    - b\n      wrapped\n      twice', [['wrapped twice']]],
+      ['code after a list and a fence', '- item\n\n```\nx\n```\n\n    a:\n      b: 1\n    c: 2', [['a:\n  b: 1\nc: 2']]],
+      ['code after a list and a table', '- item\n\n| x | y |\n\n    a:\n      b: 1\n    c: 2', [['a:\n  b: 1\nc: 2']]],
       ['none for one line', 'one', [undefined]],
     ])('%s', (_name, md, expected) => {
       expect(parts(md)).toEqual(expected);
