@@ -131,15 +131,18 @@ function fenceEnd(lines: string[], at: number, indent: number): number {
  * far it is indented, unless it is in a code block that its item opens and closes.
  * In other code (as 2.x wrote it, left of the item's text, or without a fence) a
  * `- ` line cannot be told from a rule, so the plan may name too many items.
+ * The parser trims the text, so how far the first line was indented is not known:
+ * its code block is trusted only when a later item is not indented either.
  */
 function textItems(value: string): string[] {
   const lines = value.split('\n');
   const items: string[][] = [[]];
+  const first = lines.slice(1).some(line => /^-\s/.test(line)) ? 0 : Infinity;
   let indent = -1; // of the item the line is in; -1 for none
   for (let i = 0; i < lines.length; i++) {
     const own = indentOf(lines[i]);
     if (/^\s*-\s/.test(lines[i])) {
-      indent = own;
+      indent = i === 0 ? first : own;
       items.push([lines[i].replace(/^\s*-\s+/, '')]);
     } else {
       if (lines[i].trim() !== '' && own <= indent) indent = -1;

@@ -165,6 +165,36 @@ describe('adf migrate --merge-strategy replace (#538)', () => {
     expect(fs.readFileSync('CLAUDE.md', 'utf-8')).toContain('| backend.adf |');
   });
 
+  it('refreshes the module index when the failed run had already written all of the text', async () => {
+    fs.writeFileSync('.ai/manifest.adf', 'ADF: 0.1\n\nON_DEMAND:\n  - gizmo.adf (Triggers on: gizmo)\n');
+    const dedupe = () => adfMigrateCommand(options, ['--yes', '--no-backup']);
+    fs.writeFileSync('CLAUDE.md', '# P\n');
+    await dedupe();
+    for (const f of ['AGENTS.md', 'GEMINI.md']) fs.writeFileSync(f, '# P\n\n## Notes\n\nRed.\n');
+    fs.chmodSync('GEMINI.md', 0o444);
+    try {
+      await expect(dedupe()).rejects.toThrow(/EPERM|EACCES/);
+    } finally {
+      fs.chmodSync('GEMINI.md', 0o644);
+    }
+    expect(fs.readFileSync('CLAUDE.md', 'utf-8')).not.toContain('| core.adf |');
+    await dedupe();
+    expect(fs.readFileSync('CLAUDE.md', 'utf-8')).toContain('| core.adf |');
+  });
+
+  it('keeps the module index of this folder when another --ai-dir has nothing new', async () => {
+    core('  - old one\n');
+    fs.writeFileSync('CLAUDE.md', SOURCE + '\n## API Backend\n\n- NEVER expose x\n');
+    await migrate('--no-backup');
+    const pointer = fs.readFileSync('CLAUDE.md', 'utf-8');
+    expect(pointer).toContain('| backend.adf |');
+    fs.mkdirSync('pkg/.ai', { recursive: true });
+    fs.writeFileSync('pkg/.ai/manifest.adf', 'ADF: 0.1\n\nDEFAULT_LOAD:\n  - core.adf\n');
+    fs.writeFileSync('pkg/AGENTS.md', '# P\n\n## Notes\n\nGreen.\n');
+    await migrate('--no-backup', '--source', 'pkg/AGENTS.md', '--ai-dir', 'pkg/.ai');
+    expect(fs.readFileSync('CLAUDE.md', 'utf-8')).toBe(pointer);
+  });
+
   it('leaves the module index alone when the manifest cannot be read, or lists nothing new', async () => {
     core('  - old one\n');
     fs.writeFileSync('CLAUDE.md', SOURCE);
@@ -207,6 +237,7 @@ describe('adf migrate --merge-strategy replace (#538)', () => {
     ['under another item', '  - Security:\n    - NEVER log secrets\n    - NEVER commit .env\n  Prose\n', 3],
     ['after a fence of the same item that never closes', '  - Security:\n    ```sh\n    make\n    - NEVER log secrets\n  - Run\n    ```\n    make\n    ```\n', 3],
     ['in tabs', '\tSecurity:\n\t\t- NEVER log secrets\n\t\t- NEVER commit .env\n', 3],
+    ['after a first item that opens a fence, in a body indented by 4', '    - ```sh\n    - NEVER log secrets\n    - Run\n      ```\n      make\n      ```\n', 3],
     ['but not a list in the code of an item', '  - Config\n    ```yaml\n    - a\n    - b\n    ```\n  - NEVER log secrets\n', 2],
   ])('counts indented items %s', async (_what, rules, count) => {
     fs.writeFileSync('.ai/core.adf', `ADF: 0.1\n\nCONSTRAINTS [load-bearing]:\n${rules}`);

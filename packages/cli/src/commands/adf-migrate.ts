@@ -236,6 +236,7 @@ export function updateModuleIndex(filePath: string, aiDir: string): void {
   if (!fs.existsSync(fullPath)) return;
   let content = fs.readFileSync(fullPath, 'utf-8');
   const index = generateModuleIndex(aiDir);
+  if (!index) return; // No manifest to read: the index it has is the better one
   const re = new RegExp(
     escapeRegexStr(MODULE_INDEX_START) + '[\\s\\S]*?' + escapeRegexStr(MODULE_INDEX_END),
   );
@@ -448,10 +449,11 @@ export function migrateSource(
         write: () => writePointerWithRetained(fullPath, sourcePath, plan.stayItems, keepSummary ? { ...plan, migrateItems: written } : undefined, coexist, aiDir),
         after: [
           () => recordWrittenVendorModes(aiDir, [sourcePath], 'pointer', 'adf migrate', warn),
-          // CLAUDE.md can be a pointer from before this run
+          // CLAUDE.md can be a pointer from before this run. For its own .ai always: a run
+          // that failed can have added a module (#538). Another --ai-dir only if this run did.
           () => {
-            // already-registered too: a run that failed can have added it (#538)
-            if (path.basename(sourcePath) !== 'CLAUDE.md' && registrations.some(r => r.status !== 'skipped')) updateModuleIndex('CLAUDE.md', aiDir);
+            const own = path.relative('.ai', aiDir) === '';
+            if (path.basename(sourcePath) !== 'CLAUDE.md' && (own || registrations.some(r => r.status === 'added'))) updateModuleIndex('CLAUDE.md', aiDir);
           },
         ],
       });
