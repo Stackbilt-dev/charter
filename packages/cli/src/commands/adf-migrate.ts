@@ -23,7 +23,7 @@ import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import { itemsForAdf, stayItemText } from './code-block-text';
 import { buildArchitectureSummary, writePointers } from './migrate-pointers';
-import { assertModulesReadable, backupModule, copyMergeRun, mergeSection, moduleSections, needsBackup, newMergeRun, readModule, replacedNote, writeModule } from './migrate-merge';
+import { assertModulesReadable, backupModule, copyMergeRun, mergeSection, moduleSections, needsBackup, newMergeRun, readModule, replacedNote, sectionAsItems, writeModule } from './migrate-merge';
 import type { MergeRun, MergeStrategy } from './migrate-merge';
 import { POINTER_CLAUDE_MD_HYBRID, pointerTemplateFor } from './pointer-templates';
 import { withoutPreflightLines } from './preflight-block';
@@ -340,7 +340,10 @@ export function migrateSource(
     let replaces = false;
     if (mergeStrategy === 'dedupe') counted.seen.addSections(existing);
     const counts = Object.entries(sectionGroups).flatMap(([sec, items]) => {
-      const merge = mergeSection(aiDir, module, existing.filter(s => s.key === sec), sec, items, mergeStrategy, counted);
+      const copies = existing.filter(s => s.key === sec);
+      const merge = mergeSection(aiDir, module, copies, sec, items, mergeStrategy, counted);
+      // Before anything of this source is written, and in a dry run: it throws for metrics
+      if (merge.texts.length > 0 && !merge.replaces && copies.length > 0) sectionAsItems(module, copies[0]);
       replaces ||= merge.replaces !== undefined;
       written.push(...merge.items);
       return merge.texts.length > 0 ? [`${merge.texts.length} ${sec}${replacedNote(merge)}`] : [];
@@ -536,23 +539,9 @@ function applyMigrationToModule(
       delete existingSection.inline;
       if (copies.some(s => s.weight === 'load-bearing')) existingSection.weight = 'load-bearing';
       ops.push({ op: 'REPLACE_SECTION', key: sectionKey, content: { type: 'list', items: newItems } });
-    } else if (existingSection.content.type === 'text') {
-      // Text sections can't receive ADD_BULLET — convert to list via REPLACE_SECTION
-      const existingText = existingSection.content.value.trim();
-      ops.push({
-        op: 'REPLACE_SECTION',
-        key: sectionKey,
-        content: { type: 'list', items: existingText ? [existingText, ...newItems] : newItems },
-      });
     } else {
-      // Add individual bullets to existing list/map section
-      for (const formatted of newItems) {
-        ops.push({
-          op: 'ADD_BULLET',
-          section: sectionKey,
-          value: formatted,
-        });
-      }
+      const items = [...sectionAsItems(module, existingSection), ...newItems];
+      ops.push({ op: 'REPLACE_SECTION', key: sectionKey, content: { type: 'list', items } });
     }
   }
 

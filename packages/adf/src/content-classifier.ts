@@ -587,6 +587,7 @@ function textSectionItems(value: string): string[] {
  */
 export function sectionItemKeys(section: AdfSection): string[] {
   if (section.content.type === 'list') return section.content.items.map(exactDuplicateKey);
+  if (section.content.type === 'map') return section.content.entries.map(e => exactDuplicateKey(`${e.key}: ${e.value}`));
   if (section.content.type !== 'text') return [];
   const keys = [exactDuplicateKey(section.content.value)];
   for (const item of textSectionItems(section.content.value)) {

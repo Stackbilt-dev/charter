@@ -82,6 +82,18 @@ export function moduleSections(aiDir: string, module: string, run: MergeRun): Ad
   }
 }
 
+/**
+ * What a section holds, as list items, so that text can go after it. A KEY: value
+ * row is an item; text added as a row would be split at its first colon (#541).
+ * Metric rows are only checked against their ceilings as rows, so they stay.
+ */
+export function sectionAsItems(module: string, { key, content }: AdfSection): string[] {
+  if (content.type === 'list') return content.items;
+  if (content.type === 'map') return content.entries.map(e => `${e.key}: ${e.value}`.trimEnd());
+  if (content.type === 'text') return content.value.trim() ? [content.value.trim()] : [];
+  throw new CLIError(`Text cannot be added to ${key} in ${module}: it holds metric rows (key: value / ceiling [unit]), and their ceilings would no longer be checked. Move those rows to a METRICS section and run this again. The vendor files still have their text.`);
+}
+
 export interface SectionMerge {
   items: MigrationItem[];
   /** The items as .adf list items. */

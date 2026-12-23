@@ -31,6 +31,7 @@ import { itemsForAdf, stayItemText } from './code-block-text';
 import { editedSessionStart, pointerTemplateFor } from './pointer-templates';
 import { splitPreflightBlock, withEditedBlocks, withoutPristineBlocks } from './preflight-block';
 import { discoverAgentConfigFiles, fileIdentity } from './adf-migrate';
+import { sectionAsItems } from './migrate-merge';
 import { charterTemplateLines, isVendorFile, resolveVendorMode } from './adf-vendor';
 import { isGeneratedContextModule } from './generated-context';
 import type { ModeSource, VendorFile, VendorMode } from './adf-vendor';
@@ -302,11 +303,11 @@ export async function adfTidyCommand(options: CLIOptions, args: string[]): Promi
 
   // Apply accumulated changes to ADF modules, then restore the thin pointers (if not dry-run)
   const seen = new DuplicateIndex();
+  // All of them before the first is written: one that cannot take the text stops the run (#541)
+  const texts = new Map(Object.entries(allModuleGroups).map(([module, sectionGroups]) =>
+    [module, formatAdf(migratedModule(path.join(aiDir, module), sectionGroups, seen))]));
   if (!dryRun) {
-    for (const [module, sectionGroups] of Object.entries(allModuleGroups)) {
-      const modulePath = path.join(aiDir, module);
-      fs.writeFileSync(modulePath, formatAdf(migratedModule(modulePath, sectionGroups, seen)));
-    }
+    for (const [module, text] of texts) fs.writeFileSync(path.join(aiDir, module), text);
     for (const restore of restores) restore();
   }
 
@@ -317,7 +318,7 @@ export async function adfTidyCommand(options: CLIOptions, args: string[]): Promi
   // A dry run reads the text the real run would write, so both warn alike (#529).
   const moduleWarnings = scanModuleWarnings(modulesModified, module => {
     const modulePath = path.join(aiDir, module);
-    if (dryRun) return formatAdf(migratedModule(modulePath, allModuleGroups[module], seen));
+    if (dryRun) return texts.get(module)!;
     return fs.existsSync(modulePath) ? fs.readFileSync(modulePath, 'utf-8') : null;
   });
 
@@ -618,17 +619,14 @@ function migratedModule(
         content: { type: 'list', items: newItems },
         weight,
       });
-    } else if (existingSection.content.type === 'text') {
-      const existingText = existingSection.content.value.trim();
-      ops.push({
-        op: 'REPLACE_SECTION',
-        key: sectionKey,
-        content: { type: 'list', items: existingText ? [existingText, ...newItems] : newItems },
-      });
     } else {
       // Dedup against existing content: only the same text, never a near-duplicate (#448)
-      const existing = new DuplicateIndex([existingSection]);
-      for (const value of existing.takeNew(fresh).flatMap(itemsForAdf)) ops.push({ op: 'ADD_BULLET', section: sectionKey, value });
+      const added = existingSection.content.type === 'text'
+        ? newItems
+        : new DuplicateIndex([existingSection]).takeNew(fresh).flatMap(itemsForAdf);
+      if (added.length === 0) continue;
+      const items = [...sectionAsItems(path.basename(modulePath), existingSection), ...added];
+      ops.push({ op: 'REPLACE_SECTION', key: sectionKey, content: { type: 'list', items } });
     }
   }
 
