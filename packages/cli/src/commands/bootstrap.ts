@@ -48,9 +48,11 @@ import {
   manifestForPreset,
 } from './adf';
 import { loadPatterns } from '../config';
-import { DuplicateIndex, parseAdf, parseManifest, TARGET_FILENAMES } from '@stackbilt/adf';
+import { parseAdf, parseManifest, TARGET_FILENAMES } from '@stackbilt/adf';
 import type { CompileTarget } from '@stackbilt/adf';
 import { discoverAgentConfigFiles, fileIdentity, migrateSource, updateModuleIndex } from './adf-migrate';
+import { newMergeRun } from './migrate-merge';
+import { writePointers } from './migrate-pointers';
 import { inferVendorMode, recordedModeOf, recordWrittenVendorModes, resolveVendorMode } from './adf-vendor';
 import type { VendorFile } from './adf-vendor';
 import { isCaseInsensitiveDir, moduleKey, registerModules } from './adf-manifest-register';
@@ -1346,12 +1348,13 @@ function runMigratePhase(
     }
 
     // Auto-migrate with --yes; dedupe keeps one copy a run, across every source (#448)
-    const seen = new DuplicateIndex();
+    const run = newMergeRun();
     const results: SourceMigrationResult[] = [];
     for (const source of sources) {
-      const result = migrateSource(source, aiDir, 'dedupe', false, false, false, options, true, seen);
+      const result = migrateSource(source, aiDir, 'dedupe', false, false, false, options, true, run);
       results.push(result);
     }
+    writePointers(run.pointers, w => warnings.push(w));
 
     const migrated = results.filter(r => !r.skipped).length;
     return {
