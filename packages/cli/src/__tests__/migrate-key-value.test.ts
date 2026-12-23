@@ -167,3 +167,27 @@ it('bootstrap moves no text when a later vendor file meets a metric section', as
   expect(fs.readFileSync('CLAUDE.md', 'utf-8')).toContain('The door is red.');
   expect(fs.readFileSync('GEMINI.md', 'utf-8')).toContain('NEVER push to main');
 });
+
+it.each([['--dry-run'], []])('replace takes the place of a metric section reached under two module names (%s)', async (...more) => {
+  fs.writeFileSync('.ai/manifest.adf', 'ADF: 0.1\n\nDEFAULT_LOAD:\n  - core.adf\n\nON_DEMAND:\n  - ./backend.adf (Triggers on: widget, gadget)\n');
+  fs.writeFileSync('.ai/backend.adf', `ADF: 0.1\n\nCONTEXT:\n${METRIC}`);
+  vendor('migrate', '## API Backend\n\nStack traces stay private.\n\n## Notes\n\nThe widget holds a gadget.\n');
+  expect(await adfCommand(options, ['migrate', '--merge-strategy', 'replace', ...more])).toBe(0);
+  if (more.length > 0) return;
+  const text = fs.readFileSync('.ai/backend.adf', 'utf-8');
+  for (const line of ['Stack traces stay private.', 'The widget holds a gadget.']) expect(text).toContain(line);
+  expect(text).not.toContain('entry_loc');
+});
+
+it.each(['append', 'dedupe'])('migrate --merge-strategy %s writes nothing when a later module does not parse, in a dry run too', async (strategy) => {
+  core('CONTEXT:\n  - old\n');
+  fs.writeFileSync('.ai/backend.adf', 'ADF: 9.9\n');
+  vendor('migrate', NOTES);
+  fs.writeFileSync('GEMINI.md', '# P\n\n## API Backend\n\n- NEVER expose x\n');
+  const before = fs.readFileSync('.ai/core.adf', 'utf-8');
+  for (const more of [['--dry-run'], [], []]) {
+    await expect(adfCommand(options, ['migrate', '--merge-strategy', strategy, ...more])).rejects.toThrow(/9\.9/);
+  }
+  expect(fs.readFileSync('.ai/core.adf', 'utf-8')).toBe(before);
+  expect(fs.existsSync('CLAUDE.md.pre-adf-migrate.bak')).toBe(false);
+});

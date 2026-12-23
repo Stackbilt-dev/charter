@@ -93,7 +93,7 @@ export function sectionAsItems(module: string, { key, content }: AdfSection): st
   if (content.type === 'list') return content.items;
   if (content.type === 'map') return content.entries.map(e => `${e.key}: ${e.value}`.trimEnd());
   if (content.type === 'text') return content.value.trim() ? [content.value.trim()] : [];
-  throw new CLIError(`Text cannot be added to ${key} in ${module}: it holds metric rows (key: value / ceiling [unit]), and their ceilings would no longer be checked. Move those rows to a METRICS section and run this again. Nothing was changed.`);
+  throw new CLIError(`Text cannot be added to ${key} in ${module}: it holds metric rows (key: value / ceiling [unit]), and their ceilings would no longer be checked. Move those rows to a METRICS section and run this again. No text was moved.`);
 }
 
 export interface SectionMerge {

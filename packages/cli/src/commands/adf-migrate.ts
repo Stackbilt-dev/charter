@@ -353,8 +353,9 @@ export function migrateSource(
     const counts = Object.entries(sectionGroups).flatMap(([sec, items]) => {
       const copies = existing.filter(s => s.key === sec);
       const merge = mergeSection(aiDir, module, copies, sec, items, mergeStrategy, counted);
-      // Here, so that a plan throws for metrics too
-      if (merge.texts.length > 0 && !merge.replaces && copies.length > 0) sectionAsItems(module, copies[0]);
+      // Here, so that a plan throws for metrics too. replace never adds to an old section,
+      // though `copies` can still hold one that this source replaces under another name
+      if (mergeStrategy !== 'replace' && merge.texts.length > 0 && copies.length > 0) sectionAsItems(module, copies[0]);
       replaces ||= merge.replaces !== undefined;
       written.push(...merge.items);
       return merge.texts.length > 0 ? [`${merge.texts.length} ${sec}${replacedNote(merge)}`] : [];
@@ -429,11 +430,7 @@ export function migrateSource(
     // The same merge in memory, so that the next source is planned on what this one would leave (#538)
     for (const module of moduleBackups.keys()) needsBackup(aiDir, module, run);
     for (const [module, sectionGroups] of Object.entries(moduleGroups)) {
-      try {
-        applyMigrationToModule(aiDir, module, sectionGroups, mergeStrategy, run, true);
-      } catch {
-        // The plan is of the modules that can be read
-      }
+      applyMigrationToModule(aiDir, module, sectionGroups, mergeStrategy, run, true);
     }
   } else {
     try {
