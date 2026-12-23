@@ -13,10 +13,10 @@ updates:
 
   # Pinned SBOM generator used by the Supply Chain workflow (#368). Version
   # updates cover @cyclonedx/cdxgen only: Dependabot does not update the
-  # `overrides` entries for undici and body-parser in .github/sbom/package.json.
-  # When a cdxgen bump lands, check whether its own versions are fixed and bump
-  # or drop each override by hand (the exact pins would otherwise hold undici at
-  # 7.30.2 and body-parser at 2.4.0).
+  # `overrides` entries (undici, body-parser, tar and others) in
+  # .github/sbom/package.json. When a cdxgen bump lands, check whether its own
+  # versions are fixed and bump or drop each override by hand (the exact pins
+  # would otherwise hold them where they are).
   - package-ecosystem: "npm"
     directory: "/.github/sbom"
     schedule:
