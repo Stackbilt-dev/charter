@@ -16,6 +16,11 @@ name: Supply Chain
 # tar, domutils, css-what, parse5, glob, minimatch and semver are overridden for
 # the same reason: cdxgen, up to 12.9.3, pins or asks for versions with open
 # advisories. tar 8 needs Node 22, so the sbom job runs on it.
+#
+# These overrides are only safe for `--type js`: tar 8 breaks cdxgen's archive
+# and container image extraction, and domutils 4 its licence and repository
+# lookups for Go, which then return nothing without an error. Check both before
+# scanning another type.
 
 on:
   push:

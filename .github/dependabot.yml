@@ -16,7 +16,8 @@ updates:
   # `overrides` entries (undici, body-parser, tar and others) in
   # .github/sbom/package.json. When a cdxgen bump lands, check whether its own
   # versions are fixed and bump or drop each override by hand (the exact pins
-  # would otherwise hold them where they are).
+  # would otherwise hold them where they are). They are only safe for the
+  # `--type js` scan; see the header of supply-chain.yml.
   - package-ecosystem: "npm"
     directory: "/.github/sbom"
     schedule:
