@@ -583,7 +583,8 @@ function textSectionItems(value: string): string[] {
  * a text section's whole text and each item in it (#448). A `- ` item of code
  * whose later lines sit left of its text, as 2.x tidy wrote code at column 0,
  * gets no key: the parser cannot tell how far those lines were indented, so it
- * is never a duplicate.
+ * is never a duplicate. A KEY: value row has the key of that text (#541); a
+ * metric has none.
  */
 export function sectionItemKeys(section: AdfSection): string[] {
   if (section.content.type === 'list') return section.content.items.map(exactDuplicateKey);

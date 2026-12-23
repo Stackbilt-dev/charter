@@ -235,7 +235,7 @@ What `isExactDuplicate` compares; use it to look items up in a `Set`. Line endin
 
 ### `sectionItemKeys(section: AdfSection): string[]`
 
-The `exactDuplicateKey` of each item a section holds: its list items, or a text section's whole text and each `- ` item in it (a code fence's lines never start one). This is what `buildMigrationPlan` compares against. A `- ` item of code whose later lines sit left of its text, as 2.x tidy wrote code at column 0, gets no key: reading the file back cannot tell how far those lines were indented, so it is never a duplicate. Map and metric sections have none.
+The `exactDuplicateKey` of each item a section holds: its list items, or a text section's whole text and each `- ` item in it (a code fence's lines never start one). This is what `buildMigrationPlan` compares against. A `- ` item of code whose later lines sit left of its text, as 2.x tidy wrote code at column 0, gets no key: reading the file back cannot tell how far those lines were indented, so it is never a duplicate. A `KEY: value` row has the key of that text; a metric section has none.
 
 ## AST Types
 

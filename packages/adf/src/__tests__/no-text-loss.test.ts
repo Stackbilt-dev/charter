@@ -448,3 +448,9 @@ describe('fence and code-span reading stays linear', () => {
     expect(exactDuplicateKey("`printf '%s  %s'`")).not.toBe(exactDuplicateKey("`printf '%s %s'`"));
   });
 });
+
+it('sectionItemKeys has a key for each KEY: value row, and none for a metric (#541)', () => {
+  const [map, metric] = parseAdf('ADF: 0.1\n\nCONTEXT:\n  OWNER: ann\n  TEAM: core\n\nMETRICS:\n  a_loc: 1 / 2 [lines]\n').sections;
+  expect(sectionItemKeys(map)).toEqual(['OWNER: ann', 'TEAM: core'].map(exactDuplicateKey));
+  expect(sectionItemKeys(metric)).toEqual([]);
+});

@@ -140,6 +140,7 @@ export async function adfMigrateCommand(options: CLIOptions, args: string[]): Pr
   const results: SourceMigrationResult[] = [];
   const plannedModules = new Set<string>();
   const run = newMergeRun();
+  if (!dryRun) assertTextFits(sources.filter(s => !leftAlone.has(s)), aiDir, mergeStrategy, options);
 
   for (const source of sources) {
     if (leftAlone.has(source)) {
@@ -252,6 +253,16 @@ function escapeRegexStr(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/**
+ * Plan every source before the first is merged: that throws where the text cannot go.
+ * A run that stops partway has written what comes before, and append adds that again
+ * the next time (#541).
+ */
+export function assertTextFits(sources: string[], aiDir: string, mergeStrategy: MergeStrategy, options: CLIOptions): void {
+  const run = { ...newMergeRun(), quiet: true };
+  for (const source of sources) migrateSource(source, aiDir, mergeStrategy, true, true, false, options, true, run);
+}
+
 /** Merge one source into its modules. It becomes a pointer when the caller runs writePointers(run.pointers). */
 export function migrateSource(
   sourcePath: string,
@@ -342,7 +353,7 @@ export function migrateSource(
     const counts = Object.entries(sectionGroups).flatMap(([sec, items]) => {
       const copies = existing.filter(s => s.key === sec);
       const merge = mergeSection(aiDir, module, copies, sec, items, mergeStrategy, counted);
-      // Before anything of this source is written, and in a dry run: it throws for metrics
+      // Here, so that a plan throws for metrics too
       if (merge.texts.length > 0 && !merge.replaces && copies.length > 0) sectionAsItems(module, copies[0]);
       replaces ||= merge.replaces !== undefined;
       written.push(...merge.items);
@@ -393,7 +404,7 @@ export function migrateSource(
   // Register target modules in manifest.adf (#239). The writer is append-only and,
   // under dry-run, writes nothing. In a real run it runs after the module merge and
   // before the pointer, so the hybrid CLAUDE.md module index sees the new entries.
-  const warn = (w: string) => options.format === 'json' ? console.warn(`Warning: ${w}`) : console.log(`  Warning: ${w}`);
+  const warn = (w: string) => run.quiet ? undefined : options.format === 'json' ? console.warn(`Warning: ${w}`) : console.log(`  Warning: ${w}`);
   const register = () => registerModules(manifestPath, targetModules, plan.migrateItems, { dryRun, onWarning: warn, manifestText: run.manifestText });
   let registration = dryRun ? register() : undefined;
   if (dryRun) run.manifestText = registration?.text ?? run.manifestText;
