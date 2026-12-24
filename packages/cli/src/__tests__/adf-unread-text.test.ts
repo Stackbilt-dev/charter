@@ -121,6 +121,14 @@ describe('the message (#552)', () => {
     expect(await refusal('\uFEFFCONTEXT:\n  - ok\n')).toMatch(/line 1: "CONTEXT:" \(save the file without its byte order mark.*Correct that header/);
     expect(await refusal('\uFEFFcontext:\n  - ok\n')).toMatch(/\(write it as "CONTEXT:"; save the file without/);
     expect(await refusal('\uFEFF# Title\n')).not.toContain('byte order mark');
+    const valid = await refusal('\uFEFF📋 CONTEXT: x\n');
+    expect(valid).toContain('without its byte order mark');
+    expect(valid).not.toContain('write it as');
+  });
+
+  it('says where a version line below other text belongs', async () => {
+    expect(await refusal(`# Title\n\nADF: 0.1\n\n${BODY}`)).toContain('Move "ADF: 0.1" to the first line. Put the text above it under');
+    expect(await refusal(`# Title\n\n${BODY}`)).toContain('Put it under a section header');
   });
 
   it('stays short for a long line', async () => {

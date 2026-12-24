@@ -25,6 +25,14 @@ describe('findUnreadLines (#552)', () => {
     ['NOTES (old) [LOAD-BEARING]: hi', 'NOTES [load-bearing]: (old) hi'],
     ['📋 KNOWN ISSUES (update as discovered):', 'KNOWN ISSUES: (update as discovered)'],
     ['2FA:', undefined],
+    ['**⚠️ CONSTRAINTS:** never deploy', 'CONSTRAINTS: never deploy'],
+    ['**📋 CONTEXT**: never deploy', 'CONTEXT: never deploy'],
+    ['**CONSTRAINTS: never deploy**', 'CONSTRAINTS: never deploy'],
+    ['**CONSTRAINTS: never** or **always**', 'CONSTRAINTS: never** or **always**'],
+    ['`CONTEXT:` x', 'CONTEXT: x'],
+    ['~~RULES:~~ old', 'RULES: old'],
+    ['RULES [a](b): x', undefined],
+    ['SETUP - LINUX: x', 'SETUP LINUX: x'],
   ])('finds %s and names a header that is read', (header, suggestion) => {
     const [found, ...more] = findUnreadLines(after(header));
     expect(more).toEqual([]);
@@ -37,7 +45,7 @@ describe('findUnreadLines (#552)', () => {
 
   it.each([
     'Plain text.', 'See https://example.com', 'It is context: read it', '**IMPORTANT**: never', '## API',
-    '| KV: Sessions | `SESSION_KV` (ID: `7`) |', '- CONSTRAINTS (a):', '  constraints:', 'key: value', 'API', '> NOTE: never deploy', '✅ DONE', 'HTTP (port 80)', 'Context: we use Hono', 'state: 3 / 5 [x]', 'x'.repeat(200) + ':',
+    '<!-- RULES: see foo.md -->', '| KV: Sessions | `SESSION_KV` (ID: `7`) |', '- CONSTRAINTS (a):', '  constraints:', 'key: value', 'API', '> NOTE: never deploy', '✅ DONE', 'HTTP (port 80)', 'Context: we use Hono', 'state: 3 / 5 [x]', 'x'.repeat(200) + ':',
   ])('leaves alone the text %s', line => {
     expect(findUnreadLines(after(line))).toEqual([]);
   });
@@ -64,6 +72,11 @@ describe('findUnreadLines (#552)', () => {
     expect(findUnreadLines('ADF: 0.1\nSTATE:\n  - ok\n')).toEqual([]);
     expect(findUnreadLines('\uFEFFADF: 0.1\nSTATE:\n  - ok\n')).toEqual([]);
     expect(findUnreadLines('\uFEFFSTATE:\n  - ok\n')[0]).toMatchObject({ line: 1, kind: 'dropped', suggestion: 'STATE:' });
+    expect(findUnreadLines('\uFEFFP0:\n  - never\n')[0]).toMatchObject({ suggestion: 'P0:' });
+    // The parser refuses these without the mark, and with it would lose them
+    for (const line of ['\uFEFFADF: keep this', '\uFEFFADF: 0.2']) {
+      expect(findUnreadLines(`${line}\n\nSTATE:\n  - ok\n`)).toEqual([{ line: 1, text: line, kind: 'dropped' }]);
+    }
     expect(findUnreadLines('')).toEqual([]);
   });
 

@@ -29,15 +29,18 @@ function listLines(lines: UnreadLine[]): string {
 }
 
 /** What to do about text above the first section. */
-const fixFor = (lines: UnreadLine[]): string => (lines[0].suggestion
-  ? 'Correct that header'
-  : 'Put it under a section header, such as "CONTEXT:"');
+const fixFor = (lines: UnreadLine[], text: string): string => {
+  // Below other text, the version line reads as a section named ADF
+  const version = /\n(ADF:[ \t]*0\.1)[ \t]*\r?(?:\n|$)/.exec(text)?.[1];
+  return (version ? `Move "${version}" to the first line. ` : '')
+    + (lines[0].suggestion ? 'Correct that header' : `Put ${version ? 'the text above it' : 'it'} under a section header, such as "CONTEXT:"`);
+};
 
 /** Rewriting a module from what was parsed deletes the text above its first section, so it is refused. */
 export function assertKeepsText(file: string, text: string): void {
   const dropped = findUnreadLines(text).filter(l => l.kind === 'dropped');
   if (dropped.length === 0) return;
-  throw new CLIError(`${shown(file)} has text above its first section, which Charter does not read and would delete by rewriting the file: ${listLines(dropped)}. The file was not changed. ${fixFor(dropped)}, and run this again.`);
+  throw new CLIError(`${shown(file)} has text above its first section, which Charter does not read and would delete by rewriting the file: ${listLines(dropped)}. The file was not changed. ${fixFor(dropped, text)}, and run this again.`);
 }
 
 /** A warning about headers that are read as text of the section above; undefined when there are none. */
@@ -69,7 +72,7 @@ export function checkUnreadText(files: string[]): { name: string; status: 'PASS'
     absorbed.push(...[absorbedWarning(file, text)].filter(w => w !== undefined));
   }
   const name = 'adf unread text';
-  if (dropped.length + absorbed.length === 0) return { name, status: 'PASS', details: 'Every line of the ADF files belongs to a section.' };
+  if (dropped.length + absorbed.length === 0) return { name, status: 'PASS', details: 'Every line of the manifest and its modules belongs to a section.' };
   const fix = dropped.length > 0 ? ' Agents never see that text. Correct its header, or put it under one, such as "CONTEXT:".' : '';
   return { name, status: dropped.length > 0 ? 'WARN' : 'INFO', details: `${[...dropped, ...absorbed].join('. ')}.${fix}` };
 }

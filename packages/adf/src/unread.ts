@@ -40,15 +40,20 @@ export function findUnreadLines(input: string): UnreadLine[] {
   let section: string | undefined;
   for (let i = 0; i < lines.length; i++) {
     const text = lines[i];
-    // A byte order mark hides the version line from the parser, which loses nothing by it
-    if (text.trim() === '' || (i === 0 && VERSION_RE.test(text.replace(/^\uFEFF/, '')))) continue;
+    // A byte order mark hides the first line from the parser
+    const visible = i === 0 ? text.replace(/^\uFEFF/, '') : text;
+    const version = i === 0 ? VERSION_RE.exec(visible)?.[1].trim() : undefined;
+    // Behind a mark, only the version that a rewrite adds again is no loss
+    if (text.trim() === '' || (version !== undefined && (visible === text || version === '0.1'))) continue;
     // In code too, as the parser reads it
     const header = SECTION_HEADER_RE.exec(text);
     if (header) {
       section = header[2];
       continue;
     }
-    const like = code.has(i) ? undefined : headerLike(i === 0 ? text.replace(/^\uFEFF/, '') : text);
+    const like = code.has(i) || version !== undefined ? undefined
+      : SECTION_HEADER_RE.test(visible) ? { suggestion: visible }
+      : headerLike(visible);
     const suggestion = like?.suggestion ? { suggestion: like.suggestion } : {};
     if (section === undefined) found.push({ line: i + 1, text, kind: 'dropped', ...suggestion });
     else if (like) found.push({ line: i + 1, text, kind: 'absorbed', section, ...suggestion });
@@ -56,9 +61,9 @@ export function findUnreadLines(input: string): UnreadLine[] {
   return found;
 }
 
-/** Whether a line that is no header was probably meant as one. An indented line, a list item, a table row, a quote and a metric were not. */
+/** Whether a line that is no header was probably meant as one. An indented line, a list item, a table row, a quote, a comment and a metric were not. */
 function headerLike(line: string): { suggestion?: string } | undefined {
-  if (/^(?:\s|[-*+]\s|[|>])/.test(line) || METRIC_ENTRY_RE.test(line)) return undefined;
+  if (/^(?:\s|[-*+]\s|[|>]|<!--)/.test(line) || METRIC_ENTRY_RE.test(line)) return undefined;
   const colon = line.search(/[:\uFF1A]/);
   const head = colon < 0 ? line : line.slice(0, colon);
   if (head.length > MAX_HEAD) return undefined;
@@ -70,14 +75,17 @@ function headerLike(line: string): { suggestion?: string } | undefined {
       notes.push(note);
       return ' ';
     })
-    .replace(/[\s*_]+$/, '');
+    .replace(/[\s*_`~]+$/, '');
   if (!/^[\p{L}\p{N}_ \t-]+$/u.test(name)) return undefined;
 
-  const key = name.toUpperCase().trim().replace(/-/g, '_').replace(/[ \t]+/g, ' ');
-  // `**KEY:** text`: the emphasis that closes after the colon is not part of the text
-  const open = /[*_]+$/.exec(mark)?.[0] ?? '';
-  const value = colon < 0 ? '' : line.slice(colon + 1);
-  const rest = (open && !/[*_]$/.test(head) && value.startsWith(open) ? value.slice(open.length) : value).trim();
+  const key = name.toUpperCase().trim().replace(/[ \t]+-+[ \t]+/g, ' ').replace(/-/g, '_').replace(/[ \t]+/g, ' ');
+  // Emphasis opened before the key can close after the colon, as in `**\u26A0\uFE0F KEY:** text`, or at the end of the line
+  const open = /[*_`~]+/.exec(mark)?.[0] ?? '';
+  const value = colon < 0 ? '' : line.slice(colon + 1).trimEnd();
+  const rest = (!open || /[*_`~]\s*$/.test(head) ? value
+    : value.startsWith(open) ? value.slice(open.length)
+    : value.endsWith(open) && value.indexOf(open) === value.length - open.length ? value.slice(0, -open.length)
+    : value).trim();
   const capitals = name === name.toUpperCase() && /\p{Lu}{2}/u.test(name);
   const marked = mark.trim() !== '';
   const meant = KNOWN_KEYS.has(key.replace(/ /g, '_'))
@@ -86,6 +94,8 @@ function headerLike(line: string): { suggestion?: string } | undefined {
     : capitals && !(mark.startsWith('*') && rest !== '') && !mark.startsWith('#')
       && (colon >= 0 || (marked && notes.length > 0) || notes.some(note => note.startsWith('[')));
   if (!meant) return undefined;
+  // A link: moving its parts would break it
+  if (head.includes('](')) return {};
 
   const weight = notes.map(note => /^[[(]\s*(load[\s_-]?bearing|advisory)\s*[\])]$/i.exec(note)?.[1].toLowerCase()).find(Boolean);
   const tag = weight ? (weight === 'advisory' ? ' [advisory]' : ' [load-bearing]') : '';
