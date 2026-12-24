@@ -440,7 +440,7 @@ describe('compileAdf — content rendering edge cases', () => {
     ].join('\n'));
   });
 
-  it.each([['```js', '\\```js'], ['~~~', '\\~~~'], ['## Environment', '\\## Environment'], ['#549 is open', '#549 is open'],
+  it.each([['```js', '\\```js'], ['~~~', '\\~~~'], ['````', '\\````'], ['````js', '\\````js'], ['## Environment', '\\## Environment'], ['#549 is open', '#549 is open'],
     ['```js x``` only', '```js x``` only'], ['<!-- draft', '\\<!-- draft'], ['<!-- draft --> Soon', '<!-- draft --> Soon']])('keeps header text %s one line of text', (text, rendered) => {
     const { output } = compileAdf({
       target: 'agents',

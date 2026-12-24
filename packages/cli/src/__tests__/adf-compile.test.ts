@@ -626,9 +626,9 @@ describe('adf compile — --check mode', () => {
   describe('files that a version before #549 compiled, without the header text', () => {
     const compile = (...args: string[]) => adfCommand(TEXT_OPTIONS, ['compile', '--target', 'claude', ...args]);
     /** What such a version wrote is what this one writes for the same .ai/ without the text. */
-    async function older(tmp: string): Promise<{ core: string; file: string }> {
+    async function older(tmp: string, modules = ['state', 'core']): Promise<{ core: string; file: string }> {
       scaffoldAi(tmp);
-      fs.writeFileSync(path.join(tmp, '.ai', 'manifest.adf'), 'ADF: 0.1\n\nDEFAULT_LOAD:\n  - state.adf\n  - core.adf\n');
+      fs.writeFileSync(path.join(tmp, '.ai', 'manifest.adf'), `ADF: 0.1\n\nDEFAULT_LOAD:\n${modules.map(m => `  - ${m}.adf\n`).join('')}`);
       const core = path.join(tmp, '.ai', 'core.adf');
       const text = fs.readFileSync(core, 'utf-8');
       expect(await compile('--write')).toBe(0);
@@ -637,10 +637,10 @@ describe('adf compile — --check mode', () => {
     }
 
     it.each(['at the end', 'in the middle'])('--write keeps a section of the user\'s %s', async (where) => {
-      const { file } = await older(makeTmp());
+      const { file } = await older(makeTmp(), where === 'at the end' ? ['state', 'core'] : ['core', 'state']);
       const mine = '## Environment\n- mine\n';
       const text = fs.readFileSync(file, 'utf-8');
-      fs.writeFileSync(file, where === 'at the end' ? `${text}\n${mine}` : text.replace('\n## CONTEXT', `\n${mine}\n## CONTEXT`));
+      fs.writeFileSync(file, where === 'at the end' ? `${text}\n${mine}` : text.replace('\n## STATE', `\n${mine}\n## STATE`));
       expect(await compile('--check')).toBe(1);
       expect(await compile('--write')).toBe(0);
       expect(fs.readFileSync(file, 'utf-8')).toContain('Only push for releases');

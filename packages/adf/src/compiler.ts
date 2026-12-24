@@ -267,7 +267,7 @@ const MANIFEST_PLUMBING_KEYS = new Set([
  * block or comment that this one line cannot close, which would take in all that follows.
  */
 export function headerTextMarkdown(text: string): string {
-  return text.replace(/^(?=```(?!.*`)|~~~|#{1,6}(?:\s|$)|<!--(?!.*-->))/s, '\\');
+  return text.replace(/^(?=`{3,}(?!.*`)|~~~|#{1,6}(?:\s|$)|<!--(?!.*-->))/s, '\\');
 }
 
 function renderSection(section: AdfSection): string | null {

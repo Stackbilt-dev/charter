@@ -8,7 +8,7 @@ The format is based on Keep a Changelog and follows Semantic Versioning.
 
 ### Fixed
 
-- **`adf compile` no longer leaves out the text on a section's header line** ([#549](https://github.com/Stackbilt-dev/charter/issues/549)). With `CONSTRAINTS: Only for releases` over a list, `KEY: value` rows or metrics, that text did not reach `CLAUDE.md`, `AGENTS.md` and the other compiled files, and there was no warning. It is now a paragraph above the items. If your `.ai/` has such a line, `adf compile --check` reports the compiled files as stale until you run `adf compile --write` once; your own sections in them are kept. `adf migrate` and `adf tidy` no longer add such text to `.ai/` a second time.
+- **`adf compile` no longer leaves out the text on a section's header line** ([#549](https://github.com/Stackbilt-dev/charter/issues/549)). With `CONSTRAINTS: Only for releases` over a list, `KEY: value` rows or metrics, that text did not reach `CLAUDE.md`, `AGENTS.md` and the other compiled files, and there was no warning. It is now a paragraph above the items. If your `.ai/` has such a line, `adf compile --check` reports the compiled files as stale until you run `adf compile --write` once. It keeps the sections it always keeps, such as `## Environment`. `adf migrate` and `adf tidy` know such text as already in `.ai/`, so they do not add it again from a compiled file that you took over.
 
 ## [3.0.4] - 2026-12-24
 
