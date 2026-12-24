@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { mergeDocuments, estimateTokens } from '../merger';
+import { formatAdf } from '../formatter';
+import { parseAdf } from '../parser';
 import type { AdfDocument } from '../types';
 
 describe('mergeDocuments', () => {
@@ -63,20 +65,6 @@ describe('mergeDocuments', () => {
     }
   });
 
-  it('keeps target content for mismatched types (first-wins)', () => {
-    const doc1: AdfDocument = {
-      version: '0.1',
-      sections: [{ key: 'DATA', decoration: null, content: { type: 'text', value: 'text' } }],
-    };
-    const doc2: AdfDocument = {
-      version: '0.1',
-      sections: [{ key: 'DATA', decoration: null, content: { type: 'list', items: ['item'] } }],
-    };
-    const merged = mergeDocuments([doc1, doc2]);
-    const data = merged.sections.find(s => s.key === 'DATA');
-    expect(data!.content).toEqual({ type: 'text', value: 'text' });
-  });
-
   it('promotes weight to load-bearing when either source is load-bearing', () => {
     const doc1: AdfDocument = {
       version: '0.1',
@@ -101,6 +89,55 @@ describe('mergeDocuments', () => {
     };
     mergeDocuments([doc1, doc2]);
     expect(doc1.sections[0].content).toEqual({ type: 'list', items: ['A'] });
+  });
+});
+
+describe('mergeDocuments: one section name in different forms (#546)', () => {
+  const FORMS = {
+    list: '\n  - from a list\n',
+    text: '\n  - from a text\n  - ```sh\n    make\n    ```\n',
+    map: '\n  OWNER: from a map\n',
+    metric: '\n  from_metric: 1 / 5 [lines]\n',
+  };
+  const doc = (body: string, header = 'CONTEXT:') => parseAdf(`ADF: 0.1\n\n${header}${body}`);
+  const forms = Object.keys(FORMS) as Array<keyof typeof FORMS>;
+
+  it.each(forms.flatMap(a => forms.filter(b => b !== a).map(b => [a, b] as const)))('%s, then %s: keeps both as they are', (a, b) => {
+    const [first, second] = [doc(FORMS[a]), doc(FORMS[b])];
+    expect([first, second].map(d => d.sections[0].content.type)).toEqual([a, b]);
+    const merged = mergeDocuments([first, second]);
+    expect(merged.sections).toEqual([...first.sections, ...second.sections]);
+    expect(parseAdf(formatAdf(merged)).sections.map(s => s.content)).toEqual(merged.sections.map(s => s.content));
+    expect(estimateTokens(merged)).toBeGreaterThan(estimateTokens(second));
+  });
+
+  it('adds a third module to the section of its own form, next to the others', () => {
+    const other = parseAdf('ADF: 0.1\n\nNOTES:\n  - x\n');
+    const merged = mergeDocuments([doc(FORMS.list), other, doc(FORMS.map), doc('\n  - more\n')]);
+    expect(merged.sections.map(s => [s.key, s.content.type])).toEqual([['CONTEXT', 'list'], ['CONTEXT', 'map'], ['NOTES', 'list']]);
+    expect(merged.sections[0].content).toEqual({ type: 'list', items: ['from a list', 'more'] });
+  });
+
+  it('gives each section its own weight', () => {
+    const merged = mergeDocuments([doc(FORMS.list, 'CONTEXT [advisory]:'), doc(FORMS.metric, 'CONTEXT [load-bearing]:')]);
+    expect(merged.sections.map(s => s.weight)).toEqual(['advisory', 'load-bearing']);
+  });
+
+  it('keeps text on a header line above the items it was written for', () => {
+    const merged = mergeDocuments([doc('\n  - a\n'), doc('\n  - b\n', 'CONTEXT: Only for releases'), doc('\n  - c\n'), doc('\n  - d\n', 'CONTEXT: Only for releases')]);
+    expect(merged.sections.map(s => [s.inline, s.content])).toEqual([
+      [undefined, { type: 'list', items: ['a', 'c'] }],
+      ['Only for releases', { type: 'list', items: ['b', 'd'] }],
+    ]);
+  });
+
+  it.each([[0], [1]])('an empty section leaves nothing of its own but its weight (at %s)', (at) => {
+    const docs = [doc(FORMS.list, 'CONTEXT: Why')];
+    docs.splice(at, 0, doc('\n', 'CONTEXT [load-bearing]:'));
+    const merged = mergeDocuments(docs);
+    expect(merged.sections).toHaveLength(1);
+    expect(merged.sections[0]).toMatchObject({ inline: 'Why', weight: 'load-bearing', content: { type: 'list', items: ['from a list'] } });
+    expect(docs[at].sections[0].content).toEqual({ type: 'text', value: '' });
   });
 });
 

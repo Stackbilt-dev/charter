@@ -195,7 +195,7 @@ Resolve which modules to load. Always includes `defaultLoad`; adds `ON_DEMAND` m
 
 ### `bundleModules(basePath: string, modulePaths: string[], readFile: (p: string) => string, taskKeywords?: string[]): BundleResult`
 
-Parse, merge, and bundle resolved modules into a single ADF document. Duplicate sections are merged (lists concatenated, texts joined, maps concatenated, metrics concatenated). Returns token estimate, budget utilization, per-module token counts, trigger match report with keyword-level detail, unmatched modules, and advisory-only module warnings. Optional `taskKeywords` enables richer trigger observability in the report.
+Parse, merge, and bundle resolved modules into a single ADF document. Sections with the same name are merged (lists concatenated, texts joined, maps concatenated, metrics concatenated). When their forms or the text on their header lines differ, each stays a section of its own, one after the other, so `mergedDocument` can hold a name more than once. Returns token estimate, budget utilization, per-module token counts, trigger match report with keyword-level detail, unmatched modules, and advisory-only module warnings. Optional `taskKeywords` enables richer trigger observability in the report.
 
 ### `validateConstraints(doc: AdfDocument, context?: Record<string, number>): EvidenceResult`
 

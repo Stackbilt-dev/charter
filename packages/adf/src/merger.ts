@@ -13,18 +13,23 @@ import type { AdfDocument, AdfSection } from './types';
 
 /**
  * Merge multiple ADF documents into one.
- * Duplicate section keys are merged: lists concatenated, texts joined,
- * maps concatenated, metrics concatenated.
+ * Sections with the same key, the same form and the same text on the header line
+ * become one: lists concatenated, texts joined, maps concatenated, metrics
+ * concatenated. Others stay sections of their own, next to each other, so that
+ * nothing a module says is left out (#546).
  */
 export function mergeDocuments(docs: AdfDocument[]): AdfDocument {
-  const sectionMap = new Map<string, AdfSection>();
+  const sectionMap = new Map<string, AdfSection[]>();
 
   for (const doc of docs) {
     for (const section of doc.sections) {
-      const existing = sectionMap.get(section.key);
+      const sameKey = sectionMap.get(section.key) ?? [];
+      sectionMap.set(section.key, sameKey);
+      const existing = sameKey.find(s => isEmpty(s) || isEmpty(section)
+        || (s.content.type === section.content.type && s.inline === section.inline));
       if (!existing) {
         // Deep clone to avoid mutation
-        sectionMap.set(section.key, JSON.parse(JSON.stringify(section)));
+        sameKey.push(JSON.parse(JSON.stringify(section)));
       } else {
         mergeSectionContent(existing, section);
       }
@@ -33,25 +38,28 @@ export function mergeDocuments(docs: AdfDocument[]): AdfDocument {
 
   return {
     version: '0.1',
-    sections: [...sectionMap.values()],
+    sections: [...sectionMap.values()].flat(),
   };
 }
 
+/** A header with nothing after it or under it, which the parser reads as empty text. */
+function isEmpty({ content }: AdfSection): boolean {
+  return content.type === 'text' && content.value === '';
+}
+
 function mergeSectionContent(target: AdfSection, source: AdfSection): void {
-  if (target.content.type === 'list' && source.content.type === 'list') {
+  if (isEmpty(target)) {
+    target.content = JSON.parse(JSON.stringify(source.content));
+    if (source.inline !== undefined) target.inline = source.inline;
+  } else if (target.content.type === 'list' && source.content.type === 'list') {
     target.content.items.push(...source.content.items);
   } else if (target.content.type === 'map' && source.content.type === 'map') {
     target.content.entries.push(...source.content.entries);
-  } else if (target.content.type === 'text' && source.content.type === 'text') {
-    if (target.content.value && source.content.value) {
-      target.content.value = target.content.value + '\n' + source.content.value;
-    } else if (source.content.value) {
-      target.content.value = source.content.value;
-    }
+  } else if (target.content.type === 'text' && source.content.type === 'text' && !isEmpty(source)) {
+    target.content.value = target.content.value + '\n' + source.content.value;
   } else if (target.content.type === 'metric' && source.content.type === 'metric') {
     target.content.entries.push(...source.content.entries);
   }
-  // Mismatched types: keep target content as-is (first-wins)
 
   // Promote weight: if either is load-bearing, result is load-bearing
   if (source.weight === 'load-bearing' || target.weight === 'load-bearing') {

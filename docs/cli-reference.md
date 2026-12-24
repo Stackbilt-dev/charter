@@ -602,6 +602,8 @@ For bullet ops, `before` is the original item text (or `null` for `ADD_BULLET`);
 
 Resolves manifest modules for a given task and outputs merged context with token estimate. Only loads modules whose trigger keywords match the task.
 
+Sections with the same name are merged into one. When their forms differ (a list in one module, `KEY: value` rows or text in another), or the text on their header lines does, the output has one after the other.
+
 ```bash
 npx charter adf bundle --task "Fix the React login component"
 npx charter adf bundle --task "Add REST endpoint" --format json
