@@ -6,6 +6,7 @@
  */
 
 import { findCodeFences } from './code-fence';
+import { headerTextMarkdown } from './compiler';
 import type { MarkdownSection, MarkdownElement } from './markdown-parser';
 import type { AdfDocument, AdfSection } from './types';
 
@@ -584,9 +585,10 @@ function textSectionItems(value: string): string[] {
  * whose later lines sit left of its text, as 2.x tidy wrote code at column 0,
  * gets no key: the parser cannot tell how far those lines were indented, so it
  * is never a duplicate. A KEY: value row has the key of that text (#541); a
- * metric has none.
+ * metric has none. Text on the header line comes first, as compile writes it (#549).
  */
 export function sectionItemKeys(section: AdfSection): string[] {
+  if (section.inline) return [exactDuplicateKey(headerTextMarkdown(section.inline)), ...sectionItemKeys({ ...section, inline: undefined })];
   if (section.content.type === 'list') return section.content.items.map(exactDuplicateKey);
   if (section.content.type === 'map') return section.content.entries.map(e => exactDuplicateKey(`${e.key}: ${e.value}`));
   if (section.content.type !== 'text') return [];

@@ -979,17 +979,17 @@ export function restoreVendorFile(aiDir: string, file: VendorFile, options: Rest
     // Its retained block (or retained sections outside one) is the user's: it is
     // carried into the pointer, so it never counts as a difference (#303).
     const target = (Object.keys(TARGET_FILENAMES) as CompileTarget[]).find(t => TARGET_FILENAMES[t] === file);
-    const render = (preamble: string): string | null => {
+    const render = (preamble: string, omitHeaderText = false): string | null => {
       try {
-        return target ? compileAdf({ target, aiDir, readFile: (f: string) => fs.readFileSync(f, 'utf-8'), preamble }).output : null;
+        return target ? compileAdf({ target, aiDir, readFile: (f: string) => fs.readFileSync(f, 'utf-8'), preamble, omitHeaderText }).output : null;
       } catch {
         return null;
       }
     };
     const opts = { aiLines: readAiModuleLines(aiDir) };
-    // Output compiled by a CLI without the preflight block (#448) is Charter's too.
-    const older = render('');
-    const fresh = older !== null && compiledMatchesFresh(older, current, file, opts) ? older : render(preflightBlock());
+    // Output compiled by a CLI without the preflight block (#448), or without header text (#549), is Charter's too.
+    const older = [render('', true), render(''), render(preflightBlock(), true)];
+    const fresh = older.find(o => o !== null && compiledMatchesFresh(o, current, file, opts)) ?? render(preflightBlock());
     const composed = fresh === null ? null : composeCompiled(fresh, current, file, opts);
     if (fresh === null || composed === null || !compiledMatchesFresh(fresh, current, file, opts)) {
       const note = composed && willSkipNote(composed);

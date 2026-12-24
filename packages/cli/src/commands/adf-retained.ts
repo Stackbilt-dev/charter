@@ -107,6 +107,8 @@ export type RetainedSource = 'block' | 'legacy' | 'pointer' | 'unmanaged' | 'non
 export interface ComposeOptions {
   /** Trimmed lines of every current .ai/ module (readAiModuleLines). A legacy heading found there is not carried. */
   aiLines?: ReadonlySet<string>;
+  /** The render without header text (CompileOptions.omitHeaderText): sections as versions up to 3.0.4 wrote them are Charter's too (#549). */
+  older?: string;
 }
 
 export interface ComposedCompiled {
@@ -225,7 +227,7 @@ interface RenderedSpan { start: number; end: number; matched: boolean }
  * (`matched`), so a section the user appended after it stays outside. Two modules
  * can render the same heading: the longest rendered body the file holds counts.
  */
-function renderedSpans(lines: string[], code: CodeMask, from: number, to: number, freshLines: string[], freshCode: CodeMask): RenderedSpan[] {
+function renderedSpans(lines: string[], code: CodeMask, from: number, to: number, renders: ReadonlyArray<{ lines: string[]; code: CodeMask }>): RenderedSpan[] {
   const stopsOf = (ls: string[], c: CodeMask, a: number, b: number): number[] => {
     const s: number[] = [];
     for (let i = a; i < b; i++) {
@@ -235,11 +237,11 @@ function renderedSpans(lines: string[], code: CodeMask, from: number, to: number
     }
     return s;
   };
-  const freshStops = stopsOf(freshLines, freshCode, 0, freshLines.length);
-  const freshBodies = (heading: string): string[][] => freshStops.filter(i => freshLines[i].trim() === heading).map(at => {
-    const next = freshStops.find(i => i > at) ?? freshLines.length;
-    return trimBlankEdges(['x', ...freshLines.slice(at + 1, next)]).slice(1);
-  });
+  const known = renders.map(r => ({ lines: r.lines, stops: stopsOf(r.lines, r.code, 0, r.lines.length) }));
+  const freshBodies = (heading: string): string[][] => known.flatMap(r => r.stops.filter(i => r.lines[i].trim() === heading).map(at => {
+    const next = r.stops.find(i => i > at) ?? r.lines.length;
+    return trimBlankEdges(['x', ...r.lines.slice(at + 1, next)]).slice(1);
+  }));
   const stops = stopsOf(lines, code, from, to);
   const spans: RenderedSpan[] = [];
   for (const g of stops) {
@@ -258,6 +260,8 @@ interface FreshContext {
   lines: string[];
   code: CodeMask;
   aiLines: ReadonlySet<string>;
+  /** What a generated section may read as: the fresh render's sections and the older one's. */
+  renders: Array<{ lines: string[]; code: CodeMask }>;
 }
 
 /** A section's text for comparison: no blank edges, no unedited preflight block. */
@@ -325,7 +329,7 @@ function renderEndOf(lines: string[], code: CodeMask, to: number, ctx: FreshCont
  * .ai/ match, is `ambiguous`: it may be stale output or the user's own.
  */
 function legacySections(lines: string[], code: CodeMask, from: number, to: number, ctx: FreshContext, unrendered: ReadonlySet<number>): { carry: Section[]; skipped: string[]; ambiguous: string[] } {
-  const spans = renderedSpans(lines, code, from, to, ctx.lines, ctx.code);
+  const spans = renderedSpans(lines, code, from, to, ctx.renders);
   const carry: Section[] = [];
   const skipped: string[] = [];
   const ambiguous: string[] = [];
@@ -435,7 +439,12 @@ export function composeCompiled(fresh: string, existing: string | null, file: st
   const normalized = existing.replace(/\r\n/g, '\n');
   const lines = normalized.split('\n');
   const freshLines = fresh.split('\n');
-  const ctx: FreshContext = { fresh, lines: freshLines, code: codeMask(freshLines), aiLines: opts.aiLines ?? new Set() };
+  const olderLines = opts.older?.split('\n');
+  const freshCode = codeMask(freshLines);
+  const ctx: FreshContext = {
+    fresh, lines: freshLines, code: freshCode, aiLines: opts.aiLines ?? new Set(),
+    renders: [{ lines: freshLines, code: freshCode }, ...(olderLines ? [{ lines: olderLines, code: codeMask(olderLines) }] : [])],
+  };
   const removed = new Set<number>();
   const take = (s: Section): string[] => {
     for (let i = s.start; i < s.end; i++) removed.add(i);

@@ -623,6 +623,66 @@ describe('adf compile — --check mode', () => {
     expect(fs.readFileSync(file, 'utf-8')).not.toContain('Only for releases');
   });
 
+  describe('files that a version before #549 compiled, without the header text', () => {
+    const compile = (...args: string[]) => adfCommand(TEXT_OPTIONS, ['compile', '--target', 'claude', ...args]);
+    /** What such a version wrote is what this one writes for the same .ai/ without the text. */
+    async function older(tmp: string): Promise<{ core: string; file: string }> {
+      scaffoldAi(tmp);
+      fs.writeFileSync(path.join(tmp, '.ai', 'manifest.adf'), 'ADF: 0.1\n\nDEFAULT_LOAD:\n  - state.adf\n  - core.adf\n');
+      const core = path.join(tmp, '.ai', 'core.adf');
+      const text = fs.readFileSync(core, 'utf-8');
+      expect(await compile('--write')).toBe(0);
+      fs.writeFileSync(core, text.replace('CONSTRAINTS [load-bearing]:', 'CONSTRAINTS [load-bearing]: Only push for releases'));
+      return { core, file: path.join(tmp, 'CLAUDE.md') };
+    }
+
+    it.each(['at the end', 'in the middle'])('--write keeps a section of the user\'s %s', async (where) => {
+      const { file } = await older(makeTmp());
+      const mine = '## Environment\n- mine\n';
+      const text = fs.readFileSync(file, 'utf-8');
+      fs.writeFileSync(file, where === 'at the end' ? `${text}\n${mine}` : text.replace('\n## CONTEXT', `\n${mine}\n## CONTEXT`));
+      expect(await compile('--check')).toBe(1);
+      expect(await compile('--write')).toBe(0);
+      expect(fs.readFileSync(file, 'utf-8')).toContain('Only push for releases');
+      expect(fs.readFileSync(file, 'utf-8')).toContain(mine);
+      expect(await compile('--check')).toBe(0);
+    });
+
+    it('--write still refuses when it cannot tell whose a section is', async () => {
+      const { file, core } = await older(makeTmp());
+      fs.appendFileSync(file, '\n## Environment\n- mine\n');
+      fs.writeFileSync(core, fs.readFileSync(core, 'utf-8').replace('No secrets in commits', 'No secrets'));
+      expect(await compile('--write')).toBe(1);
+      expect(fs.readFileSync(file, 'utf-8')).toContain('- mine');
+    });
+
+    it('adf vendor restore turns an unedited one into a pointer, and refuses an edited one', async () => {
+      const { file } = await older(makeTmp());
+      const text = fs.readFileSync(file, 'utf-8');
+      expect(await adfCommand(TEXT_OPTIONS, ['vendor', 'set', 'CLAUDE.md', 'pointer'])).toBe(0);
+      fs.writeFileSync(file, text.replace('No secrets in commits', 'My own rule'));
+      expect(await adfCommand(TEXT_OPTIONS, ['vendor', 'restore', 'CLAUDE.md'])).toBe(1);
+      fs.writeFileSync(file, text);
+      expect(await adfCommand(TEXT_OPTIONS, ['vendor', 'restore', 'CLAUDE.md'])).toBe(0);
+      expect(fs.readFileSync(file, 'utf-8')).not.toContain('No secrets in commits');
+    });
+  });
+
+  it.each(['Only push for releases', '## Never on Friday'])('adf migrate does not add header text "%s" to .ai/ again', async (text) => {
+    const tmp = makeTmp();
+    scaffoldAi(tmp);
+    const core = path.join(tmp, '.ai', 'core.adf');
+    fs.writeFileSync(core, fs.readFileSync(core, 'utf-8').replace('CONSTRAINTS [load-bearing]:', `CONSTRAINTS [load-bearing]: ${text}`));
+    expect(await adfCommand(TEXT_OPTIONS, ['compile', '--target', 'claude', '--write'])).toBe(0);
+    // The user takes the file over
+    const file = path.join(tmp, 'CLAUDE.md');
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf-8').replace(/^<!-- GENERATED.*\n/, ''));
+    await adfCommand(TEXT_OPTIONS, ['vendor', 'set', 'CLAUDE.md', 'unmanaged']);
+    await adfCommand(TEXT_OPTIONS, ['migrate', '--yes', '--source', 'CLAUDE.md']);
+    expect(fs.existsSync(`${file}.pre-adf-migrate.bak`)).toBe(true); // it ran
+    expect(fs.readFileSync(core, 'utf-8').split(text.replace('## ', ''))).toHaveLength(2);
+  });
+
   it('--check JSON output reports stale/current/missing arrays', async () => {
     const tmp = makeTmp();
     scaffoldAi(tmp);
