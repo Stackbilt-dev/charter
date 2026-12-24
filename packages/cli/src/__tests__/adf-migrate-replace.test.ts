@@ -302,7 +302,7 @@ describe('adf migrate --merge-strategy replace (#538)', () => {
       expect(all).not.toContain('old one');
     });
 
-    it.each(['../shared-gizmo.adf', '.x/gizmo.adf', 'gizmo.md'])('checks the module %s that the manifest names', async (module) => {
+    it.each(['.x/gizmo.adf', 'gizmo.md'])('checks the module %s that the manifest names', async (module) => {
       fs.writeFileSync('.ai/manifest.adf', `ADF: 0.1\n\nDEFAULT_LOAD:\n  - core.adf\n\nON_DEMAND:\n  - ${module} (Triggers on: gizmo)\n`);
       fs.mkdirSync('.ai/.x');
       fs.writeFileSync(path.join('.ai', module), 'ADF: 9.9\n');

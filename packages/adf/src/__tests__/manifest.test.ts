@@ -115,3 +115,19 @@ describe('parseManifest METRICS network paths', () => {
     expect(parse('  A: src/a.ts')).not.toHaveProperty('networkMetrics');
   });
 });
+
+describe('module paths stay inside the folder of the manifest', () => {
+  const manifest = (section: string, path: string) => parseManifest(parseAdf(`ADF: 0.1\n\n${section}:\n  - ${path}${section === 'SYNC' ? ' -> a.ts' : ''}\n`));
+
+  it.each(['DEFAULT_LOAD', 'ON_DEMAND', 'SYNC'])('%s: refuses a path that leaves it', (section) => {
+    for (const path of ['../x.adf', '../../x', 'a/../../x.adf', '..\\x.adf', 'a\\..\\..\\x', './../x', '..', '.. /x', '.../x', 'a/. ./x', 'C:/x.adf', 'c:x.adf']) {
+      expect(() => manifest(section, path), path).toThrow(/outside its own folder/);
+    }
+  });
+
+  it.each(['DEFAULT_LOAD', 'ON_DEMAND', 'SYNC'])('%s: takes a path that stays in it', (section) => {
+    for (const path of ['x.adf', './x.adf', 'a/x.adf', 'a/../x.adf', '.x/y.adf', '..x.adf', 'a..b.adf', 'my rules/x.adf', '/x.adf']) {
+      expect(() => manifest(section, path), path).not.toThrow();
+    }
+  });
+});
