@@ -80,6 +80,7 @@ export function estimateTokens(doc: AdfDocument): number {
   let charCount = 0;
   for (const section of doc.sections) {
     charCount += section.key.length + 2; // key + colon + space
+    charCount += section.inline?.length ?? 0; // text on the header line (#546)
     switch (section.content.type) {
       case 'text':
         charCount += section.content.value.length;

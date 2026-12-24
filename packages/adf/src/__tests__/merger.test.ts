@@ -153,6 +153,11 @@ describe('estimateTokens', () => {
     expect(tokens).toBeGreaterThan(0);
   });
 
+  it('counts the text on a header line (#546)', () => {
+    const [bare, headed] = ['CONTEXT:', `CONTEXT: ${'x'.repeat(400)}`].map(h => estimateTokens(parseAdf(`ADF: 0.1\n\n${h}\n  - a\n`)));
+    expect(headed - bare).toBe(100);
+  });
+
   it('returns 0 for empty document', () => {
     const doc: AdfDocument = { version: '0.1', sections: [] };
     expect(estimateTokens(doc)).toBe(0);
