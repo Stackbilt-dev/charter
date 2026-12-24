@@ -129,6 +129,10 @@ describe('the message (#552)', () => {
   it('says where a version line below other text belongs', async () => {
     expect(await refusal(`# Title\n\nADF: 0.1\n\n${BODY}`)).toContain('Move "ADF: 0.1" to the first line. Put the text above it under');
     expect(await refusal(`# Title\n\n${BODY}`)).toContain('Put it under a section header');
+    const example = '```\nADF: 0.1\n```\n\n';
+    expect(await refusal(`# Title\n\n${example}${BODY}`)).not.toContain('Move');
+    expect(await refusal(`ADF: 0.1\n# Title\n\n${example}${BODY}`)).not.toContain('Move');
+    expect(await refusal(`\uFEFFADF: 0.2\n\n${BODY}`)).toContain('Change the first line to "ADF: 0.1"');
   });
 
   it('stays short for a long line', async () => {

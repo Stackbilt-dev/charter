@@ -69,23 +69,26 @@ function headerLike(line: string): { suggestion?: string } | undefined {
   if (head.length > MAX_HEAD) return undefined;
 
   const mark = /^[^\p{L}\p{N}[(]*/u.exec(head)![0];
+  // `KEY`: text and ~~KEY~~: inline code and struck text are not headers
+  if (/[`~]/.test(mark)) return undefined;
   const notes: string[] = [];
   const name = head.slice(mark.length)
     .replace(/\[[^\][]*\]|\([^()]*\)/g, note => {
       notes.push(note);
       return ' ';
     })
-    .replace(/[\s*_`~]+$/, '');
+    .replace(/[\s*_]+$/, '');
   if (!/^[\p{L}\p{N}_ \t-]+$/u.test(name)) return undefined;
 
   const key = name.toUpperCase().trim().replace(/[ \t]+-+[ \t]+/g, ' ').replace(/-/g, '_').replace(/[ \t]+/g, ' ');
-  // Emphasis opened before the key can close after the colon, as in `**\u26A0\uFE0F KEY:** text`, or at the end of the line
-  const open = /[*_`~]+/.exec(mark)?.[0] ?? '';
-  const value = colon < 0 ? '' : line.slice(colon + 1).trimEnd();
-  const rest = (!open || /[*_`~]\s*$/.test(head) ? value
-    : value.startsWith(open) ? value.slice(open.length)
-    : value.endsWith(open) && value.indexOf(open) === value.length - open.length ? value.slice(0, -open.length)
-    : value).trim();
+  // Emphasis opened before the key can close after the colon, as in `**KEY:** text`, or at the end of the line
+  const opened = (mark.match(/[*_]+/g) ?? []).join('');
+  const closing = [...opened].reverse().join('');
+  const closed = /[*_]*$/.exec(head.trimEnd())![0];
+  const open = closing.startsWith(closed) ? closing.slice(closed.length) : '';
+  const value = colon < 0 ? '' : line.slice(colon + 1).trim();
+  const atEnd = open !== '' && !value.startsWith(open) && value.endsWith(open) && value.indexOf(open) === value.length - open.length;
+  const rest = (open && value.startsWith(open) ? value.slice(open.length) : atEnd ? value.slice(0, -open.length) : value).trim();
   const capitals = name === name.toUpperCase() && /\p{Lu}{2}/u.test(name);
   const marked = mark.trim() !== '';
   const meant = KNOWN_KEYS.has(key.replace(/ /g, '_'))
@@ -94,8 +97,8 @@ function headerLike(line: string): { suggestion?: string } | undefined {
     : capitals && !(mark.startsWith('*') && rest !== '') && !mark.startsWith('#')
       && (colon >= 0 || (marked && notes.length > 0) || notes.some(note => note.startsWith('[')));
   if (!meant) return undefined;
-  // A link: moving its parts would break it
-  if (head.includes('](')) return {};
+  // A link would break, and `dist/**` at the end can be a path or closing emphasis
+  if (head.includes('](') || (atEnd && rest.endsWith('/'))) return {};
 
   const weight = notes.map(note => /^[[(]\s*(load[\s_-]?bearing|advisory)\s*[\])]$/i.exec(note)?.[1].toLowerCase()).find(Boolean);
   const tag = weight ? (weight === 'advisory' ? ' [advisory]' : ' [load-bearing]') : '';

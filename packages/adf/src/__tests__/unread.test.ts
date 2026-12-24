@@ -29,8 +29,9 @@ describe('findUnreadLines (#552)', () => {
     ['**📋 CONTEXT**: never deploy', 'CONTEXT: never deploy'],
     ['**CONSTRAINTS: never deploy**', 'CONSTRAINTS: never deploy'],
     ['**CONSTRAINTS: never** or **always**', 'CONSTRAINTS: never** or **always**'],
-    ['`CONTEXT:` x', 'CONTEXT: x'],
-    ['~~RULES:~~ old', 'RULES: old'],
+    ['**_RULES:_** a', 'RULES: a'],
+    ['**_RULES_:** a', 'RULES: a'],
+    ['**CONSTRAINTS: never edit dist/**', undefined],
     ['RULES [a](b): x', undefined],
     ['SETUP - LINUX: x', 'SETUP LINUX: x'],
   ])('finds %s and names a header that is read', (header, suggestion) => {
@@ -45,7 +46,7 @@ describe('findUnreadLines (#552)', () => {
 
   it.each([
     'Plain text.', 'See https://example.com', 'It is context: read it', '**IMPORTANT**: never', '## API',
-    '<!-- RULES: see foo.md -->', '| KV: Sessions | `SESSION_KV` (ID: `7`) |', '- CONSTRAINTS (a):', '  constraints:', 'key: value', 'API', '> NOTE: never deploy', '✅ DONE', 'HTTP (port 80)', 'Context: we use Hono', 'state: 3 / 5 [x]', 'x'.repeat(200) + ':',
+    '<!-- RULES: see foo.md -->', '`SESSION_KV`: stores sessions', '`context`: the var', '`CONTEXT:` x', '`state`', '~~RULES:~~ old', '| KV: Sessions | `SESSION_KV` (ID: `7`) |', '- CONSTRAINTS (a):', '  constraints:', 'key: value', 'API', '> NOTE: never deploy', '✅ DONE', 'HTTP (port 80)', 'Context: we use Hono', 'state: 3 / 5 [x]', 'x'.repeat(200) + ':',
   ])('leaves alone the text %s', line => {
     expect(findUnreadLines(after(line))).toEqual([]);
   });

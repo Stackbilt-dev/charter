@@ -28,13 +28,27 @@ function listLines(lines: UnreadLine[]): string {
   return parts.join('; ') + (lines.length > SHOWN ? `; and ${lines.length - SHOWN} more` : '');
 }
 
+/** The version line, where it stands below other text and so reads as a section named ADF. Not one in a code block. */
+function misplacedVersion(text: string): string | undefined {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
+  if (/^ADF\s*:/i.test(lines[0])) return undefined;
+  let code = false;
+  for (const line of lines) {
+    if (/^\s*(?:```|~~~)/.test(line)) code = !code;
+    else if (!code && /^ADF:\s*0\.1\s*$/.test(line)) return line.trim();
+  }
+  return undefined;
+}
+
 /** What to do about text above the first section. */
-const fixFor = (lines: UnreadLine[], text: string): string => {
-  // Below other text, the version line reads as a section named ADF
-  const version = /\n(ADF:[ \t]*0\.1)[ \t]*\r?(?:\n|$)/.exec(text)?.[1];
-  return (version ? `Move "${version}" to the first line. ` : '')
-    + (lines[0].suggestion ? 'Correct that header' : `Put ${version ? 'the text above it' : 'it'} under a section header, such as "CONTEXT:"`);
-};
+function fixFor(lines: UnreadLine[], text: string): string {
+  // Without the mark, Charter would refuse the file for this version
+  if (lines[0].line === 1 && /^\uFEFFADF\s*:/i.test(text)) return 'Change the first line to "ADF: 0.1", the version Charter reads, and move any other text on it under a section header';
+  const version = misplacedVersion(text);
+  const where = version ? `Move "${version}" to the first line. ` : '';
+  if (lines[0].suggestion) return `${where}Correct that header`;
+  return `${where}Put ${version ? 'the text above it' : 'it'} under a section header, such as "CONTEXT:"`;
+}
 
 /** Rewriting a module from what was parsed deletes the text above its first section, so it is refused. */
 export function assertKeepsText(file: string, text: string): void {
