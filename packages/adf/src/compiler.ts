@@ -31,6 +31,8 @@ export interface CompileOptions {
   displayAiDir?: string;
   /** Text written verbatim between the title/role and the first module section, for every target. Omitted or '' adds nothing. */
   preamble?: string;
+  /** Leave out the text on header lines, as versions up to 3.0.4 did, to recognise what they wrote (#549). */
+  omitHeaderText?: boolean;
   /** File reader injection — allows DI for testing without disk access */
   readFile: (path: string) => string;
 }
@@ -146,7 +148,7 @@ export function compileAdf(options: CompileOptions): CompileResult {
   }
 
   const config = TARGET_CONFIGS[target];
-  const output = renderToVendorFormat(config, manifest, defaultSections, manifest.onDemand, displayAiDir, options.preamble);
+  const output = renderToVendorFormat(config, manifest, defaultSections, manifest.onDemand, displayAiDir, options.preamble, options.omitHeaderText);
 
   return {
     target,
@@ -167,6 +169,7 @@ function renderToVendorFormat(
   onDemandModules: ManifestModule[],
   displayAiDir: string,
   preamble?: string,
+  omitHeaderText?: boolean,
 ): string {
   const lines: string[] = [];
 
@@ -191,7 +194,7 @@ function renderToVendorFormat(
 
   // Default module content — sections in declaration order
   for (const section of defaultSections) {
-    const rendered = renderSection(section);
+    const rendered = renderSection(omitHeaderText ? { ...section, inline: undefined } : section);
     if (rendered) {
       lines.push(rendered);
       lines.push('');
@@ -259,6 +262,14 @@ const MANIFEST_PLUMBING_KEYS = new Set([
   'VENDORS',
 ]);
 
+/**
+ * Header text as a line of Markdown: escaped where it would be read as a heading, or as the start of a code
+ * block or comment that this one line cannot close, which would take in all that follows.
+ */
+export function headerTextMarkdown(text: string): string {
+  return text.replace(/^(?=`{3,}(?!.*`)|~~~|#{1,6}(?:\s|$)|<!--(?!.*-->))/s, '\\');
+}
+
 function renderSection(section: AdfSection): string | null {
   if (MANIFEST_PLUMBING_KEYS.has(section.key)) return null;
 
@@ -269,10 +280,9 @@ function renderSection(section: AdfSection): string | null {
   lines.push(`## ${section.key}${weightSuffix}`);
   lines.push('');
 
-  const bodyLines = renderContent(section.content);
-  if (bodyLines.length > 0) {
-    lines.push(...bodyLines);
-  }
+  // Text on the header line of a list, map or metric section; for a text section the content has it (#549).
+  if (section.inline) lines.push(headerTextMarkdown(section.inline), '');
+  lines.push(...renderContent(section.content));
 
   // Strip trailing blank lines within this section block
   while (lines.length > 0 && lines[lines.length - 1] === '') {

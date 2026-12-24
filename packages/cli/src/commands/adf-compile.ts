@@ -453,12 +453,13 @@ function runWriteMode(
 
     // Render first: a compile error then leaves both record and file untouched.
     const result = compileAdf({ target, aiDir, displayAiDir, readFile, preamble: preflightBlock() });
+    const older = compileAdf({ target, aiDir, displayAiDir, readFile, omitHeaderText: true }).output;
 
     // Retained sections (#303) are carried into the output, never deleted, even
     // under --force (W4). Converting a pointer refuses only over content the
     // output would NOT carry: bloat tidy can fold into .ai/, or other stray lines.
     const existing = fs.existsSync(filename) ? fs.readFileSync(filename, 'utf-8') : null;
-    const composed = composeCompiled(result.output, existing, filename, { aiLines: readAiModuleLines(aiDir) });
+    const composed = composeCompiled(result.output, existing, filename, { aiLines: readAiModuleLines(aiDir), older });
     // A legacy section that is either stale .ai/ output or the user's own is
     // never dropped without --force: the user decides (wrap it, or --force).
     if (composed.ambiguous.length > 0 && !flags.force) {
@@ -733,7 +734,8 @@ function checkVendorTargets(
       const raw = fs.readFileSync(file, 'utf-8');
       const onDisk = options.ignoreLineEndings ? raw.replace(/\r\n/g, '\n') : raw;
       const result = compileAdf({ target, aiDir, displayAiDir, readFile, preamble: preflightBlock() });
-      const composed = composeCompiled(result.output, onDisk, file, { aiLines: readAiModuleLines(aiDir) });
+      const older = compileAdf({ target, aiDir, displayAiDir, readFile, omitHeaderText: true }).output;
+      const composed = composeCompiled(result.output, onDisk, file, { aiLines: readAiModuleLines(aiDir), older });
       if (onDisk === composed.output) {
         print(fill(MSG.checkFresh, { file }));
       } else {

@@ -421,6 +421,35 @@ describe('compileAdf — content rendering edge cases', () => {
     expect(result.output).toMatch(/`entry_loc`: \d+ \/ \d+ \[lines\]/);
   });
 
+  it('renders the text on the header line above a list, map or metric section (#549)', () => {
+    const { output } = compileAdf({
+      target: 'agents',
+      aiDir: '/ai',
+      readFile: makeReadFile({
+        '/ai/manifest.adf': 'ADF: 0.1\n\nDEFAULT_LOAD:\n  - core.adf\n',
+        '/ai/core.adf': 'ADF: 0.1\n\nCONSTRAINTS [load-bearing]: Only for releases\n  - NEVER push to main\n\nOWNERS: Ask before you page\n  OPS: ann\n\n'
+          + 'METRICS: Counted without tests\n  entry_loc: 1 / 5 [lines]\n\nCONTEXT: First line\n  second line\n\nSTATE: Alone\n',
+      }),
+    });
+    expect(output.slice(output.indexOf('## CONSTRAINTS'))).toBe([
+      '## CONSTRAINTS _(load-bearing)_', '', 'Only for releases', '', '- NEVER push to main', '',
+      '## OWNERS', '', 'Ask before you page', '', '- **OPS**: ann', '',
+      '## METRICS', '', 'Counted without tests', '', '- `entry_loc`: 1 / 5 [lines]', '',
+      '## CONTEXT', '', 'First line', 'second line', '',
+      '## STATE', '', 'Alone', '',
+    ].join('\n'));
+  });
+
+  it.each([['```js', '\\```js'], ['~~~', '\\~~~'], ['````', '\\````'], ['````js', '\\````js'], ['## Environment', '\\## Environment'], ['#549 is open', '#549 is open'],
+    ['```js x``` only', '```js x``` only'], ['<!-- draft', '\\<!-- draft'], ['<!-- draft --> Soon', '<!-- draft --> Soon']])('keeps header text %s one line of text', (text, rendered) => {
+    const { output } = compileAdf({
+      target: 'agents',
+      aiDir: '/ai',
+      readFile: makeReadFile({ '/ai/manifest.adf': 'ADF: 0.1\n\nDEFAULT_LOAD:\n  - core.adf\n', '/ai/core.adf': `ADF: 0.1\n\nCONTEXT: ${text}\n  - a\n` }),
+    });
+    expect(output).toContain(`## CONTEXT\n\n${rendered}\n\n- a`);
+  });
+
   it('renders text-type section as plain text', () => {
     const withText = `ADF: 0.1
 
