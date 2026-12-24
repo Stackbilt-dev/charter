@@ -43,6 +43,7 @@ import { getFlag } from '../flags';
 import { detectTsconfigAliases } from './blast';
 import { getSessionId, recordAdfResolutionEvent } from '../telemetry';
 import { refreshBeforeEachCall } from '../network-link-guard';
+import { assertKeepsText } from './adf-unread';
 
 // ============================================================================
 // Constants
@@ -473,6 +474,11 @@ export function registerTools(server: McpServer, aiDir: string, options: CLIOpti
             before: currentValue,
             after: m.measured,
           });
+        }
+
+        // Every file before the first is written, in a dry run too
+        for (const file of new Set(fileChanges.map(c => path.join(aiDir, c.file)))) {
+          assertKeepsText(file, fs.readFileSync(file, 'utf-8'));
         }
 
         // Apply patches grouped by file

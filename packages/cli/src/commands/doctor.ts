@@ -25,6 +25,7 @@ import type { ModeSource, VendorEntryProblem, VendorFile, VendorMode } from './a
 import { checkGateEnforcement, checkPreCommitScope } from './doctor-gate-enforcement';
 import { HOOK_SCOPED_DOCTOR_ENV, hookScopeFileName } from './hook-scope';
 import { findMissingDefaultLoad, formatMissingDefaultLoad, REQUIRED_DEFAULT_LOAD_MODULES } from './adf-wiring';
+import { checkUnreadText } from './adf-unread';
 
 interface DoctorResult {
   status: 'PASS' | 'WARN';
@@ -835,6 +836,8 @@ export async function doctorCommand(options: CLIOptions, args: string[] = []): P
           ? `All ${onDemandPaths.length} on-demand module(s) present and parseable.`
           : `Missing or unparseable: ${onDemandIssues.join(', ')}`,
       });
+
+      checks.push(checkUnreadText([manifestPath, ...[...manifest.defaultLoad, ...onDemandPaths].map(m => path.join(aiDir, m))]));
 
       // Vendor file modes: the VENDORS record against the markers on disk (#318).
       const vendorModeCheck = checkVendorModes(aiDir, manifestPath);

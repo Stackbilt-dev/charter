@@ -208,6 +208,7 @@ npx charter doctor --ci --format json # CI mode: exit 1 on warnings
 
 - `--adf-only` — run only ADF readiness checks, skip Charter config validation
 - `--ci` — non-interactive, exits with policy violation code on warnings
+- The `adf unread text` row ([#552](https://github.com/Stackbilt-dev/charter/issues/552)) looks at the manifest and every module it names. Text above a file's first section is a warning, since agents never see it, so it fails `--ci`. A line that looks like a section header but is read as text of the section above, such as `constraints:` or `CONSTRAINTS (core):`, is INFO.
 - `--format json` — print the result (`status`, `checks`) as JSON instead of text
 - `--staged` — the pre-commit hook's gate ([#357](https://github.com/Stackbilt-dev/charter/issues/357)): the `adf vendor bloat` check counts only vendor files staged in the git index (staged deletions excluded). It selects files by name and still reads their working-tree content, not the staged blob. Bloat in other vendor files moves to an INFO row, `adf vendor bloat (not blocking)`, so it does not fail `--ci`. No other check is scoped. If the index cannot be read, every vendor file counts, as without the flag.
 - `--tidy-skipped "<files>"` — with `--staged` only: space-separated vendor files the hook's tidy block skipped. Their bloat goes to the same INFO row. The value may be empty (`""`). Used without `--staged`, it is a usage error (exit 2).
@@ -568,7 +569,9 @@ npx charter adf fmt .ai/core.adf --check   # CI: exit 1 if not canonical
 
 A module that `adf fmt --write`, `adf patch`, `adf tidy` or `adf migrate` has just written passes `--check`.
 
-In a section header, a key is one or more words of `A-Z`, `0-9` and `_`, the first starting with a letter, such as `SETUP NOTES`: `notes`, `SET-UP` and `2FA` are not keys. A decoration is one emoji: not a flag, a keycap, one with a skin tone or joined parts, or a symbol such as `→` or `★`. A weight, `[load-bearing]` or `[advisory]`, can follow the key. In a file edited by hand, any other header is read as text: `adf fmt --write` adds that section to the one above it, or drops it if it comes first.
+In a section header, a key is one or more words of `A-Z`, `0-9` and `_`, the first starting with a letter, such as `SETUP NOTES`: `notes`, `SET-UP` and `2FA` are not keys. A decoration is one emoji: not a flag, a keycap, one with a skin tone or joined parts, or a symbol such as `→` or `★`. A weight, `[load-bearing]` or `[advisory]`, can follow the key. In a file edited by hand, any other header is read as text of the section above it, or not read at all if it comes first.
+
+`--write` exits 2 and changes nothing when the file has text above its first section, such as a module written as Markdown, since it would delete that text ([#552](https://github.com/Stackbilt-dev/charter/issues/552)). The error names the lines and, for one that looks like a header, a form that is read. `adf patch`, `adf create` (for the manifest), `adf migrate`, `adf tidy`, `adf metrics recalibrate` and the MCP tool that updates metrics refuse too, before they write anything. Without `--write`, `adf fmt` warns on stderr. A header that is read as text of the section above gets a warning only, since `--write` keeps it.
 
 ### charter adf patch
 

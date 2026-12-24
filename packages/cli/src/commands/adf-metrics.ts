@@ -11,6 +11,7 @@ import type { AdfDocument } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
+import { assertKeepsText } from './adf-unread';
 
 interface MetricUpdate {
   metric: string;
@@ -81,6 +82,12 @@ function metricsRecalibrate(options: CLIOptions, args: string[]): number {
       console.log('  No matching metric entries found in module METRICS sections.');
     }
     return EXIT_CODE.SUCCESS;
+  }
+
+  // In a dry run too, which would otherwise plan what the real run refuses
+  for (const modulePath of updateByModule.keys()) {
+    const file = path.join(aiDir, modulePath);
+    assertKeepsText(file, fs.readFileSync(file, 'utf-8'));
   }
 
   const rationaleText = autoRationale

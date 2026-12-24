@@ -35,6 +35,7 @@ import {
   NAMED_MODULE_SCAFFOLDS,
   NAMED_MODULE_DEFAULT_TRIGGERS,
 } from './adf-named-scaffolds';
+import { absorbedWarning, assertKeepsText, droppedWarning } from './adf-unread';
 import { PatchOperationArraySchema } from '../schemas/patch-ops';
 import { tryEnsureBackupGitignore } from './adf-scaffold-merge';
 import type { ScaffoldMode } from './adf-scaffold-merge';
@@ -539,6 +540,9 @@ function adfFmt(options: CLIOptions, args: string[]): number {
 
   const checkMode = args.includes('--check');
   const writeMode = args.includes('--write');
+  if (writeMode && !checkMode) assertKeepsText(filePath, input);
+  const unread = [droppedWarning(filePath, input), absorbedWarning(filePath, input)].filter(w => w !== undefined);
+  for (const warning of unread) console.error(`Warning: ${warning}.`);
 
   if (checkMode) {
     const isCanonical = input === formatted;
@@ -548,7 +552,8 @@ function adfFmt(options: CLIOptions, args: string[]): number {
       console.log(`  [ok] ${filePath} is canonical.`);
     } else {
       console.log(`  [warn] ${filePath} is not in canonical format.`);
-      console.log('  Run: charter adf fmt <file> --write');
+      if (!droppedWarning(filePath, input)) console.log('  Run: charter adf fmt <file> --write');
+      else console.log('  Fix the text named above, then run: charter adf fmt <file> --write');
     }
     return isCanonical ? EXIT_CODE.SUCCESS : EXIT_CODE.POLICY_VIOLATION;
   }
@@ -687,6 +692,7 @@ function adfPatch(options: CLIOptions, args: string[]): number {
 
   const input = fs.readFileSync(filePath, 'utf-8');
   const doc = parseAdf(input);
+  assertKeepsText(filePath, input);
 
   // Capture before-values from the original doc (before any mutation)
   const befores = ops.map(op => captureOpBefore(doc, op));
@@ -766,6 +772,10 @@ function adfCreate(options: CLIOptions, args: string[]): number {
     throw new CLIError(`Invalid module path: "${moduleRelPath}". Path must stay within ${aiDir}/.`);
   }
 
+  // Before the module is written: the manifest is rewritten below
+  const manifestText = fs.readFileSync(manifestPath, 'utf-8');
+  assertKeepsText(manifestPath, manifestText);
+
   fs.mkdirSync(path.dirname(moduleAbsPath), { recursive: true });
 
   let fileCreated = false;
@@ -774,7 +784,7 @@ function adfCreate(options: CLIOptions, args: string[]): number {
     fileCreated = true;
   }
 
-  const manifestDoc = parseAdf(fs.readFileSync(manifestPath, 'utf-8'));
+  const manifestDoc = parseAdf(manifestText);
   const sectionKey = load === 'default' ? 'DEFAULT_LOAD' : 'ON_DEMAND';
   const explicitTriggers = parseTriggers(getFlag(args, '--triggers'));
   // Named-module modules can ship default triggers; explicit --triggers wins.

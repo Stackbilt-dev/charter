@@ -6,7 +6,13 @@ The format is based on Keep a Changelog and follows Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **`charter doctor` names text in `.ai/` that Charter does not read** ([#552](https://github.com/Stackbilt-dev/charter/issues/552)). Text above a file's first section never reached an agent, and `doctor` called such a file "present and parseable". A module written as Markdown (`## Rules`) is all such text; so is a section under a header Charter cannot read, such as `constraints:` or `CONSTRAINTS (core):`, when it comes first. The new `adf unread text` row gives the file, the lines and, for a header, a form that is read. **It is a warning, so `doctor --ci` now fails for such a file.** The same header further down is read as text of the section above it; that is INFO and does not fail. In `@stackbilt/adf`, `findUnreadLines` lists both kinds.
+
 ### Fixed
+
+- **Commands that rewrite a module no longer delete text above its first section** ([#552](https://github.com/Stackbilt-dev/charter/issues/552)). `adf fmt --write` turned a module written as Markdown into an empty one and printed `[ok]`. It now exits 2, names the lines and changes nothing, and so do `adf patch`, `adf create` (for the manifest), `adf migrate`, `adf tidy`, `adf metrics recalibrate` and the MCP tool that updates metrics, also in a dry run. If you relied on `adf fmt --write` to strip such text, delete it by hand. `adf fmt` without `--write` warns on stderr.
 
 - **`adf compile` no longer leaves out the text on a section's header line** ([#549](https://github.com/Stackbilt-dev/charter/issues/549)). With `CONSTRAINTS: Only for releases` over a list, `KEY: value` rows or metrics, that text did not reach `CLAUDE.md`, `AGENTS.md` and the other compiled files, and there was no warning. It is now a paragraph above the items. If your `.ai/` has such a line, `adf compile --check` reports the compiled files as stale until you run `adf compile --write` once. It keeps the sections it always keeps, such as `## Environment`. `adf migrate` and `adf tidy` know such text as already in `.ai/`, so they do not add it again from a compiled file that you took over.
 
