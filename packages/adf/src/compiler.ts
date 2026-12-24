@@ -269,10 +269,10 @@ function renderSection(section: AdfSection): string | null {
   lines.push(`## ${section.key}${weightSuffix}`);
   lines.push('');
 
-  const bodyLines = renderContent(section.content);
-  if (bodyLines.length > 0) {
-    lines.push(...bodyLines);
-  }
+  // Text on the header line of a list, map or metric section; for a text section the content has it (#549).
+  // Escaped where Markdown would read it as a heading, or as a code block that is never closed.
+  if (section.inline) lines.push(section.inline.replace(/^(?=```|~~~|#{1,6}(?:\s|$))/, '\\'), '');
+  lines.push(...renderContent(section.content));
 
   // Strip trailing blank lines within this section block
   while (lines.length > 0 && lines[lines.length - 1] === '') {

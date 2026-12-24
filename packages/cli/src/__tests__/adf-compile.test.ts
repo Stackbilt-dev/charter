@@ -591,6 +591,38 @@ describe('adf compile — --check mode', () => {
     expect(exitCode).toBe(1);
   });
 
+  it('takes the text of a header line for its own output, not for the user\'s (#549)', async () => {
+    const tmp = makeTmp();
+    scaffoldAi(tmp);
+    const core = path.join(tmp, '.ai', 'core.adf');
+    const file = path.join(tmp, 'CLAUDE.md');
+    const compile = (...args: string[]) => adfCommand(TEXT_OPTIONS, ['compile', '--target', 'claude', ...args]);
+    const text = fs.readFileSync(core, 'utf-8');
+
+    // As a version before #549 left it, with a section of the user's in the block
+    expect(await compile('--write')).toBe(0);
+    fs.appendFileSync(file, '\n<!-- charter:retained:start -->\n\n## Environment\n- mine\n<!-- charter:retained:end -->\n');
+    fs.writeFileSync(core, text.replace('CONSTRAINTS [load-bearing]:', 'CONSTRAINTS [load-bearing]: Only for releases'));
+    expect(await compile('--check')).toBe(1);
+
+    expect(await compile('--write')).toBe(0);
+    expect(fs.readFileSync(file, 'utf-8')).toContain('_(load-bearing)_\n\nOnly for releases\n\n- No secrets in commits');
+    expect(fs.readFileSync(file, 'utf-8')).toContain('## Environment\n- mine');
+    expect(await compile('--check')).toBe(0);
+
+    fs.writeFileSync(core, text);
+    expect(await compile('--write')).toBe(0);
+    expect(fs.readFileSync(file, 'utf-8')).not.toContain('Only for releases');
+
+    // Turning the file into a pointer loses nothing, since .ai/ has the text
+    fs.writeFileSync(core, text.replace('CONSTRAINTS [load-bearing]:', 'CONSTRAINTS [load-bearing]: Only for releases'));
+    expect(await compile('--write')).toBe(0);
+    expect(await adfCommand(TEXT_OPTIONS, ['vendor', 'set', 'CLAUDE.md', 'pointer'])).toBe(0);
+    expect(await adfCommand(TEXT_OPTIONS, ['vendor', 'restore', 'CLAUDE.md'])).toBe(0);
+    expect(fs.readFileSync(core, 'utf-8')).toContain('Only for releases');
+    expect(fs.readFileSync(file, 'utf-8')).not.toContain('Only for releases');
+  });
+
   it('--check JSON output reports stale/current/missing arrays', async () => {
     const tmp = makeTmp();
     scaffoldAi(tmp);
