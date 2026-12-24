@@ -50,7 +50,7 @@ import {
 import { loadPatterns } from '../config';
 import { parseAdf, parseManifest, TARGET_FILENAMES } from '@stackbilt/adf';
 import type { CompileTarget } from '@stackbilt/adf';
-import { discoverAgentConfigFiles, fileIdentity, migrateSource, updateModuleIndex } from './adf-migrate';
+import { assertTextFits, discoverAgentConfigFiles, fileIdentity, migrateSource, updateModuleIndex } from './adf-migrate';
 import { newMergeRun } from './migrate-merge';
 import { writePointers } from './migrate-pointers';
 import { inferVendorMode, recordedModeOf, recordWrittenVendorModes, resolveVendorMode } from './adf-vendor';
@@ -1348,6 +1348,7 @@ function runMigratePhase(
     }
 
     // Auto-migrate with --yes; dedupe keeps one copy a run, across every source (#448)
+    assertTextFits(sources, aiDir, 'dedupe', options);
     const run = newMergeRun();
     const results: SourceMigrationResult[] = [];
     for (const source of sources) {

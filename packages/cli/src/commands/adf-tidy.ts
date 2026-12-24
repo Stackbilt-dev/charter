@@ -31,8 +31,10 @@ import { itemsForAdf, stayItemText } from './code-block-text';
 import { editedSessionStart, pointerTemplateFor } from './pointer-templates';
 import { splitPreflightBlock, withEditedBlocks, withoutPristineBlocks } from './preflight-block';
 import { discoverAgentConfigFiles, fileIdentity } from './adf-migrate';
+import { newMergeRun, readModule, sectionAsItems, writeModule } from './migrate-merge';
 import { charterTemplateLines, isVendorFile, resolveVendorMode } from './adf-vendor';
 import { isGeneratedContextModule } from './generated-context';
+import type { MergeRun } from './migrate-merge';
 import type { ModeSource, VendorFile, VendorMode } from './adf-vendor';
 
 // ============================================================================
@@ -301,12 +303,19 @@ export async function adfTidyCommand(options: CLIOptions, args: string[]): Promi
   }
 
   // Apply accumulated changes to ADF modules, then restore the thin pointers (if not dry-run)
-  const seen = new DuplicateIndex();
-  if (!dryRun) {
+  // In memory first: a module that cannot take the text stops the run before one is written
+  // (#541). Then each is read again after the one before it is written, since two names can
+  // be one file, by a link too.
+  const plan = newMergeRun();
+  const moveInto = (run: MergeRun, inMemory: boolean): void => {
     for (const [module, sectionGroups] of Object.entries(allModuleGroups)) {
-      const modulePath = path.join(aiDir, module);
-      fs.writeFileSync(modulePath, formatAdf(migratedModule(modulePath, sectionGroups, seen)));
+      const doc = migratedModule(module, readModule(aiDir, module, run), sectionGroups, run.seen);
+      writeModule(aiDir, module, formatAdf(doc), run, inMemory);
     }
+  };
+  moveInto(plan, true);
+  if (!dryRun) {
+    moveInto(newMergeRun(), false);
     for (const restore of restores) restore();
   }
 
@@ -315,11 +324,8 @@ export async function adfTidyCommand(options: CLIOptions, args: string[]): Promi
 
   // Check module health — warn when sections grow past the threshold.
   // A dry run reads the text the real run would write, so both warn alike (#529).
-  const moduleWarnings = scanModuleWarnings(modulesModified, module => {
-    const modulePath = path.join(aiDir, module);
-    if (dryRun) return formatAdf(migratedModule(modulePath, allModuleGroups[module], seen));
-    return fs.existsSync(modulePath) ? fs.readFileSync(modulePath, 'utf-8') : null;
-  });
+  const moduleWarnings = scanModuleWarnings(modulesModified, module =>
+    readModule(aiDir, module, dryRun ? plan : newMergeRun()) ?? null);
 
   // Collect per-item routing trace when --verbose, in JSON mode, or in dry-run
   // (dry-run always shows the plan so users can review before applying — #198)
@@ -587,18 +593,14 @@ function groupByModule(
   return result;
 }
 
-/** The module at `modulePath` with the items added; writes nothing. */
+/** The module, whose text is `before`, with the items added; writes nothing. */
 function migratedModule(
-  modulePath: string,
+  module: string,
+  before: string | undefined,
   sectionGroups: Record<string, MigrationItem[]>,
   seen: DuplicateIndex,
 ): AdfDocument {
-  let doc: AdfDocument;
-  if (fs.existsSync(modulePath)) {
-    doc = parseAdf(fs.readFileSync(modulePath, 'utf-8'));
-  } else {
-    doc = { version: '0.1', sections: [] };
-  }
+  let doc: AdfDocument = before === undefined ? { version: '0.1', sections: [] } : parseAdf(before);
 
   const ops: PatchOperation[] = [];
 
@@ -618,17 +620,14 @@ function migratedModule(
         content: { type: 'list', items: newItems },
         weight,
       });
-    } else if (existingSection.content.type === 'text') {
-      const existingText = existingSection.content.value.trim();
-      ops.push({
-        op: 'REPLACE_SECTION',
-        key: sectionKey,
-        content: { type: 'list', items: existingText ? [existingText, ...newItems] : newItems },
-      });
     } else {
       // Dedup against existing content: only the same text, never a near-duplicate (#448)
-      const existing = new DuplicateIndex([existingSection]);
-      for (const value of existing.takeNew(fresh).flatMap(itemsForAdf)) ops.push({ op: 'ADD_BULLET', section: sectionKey, value });
+      const added = existingSection.content.type === 'text'
+        ? newItems
+        : new DuplicateIndex([existingSection]).takeNew(fresh).flatMap(itemsForAdf);
+      if (added.length === 0) continue;
+      const items = [...sectionAsItems(module, existingSection), ...added];
+      ops.push({ op: 'REPLACE_SECTION', key: sectionKey, content: { type: 'list', items } });
     }
   }
 

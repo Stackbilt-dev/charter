@@ -23,7 +23,7 @@ import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import { itemsForAdf, stayItemText } from './code-block-text';
 import { buildArchitectureSummary, writePointers } from './migrate-pointers';
-import { assertModulesReadable, backupModule, copyMergeRun, mergeSection, moduleSections, needsBackup, newMergeRun, readModule, replacedNote, writeModule } from './migrate-merge';
+import { assertModulesReadable, backupModule, copyMergeRun, mergeSection, moduleSections, needsBackup, newMergeRun, readModule, replacedNote, sectionAsItems, writeModule } from './migrate-merge';
 import type { MergeRun, MergeStrategy } from './migrate-merge';
 import { POINTER_CLAUDE_MD_HYBRID, pointerTemplateFor } from './pointer-templates';
 import { withoutPreflightLines } from './preflight-block';
@@ -140,6 +140,7 @@ export async function adfMigrateCommand(options: CLIOptions, args: string[]): Pr
   const results: SourceMigrationResult[] = [];
   const plannedModules = new Set<string>();
   const run = newMergeRun();
+  if (!dryRun) assertTextFits(sources.filter(s => !leftAlone.has(s)), aiDir, mergeStrategy, options);
 
   for (const source of sources) {
     if (leftAlone.has(source)) {
@@ -252,6 +253,16 @@ function escapeRegexStr(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/**
+ * Plan every source before the first is merged: that throws where the text cannot go.
+ * A run that stops partway has written what comes before, and append adds that again
+ * the next time (#541).
+ */
+export function assertTextFits(sources: string[], aiDir: string, mergeStrategy: MergeStrategy, options: CLIOptions): void {
+  const run = { ...newMergeRun(), quiet: true };
+  for (const source of sources) migrateSource(source, aiDir, mergeStrategy, true, true, false, options, true, run);
+}
+
 /** Merge one source into its modules. It becomes a pointer when the caller runs writePointers(run.pointers). */
 export function migrateSource(
   sourcePath: string,
@@ -340,7 +351,11 @@ export function migrateSource(
     let replaces = false;
     if (mergeStrategy === 'dedupe') counted.seen.addSections(existing);
     const counts = Object.entries(sectionGroups).flatMap(([sec, items]) => {
-      const merge = mergeSection(aiDir, module, existing.filter(s => s.key === sec), sec, items, mergeStrategy, counted);
+      const copies = existing.filter(s => s.key === sec);
+      const merge = mergeSection(aiDir, module, copies, sec, items, mergeStrategy, counted);
+      // Here, so that a plan throws for metrics too. replace never adds to an old section,
+      // though `copies` can still hold one that this source replaces under another name
+      if (mergeStrategy !== 'replace' && merge.texts.length > 0 && copies.length > 0) sectionAsItems(module, copies[0]);
       replaces ||= merge.replaces !== undefined;
       written.push(...merge.items);
       return merge.texts.length > 0 ? [`${merge.texts.length} ${sec}${replacedNote(merge)}`] : [];
@@ -390,7 +405,7 @@ export function migrateSource(
   // Register target modules in manifest.adf (#239). The writer is append-only and,
   // under dry-run, writes nothing. In a real run it runs after the module merge and
   // before the pointer, so the hybrid CLAUDE.md module index sees the new entries.
-  const warn = (w: string) => options.format === 'json' ? console.warn(`Warning: ${w}`) : console.log(`  Warning: ${w}`);
+  const warn = (w: string) => run.quiet ? undefined : options.format === 'json' ? console.warn(`Warning: ${w}`) : console.log(`  Warning: ${w}`);
   const register = () => registerModules(manifestPath, targetModules, plan.migrateItems, { dryRun, onWarning: warn, manifestText: run.manifestText });
   let registration = dryRun ? register() : undefined;
   if (dryRun) run.manifestText = registration?.text ?? run.manifestText;
@@ -415,11 +430,7 @@ export function migrateSource(
     // The same merge in memory, so that the next source is planned on what this one would leave (#538)
     for (const module of moduleBackups.keys()) needsBackup(aiDir, module, run);
     for (const [module, sectionGroups] of Object.entries(moduleGroups)) {
-      try {
-        applyMigrationToModule(aiDir, module, sectionGroups, mergeStrategy, run, true);
-      } catch {
-        // The plan is of the modules that can be read
-      }
+      applyMigrationToModule(aiDir, module, sectionGroups, mergeStrategy, run, true);
     }
   } else {
     try {
@@ -536,23 +547,9 @@ function applyMigrationToModule(
       delete existingSection.inline;
       if (copies.some(s => s.weight === 'load-bearing')) existingSection.weight = 'load-bearing';
       ops.push({ op: 'REPLACE_SECTION', key: sectionKey, content: { type: 'list', items: newItems } });
-    } else if (existingSection.content.type === 'text') {
-      // Text sections can't receive ADD_BULLET — convert to list via REPLACE_SECTION
-      const existingText = existingSection.content.value.trim();
-      ops.push({
-        op: 'REPLACE_SECTION',
-        key: sectionKey,
-        content: { type: 'list', items: existingText ? [existingText, ...newItems] : newItems },
-      });
     } else {
-      // Add individual bullets to existing list/map section
-      for (const formatted of newItems) {
-        ops.push({
-          op: 'ADD_BULLET',
-          section: sectionKey,
-          value: formatted,
-        });
-      }
+      const items = [...sectionAsItems(module, existingSection), ...newItems];
+      ops.push({ op: 'REPLACE_SECTION', key: sectionKey, content: { type: 'list', items } });
     }
   }
 
