@@ -14,13 +14,34 @@ import type {
   ManifestVendorEntry,
   BundleResult,
 } from './types';
+import { AdfParseError } from './errors';
 
 // ============================================================================
 // Manifest Parsing
 // ============================================================================
 
 /**
- * Extract a Manifest from a parsed ADF document (manifest.adf).
+ * Whether a path from a manifest leads out of the folder that holds it. The manifest
+ * comes with the repository and callers read and write what it names, so such a path
+ * could reach any file of the user's. `\` separates too, and a part made only of
+ * dots and spaces is refused unless it is `.` or `..`, since Windows drops the ones
+ * at its end.
+ */
+export function leavesModuleDir(path: string): boolean {
+  let depth = 0;
+  for (const part of path.split(/[\\/]/)) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') depth--;
+    else if (/^[. ]+$/.test(part)) return true;
+    else depth++;
+    if (depth < 0) return true;
+  }
+  return /^\s*[A-Za-z]:/.test(path);
+}
+
+/**
+ * Extract a Manifest from a parsed ADF document (manifest.adf). Throws when a module
+ * or SYNC source is outside the manifest's folder.
  */
 export function parseManifest(doc: AdfDocument): Manifest {
   const manifest: Manifest = {
@@ -110,6 +131,10 @@ export function parseManifest(doc: AdfDocument): Manifest {
     }
   }
 
+  const outside = [...manifest.defaultLoad, ...manifest.onDemand.map(m => m.path), ...manifest.sync.map(s => s.source)].filter(leavesModuleDir);
+  if (outside.length > 0) {
+    throw new AdfParseError(`manifest.adf names files outside its own folder, which Charter does not open: ${outside.join(', ')}. Move them into the folder and correct the paths.`);
+  }
   return manifest;
 }
 

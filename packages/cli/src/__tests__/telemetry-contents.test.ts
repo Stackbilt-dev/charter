@@ -114,7 +114,7 @@ describe('known-args.ts', () => {
 
   // Flags Charter passes to other programs (git, gh, npm, pnpm, sh), or names in a message.
   const FOREIGN_FLAGS = new Set([
-    '--abbrev-ref', '--bool', '--branch', '--cached', '--count', '--error-unmatch', '--exclude-standard', '--first-parent',
+    '--literal-pathspecs', '--abbrev-ref', '--bool', '--branch', '--cached', '--count', '--error-unmatch', '--exclude-standard', '--first-parent',
     '--get', '--git-dir', '--git-path', '--icase-pathspecs', '--is-inside-work-tree', '--json', '--limit', '--name-only',
     '--no', '--no-frozen-lockfile', '--no-index', '--no-merges', '--non-matching', '--oneline', '--others', '--short',
     '--show-cdup', '--show-prefix', '--show-toplevel', '--state', '--stdin', '--verify', '-n', '-q', '-z',
