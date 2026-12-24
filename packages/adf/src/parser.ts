@@ -17,7 +17,7 @@ export const SECTION_HEADER_RE = /^(?:(\p{Emoji_Presentation}|\p{Extended_Pictog
 export const VERSION_RE = /^ADF\s*:\s*(.+)$/i;
 const LIST_ITEM_RE = /^\s*-\s+(.*)$/s;
 const MAP_ENTRY_RE = /^\s*([A-Z][A-Z0-9_]*)\s*:\s*(.*)$/s;
-const METRIC_ENTRY_RE = /^\s*([a-z][a-z0-9_]*)\s*:\s*(-?[\d.]+)\s*\/\s*(-?[\d.]+)\s*\[([^\]]+)\]\s*$/;
+export const METRIC_ENTRY_RE = /^\s*([a-z][a-z0-9_]*)\s*:\s*(-?[\d.]+)\s*\/\s*(-?[\d.]+)\s*\[([^\]]+)\]\s*$/;
 
 export function parseAdf(input: string): AdfDocument {
   const lines = normalizeInput(input);

@@ -4,7 +4,7 @@
  */
 
 import { findCodeFences } from './code-fence';
-import { SECTION_HEADER_RE, VERSION_RE, normalizeInput } from './parser';
+import { METRIC_ENTRY_RE, SECTION_HEADER_RE, VERSION_RE, normalizeInput } from './parser';
 import { CANONICAL_KEY_ORDER, STANDARD_DECORATIONS } from './types';
 
 export interface UnreadLine {
@@ -56,9 +56,9 @@ export function findUnreadLines(input: string): UnreadLine[] {
   return found;
 }
 
-/** Whether a line that is no header was probably meant as one. An indented line, a list item and a table row were not. */
+/** Whether a line that is no header was probably meant as one. An indented line, a list item, a table row, a quote and a metric were not. */
 function headerLike(line: string): { suggestion?: string } | undefined {
-  if (/^(?:\s|[-*+]\s|\|)/.test(line)) return undefined;
+  if (/^(?:\s|[-*+]\s|[|>])/.test(line) || METRIC_ENTRY_RE.test(line)) return undefined;
   const colon = line.search(/[:\uFF1A]/);
   const head = colon < 0 ? line : line.slice(0, colon);
   if (head.length > MAX_HEAD) return undefined;
@@ -74,14 +74,17 @@ function headerLike(line: string): { suggestion?: string } | undefined {
   if (!/^[\p{L}\p{N}_ \t-]+$/u.test(name)) return undefined;
 
   const key = name.toUpperCase().trim().replace(/-/g, '_').replace(/[ \t]+/g, ' ');
-  const rest = colon < 0 ? '' : line.slice(colon + 1).replace(/^[\s*_]+/, '');
+  // `**KEY:** text`: the emphasis that closes after the colon is not part of the text
+  const open = /[*_]+$/.exec(mark)?.[0] ?? '';
+  const value = colon < 0 ? '' : line.slice(colon + 1);
+  const rest = (open && !/[*_]$/.test(head) && value.startsWith(open) ? value.slice(open.length) : value).trim();
   const capitals = name === name.toUpperCase() && /\p{Lu}{2}/u.test(name);
   const marked = mark.trim() !== '';
   const meant = KNOWN_KEYS.has(key.replace(/ /g, '_'))
-    ? colon >= 0 || notes.length > 0 || marked || capitals
+    ? (colon >= 0 && (capitals || marked || rest === '' || notes.length > 0)) || notes.length > 0 || marked || capitals
     // `**IMPORTANT**: text` and `## API` are ordinary Markdown in a text section
     : capitals && !(mark.startsWith('*') && rest !== '') && !mark.startsWith('#')
-      && (colon >= 0 || notes.length > 0 || marked);
+      && (colon >= 0 || (marked && notes.length > 0) || notes.some(note => note.startsWith('[')));
   if (!meant) return undefined;
 
   const weight = notes.map(note => /^[[(]\s*(load[\s_-]?bearing|advisory)\s*[\])]$/i.exec(note)?.[1].toLowerCase()).find(Boolean);

@@ -9,7 +9,10 @@ describe('findUnreadLines (#552)', () => {
     ['⚠️ CONSTRAINTS [critical]:', 'CONSTRAINTS: [critical]'],
     ['⚠️🔥 CONSTRAINTS:', 'CONSTRAINTS:'],
     ['constraints:', 'CONSTRAINTS:'],
-    ['Constraints: never deploy', 'CONSTRAINTS: never deploy'],
+    ['CONSTRAINTS (core): *.lock files', 'CONSTRAINTS: (core) *.lock files'],
+    ['## FILES: _redirects, _headers', 'FILES: _redirects, _headers'],
+    ['**FILES:** **/*.ts', 'FILES: **/*.ts'],
+    ['**CONTEXT**: __init__.py is generated', 'CONTEXT: __init__.py is generated'],
     ['⚠️ CONSTRAINTS', 'CONSTRAINTS:'],
     ['CONSTRAINTS', 'CONSTRAINTS:'],
     ['## CONSTRAINTS', 'CONSTRAINTS:'],
@@ -34,7 +37,7 @@ describe('findUnreadLines (#552)', () => {
 
   it.each([
     'Plain text.', 'See https://example.com', 'It is context: read it', '**IMPORTANT**: never', '## API',
-    '| KV: Sessions | `SESSION_KV` (ID: `7`) |', '- CONSTRAINTS (a):', '  constraints:', 'key: value', 'API', 'x'.repeat(200) + ':',
+    '| KV: Sessions | `SESSION_KV` (ID: `7`) |', '- CONSTRAINTS (a):', '  constraints:', 'key: value', 'API', '> NOTE: never deploy', '✅ DONE', 'HTTP (port 80)', 'Context: we use Hono', 'state: 3 / 5 [x]', 'x'.repeat(200) + ':',
   ])('leaves alone the text %s', line => {
     expect(findUnreadLines(after(line))).toEqual([]);
   });

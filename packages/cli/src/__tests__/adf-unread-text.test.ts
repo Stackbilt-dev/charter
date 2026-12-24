@@ -46,7 +46,7 @@ afterEach(() => {
 const write = (name: string, text: string) => fs.writeFileSync(path.join('.ai', name), text);
 const files = () => Object.fromEntries((fs.readdirSync('.', { recursive: true }) as string[]).sort()
   .filter(f => fs.statSync(f).isFile()).map(f => [f, fs.readFileSync(f, 'utf-8')]));
-const REFUSED = /core\.adf has text above its first section.*line 1: "# Core"; line 3: "constraints:" \(write it as "CONSTRAINTS:"\).*Nothing was changed/s;
+const REFUSED = /core\.adf has text above its first section.*line 1: "# Core"; line 3: "constraints:" \(write it as "CONSTRAINTS:"\).*The file was not changed/s;
 
 describe('commands that rewrite a module refuse to delete text (#552)', () => {
   const VENDOR = '# P\n\n## Notes\n\nThe door is red.\n';
@@ -85,6 +85,12 @@ describe('commands that rewrite a module refuse to delete text (#552)', () => {
     const before = files();
     await expect((async () => adfCommand(options, ['create', 'infra']))()).rejects.toThrow(/manifest\.adf has text above/);
     expect(files()).toEqual(before);
+
+    // Registered already: the manifest is not rewritten, so there is nothing to refuse
+    fs.rmSync('.ai/state.adf');
+    expect(await adfCommand(options, ['create', 'state', '--load', 'default'])).toBe(EXIT_CODE.SUCCESS);
+    expect(fs.existsSync('.ai/state.adf')).toBe(true);
+    expect(fs.readFileSync('.ai/manifest.adf', 'utf-8')).toBe(before[path.join('.ai', 'manifest.adf')]);
   });
 
   it('the MCP tool that updates metrics', async () => {
@@ -102,6 +108,23 @@ describe('commands that rewrite a module refuse to delete text (#552)', () => {
     write('core.adf', `ADF: 0.1\n\n${BODY}`);
     expect((await update({})).isError).not.toBe(true);
     expect(fs.readFileSync('.ai/core.adf', 'utf-8')).toContain('entry_loc: 4 / 500');
+  });
+});
+
+describe('the message (#552)', () => {
+  const refusal = async (text: string) => {
+    write('core.adf', text);
+    return (async () => adfCommand(options, ['fmt', '.ai/core.adf', '--write']))().then(() => '', (e: Error) => e.message);
+  };
+
+  it('names a byte order mark only where it hides a header', async () => {
+    expect(await refusal('\uFEFFCONTEXT:\n  - ok\n')).toMatch(/line 1: "CONTEXT:" \(save the file without its byte order mark.*Correct that header/);
+    expect(await refusal('\uFEFFcontext:\n  - ok\n')).toMatch(/\(write it as "CONTEXT:"; save the file without/);
+    expect(await refusal('\uFEFF# Title\n')).not.toContain('byte order mark');
+  });
+
+  it('stays short for a long line', async () => {
+    expect((await refusal(`CONSTRAINTS (core): ${'x'.repeat(10_000)}\n`)).length).toBeLessThan(600);
   });
 });
 

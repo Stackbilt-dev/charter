@@ -772,18 +772,7 @@ function adfCreate(options: CLIOptions, args: string[]): number {
     throw new CLIError(`Invalid module path: "${moduleRelPath}". Path must stay within ${aiDir}/.`);
   }
 
-  // Before the module is written: the manifest is rewritten below
   const manifestText = fs.readFileSync(manifestPath, 'utf-8');
-  assertKeepsText(manifestPath, manifestText);
-
-  fs.mkdirSync(path.dirname(moduleAbsPath), { recursive: true });
-
-  let fileCreated = false;
-  if (!fs.existsSync(moduleAbsPath) || force) {
-    fs.writeFileSync(moduleAbsPath, buildModuleScaffold(moduleRelPath));
-    fileCreated = true;
-  }
-
   const manifestDoc = parseAdf(manifestText);
   const sectionKey = load === 'default' ? 'DEFAULT_LOAD' : 'ON_DEMAND';
   const explicitTriggers = parseTriggers(getFlag(args, '--triggers'));
@@ -817,6 +806,16 @@ function adfCreate(options: CLIOptions, args: string[]): number {
   } else if (section.content.items[existingIdx] !== manifestEntry) {
     section.content.items[existingIdx] = manifestEntry;
     manifestUpdated = true;
+  }
+
+  // Before the module is written
+  if (manifestUpdated) assertKeepsText(manifestPath, manifestText);
+
+  fs.mkdirSync(path.dirname(moduleAbsPath), { recursive: true });
+  let fileCreated = false;
+  if (!fs.existsSync(moduleAbsPath) || force) {
+    fs.writeFileSync(moduleAbsPath, buildModuleScaffold(moduleRelPath));
+    fileCreated = true;
   }
 
   if (manifestUpdated) {

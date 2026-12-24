@@ -169,7 +169,7 @@ Tolerant parser that handles messy LLM output. Strips emoji decorations, normali
 
 ### `findUnreadLines(input: string): UnreadLine[]`
 
-The lines `parseAdf` does not read as their author probably meant: `dropped` ones, above the first section, which are not in the document at all, and `absorbed` ones, which look like a section header but are text of `section`, such as `constraints:` or `CONSTRAINTS (core):`. Each has its 1-based `line`, its `text` and, when it looks like a header that can be written so the parser reads it, a `suggestion`. An indented line, a list item, a table row and a line in a code block are never `absorbed`. `parseAdf` itself does not warn, so call this before you write back a document you parsed from a file: `formatAdf` cannot write what was dropped.
+The lines `parseAdf` does not read as their author probably meant: `dropped` ones, above the first section, which are not in the document at all, and `absorbed` ones, which look like a section header but are text of `section`, such as `constraints:` or `CONSTRAINTS (core):`. Each has its 1-based `line`, its `text` and, when it looks like a header that can be written so the parser reads it, a `suggestion`. An indented line, a list item, a table row, a quote, a metric and a line in a code block are never `absorbed`. `parseAdf` itself does not warn, so call this before you write back a document you parsed from a file: `formatAdf` cannot write what was dropped.
 
 ### `formatAdf(doc: AdfDocument): string`
 

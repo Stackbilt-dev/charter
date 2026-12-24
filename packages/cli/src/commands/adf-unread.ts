@@ -12,22 +12,32 @@ import { CLIError } from '../index';
 const SHOWN = 3;
 const shown = (file: string): string => file.split(path.sep).join('/');
 
+const short = (text: string): string => (text.length > 80 ? `${text.slice(0, 79)}…` : text);
+
 /** `line 3: "constraints:" (write it as "CONSTRAINTS:")`, for the first few lines. */
 function listLines(lines: UnreadLine[]): string {
   const parts = lines.slice(0, SHOWN).map(({ line, text, suggestion }) => {
-    const bom = text.startsWith('\uFEFF') ? '; the file starts with an invisible byte order mark, which hides it' : '';
     const visible = text.replace(/^\uFEFF/, '');
-    const quoted = visible.length > 80 ? `${visible.slice(0, 79)}…` : visible;
-    return `line ${line}: "${quoted}"${suggestion && suggestion !== visible ? ` (write it as "${suggestion}")` : bom && ` (${bom.slice(2)})`}`;
+    const advice = [
+      ...(suggestion && suggestion !== visible ? [`write it as "${short(suggestion)}"`] : []),
+      // Only a header is hidden by the mark; other text is unread without it too
+      ...(suggestion && visible !== text ? ['save the file without its byte order mark, an invisible character that hides this header'] : []),
+    ];
+    return `line ${line}: "${short(visible)}"${advice.length > 0 ? ` (${advice.join('; ')})` : ''}`;
   });
   return parts.join('; ') + (lines.length > SHOWN ? `; and ${lines.length - SHOWN} more` : '');
 }
+
+/** What to do about text above the first section. */
+const fixFor = (lines: UnreadLine[]): string => (lines[0].suggestion
+  ? 'Correct that header'
+  : 'Put it under a section header, such as "CONTEXT:"');
 
 /** Rewriting a module from what was parsed deletes the text above its first section, so it is refused. */
 export function assertKeepsText(file: string, text: string): void {
   const dropped = findUnreadLines(text).filter(l => l.kind === 'dropped');
   if (dropped.length === 0) return;
-  throw new CLIError(`${shown(file)} has text above its first section, which Charter does not read and would delete by rewriting the file: ${listLines(dropped)}. Nothing was changed. Put it under a section header, such as "CONTEXT:", and run this again.`);
+  throw new CLIError(`${shown(file)} has text above its first section, which Charter does not read and would delete by rewriting the file: ${listLines(dropped)}. The file was not changed. ${fixFor(dropped)}, and run this again.`);
 }
 
 /** A warning about headers that are read as text of the section above; undefined when there are none. */
@@ -60,6 +70,6 @@ export function checkUnreadText(files: string[]): { name: string; status: 'PASS'
   }
   const name = 'adf unread text';
   if (dropped.length + absorbed.length === 0) return { name, status: 'PASS', details: 'Every line of the ADF files belongs to a section.' };
-  const fix = dropped.length > 0 ? ' Agents never see that text. Put it under a section header, such as "CONTEXT:".' : '';
+  const fix = dropped.length > 0 ? ' Agents never see that text. Correct its header, or put it under one, such as "CONTEXT:".' : '';
   return { name, status: dropped.length > 0 ? 'WARN' : 'INFO', details: `${[...dropped, ...absorbed].join('. ')}.${fix}` };
 }
