@@ -1,0 +1,9 @@
+ADF: 0.1
+
+# Project rules
+
+constraints:
+  - NEVER deploy on Friday
+
+CONTEXT:
+  - Deploys need an approval

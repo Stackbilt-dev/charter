@@ -1,0 +1,47 @@
+{
+  "version": "0.1",
+  "sections": [
+    {
+      "key": "ROLE",
+      "emoji": null,
+      "weight": null,
+      "inline": "Project development context",
+      "type": "text",
+      "body": ""
+    },
+    {
+      "key": "CONSTRAINTS",
+      "emoji": null,
+      "weight": null,
+      "inline": null,
+      "type": "list",
+      "body": [
+        "Pure functions in library packages",
+        "No direct database calls from UI components",
+        "All external API responses validated before returning"
+      ]
+    },
+    {
+      "key": "BUDGET",
+      "emoji": null,
+      "weight": null,
+      "inline": null,
+      "type": "map",
+      "body": {
+        "MAX_TOKENS": "4000",
+        "MAX_MODULES": "8"
+      }
+    },
+    {
+      "key": "METRICS",
+      "emoji": null,
+      "weight": "load-bearing",
+      "inline": null,
+      "type": "metric",
+      "body": [
+        { "key": "parser_loc", "value": 214, "ceiling": 247, "unit": "lines" },
+        { "key": "handler_loc", "value": 88, "ceiling": 300, "unit": "lines" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+ADF: 0.1
+
+ROLE: Project
+
+DEFAULT_LOAD:
+  - core.adf
+
+ON_DEMAND:
+  - security.adf (Triggers on: auth, token, secret, oauth, jwt)

@@ -1,0 +1,13 @@
+{
+  "version": "0.1",
+  "sections": [
+    {
+      "key": "ROLE",
+      "emoji": null,
+      "weight": null,
+      "inline": "Project development context",
+      "type": "text",
+      "body": ""
+    }
+  ]
+}

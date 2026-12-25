@@ -1,0 +1,12 @@
+ADF: 0.1
+
+CONSTRAINTS [load-bearing]:
+- No direct database calls from UI components
+- All inputs validated at system boundaries
+
+GUIDANCE [advisory]:
+- Prefer composition over inheritance
+- Keep modules under 300 lines
+
+NOTES:
+- This section has no weight annotation
