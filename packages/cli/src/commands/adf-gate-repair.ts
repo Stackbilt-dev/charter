@@ -27,6 +27,7 @@ import type { GateRerun } from './adf-gate-rerun';
 import { unmeasuredAdvice } from './adf-gate-unmeasured';
 import { resolvePathTokenRoot } from './adf-path-tokens';
 import { rankFileTests } from './adf-preflight-parts';
+import { sourceFamily } from './first-test';
 import { displayName, quoteArg, shownPath } from './shell-quote';
 import { UNKNOWN_RUNNER_NOTE } from './test-command';
 import { NO_COMMAND } from './test-rank';
@@ -76,6 +77,8 @@ export interface GateRepairTest {
    * are run from the root.
    */
   commandDir?: string;
+  /** true when thin git history is the test's only evidence, as on the preflight's test. */
+  weak?: true;
 }
 
 export interface GateRepairItem {
@@ -274,6 +277,7 @@ function addFirstTests(items: GateRepairItem[], cwd: string, root: string): void
         // A runner the repository does not name is this block's own "use this repo's own test command".
         if (top.commandNote && top.commandNote !== UNKNOWN_RUNNER_NOTE) test.commandNote = top.commandNote;
         else if (!top.commandNote && top.commandDir) test.commandDir = top.commandDir;
+        if (top.weak) test.weak = true;
         measured[i].firstTest = test;
       }
     });
@@ -307,12 +311,13 @@ function numbers(item: GateRepairItem): string {
 }
 
 function firstTestLine(item: GateRepairItem, cwd: string, root: string): string {
-  const test = item.firstTest;
+  let test = item.firstTest;
   if (!test) return `unknown (${item.firstTestUnknown ?? 'no test evidence'})`;
   const from = cwd === root ? '' : '; from the repo root';
+  if (test.weak) test = { ...test, reason: `weak evidence: ${test.reason}` };
   if (test.command) return `${test.command} (${test.reason}${from})`;
   // Its runner is installed in a package below the root: say where, since no command from the root runs it.
-  if (test.commandDir) return `${quoteArg(test.file).text} (${test.reason}${from}; run it from ${shownPath(test.commandDir)}, whose package.json has its test runner)`;
+  if (test.commandDir) return `${quoteArg(test.file).text} (${test.reason}${from}; run it from ${shownPath(test.commandDir)}${sourceFamily(test.file) === 'js' ? ', whose package.json has its test runner' : ''})`;
   // A name no command can hold is shown as an inert ASCII JSON string, and not as something to run.
   if (test.commandNote) return `no command; the first test is ${displayName(test.file)} (${test.reason}${from}; ${NO_COMMAND})`;
   // Quoted as the command would quote it, so the name can be pasted into one.

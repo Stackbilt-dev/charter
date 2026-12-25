@@ -49,7 +49,9 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
     // No setup (#437): `--files` alone still answers from history, tests and git. Every other form fails as before.
     // Not from a subfolder of a repository whose root has the manifest: its rules exist, and are not read from here.
     const rulesAtRoot = fs.existsSync(path.join(resolvePathTokenRoot(aiDir, process.cwd()), '.ai', 'manifest.adf'));
-    if (filesFlag && !bundle && !givenAiDir && !rulesAtRoot) return noSetupContext(options, splitFiles(filesFlag), aiDir);
+    if (filesFlag && !bundle && !givenAiDir && !rulesAtRoot) {
+      return noSetupContext(options, splitFiles(filesFlag), aiDir, keywordsFlag ? tokenizeTask(keywordsFlag) : []);
+    }
     throw new CLIError(`manifest.adf not found at ${manifestPath}. Run: charter adf init`);
   }
 
@@ -160,12 +162,15 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
 }
 
 /** The answer without `.ai/manifest.adf`: the same JSON keys, with nothing resolved and `rulesWritten: false`. */
-function noSetupContext(options: CLIOptions, files: string[], aiDir: string): number {
+function noSetupContext(options: CLIOptions, files: string[], aiDir: string, keywords: string[]): number {
   // A repository with no setup gets no file from Charter: no `<configPath>/telemetry/` for this run.
   setTelemetryFlagOptOut(true);
-  const { preflight, lines } = noSetupAnswer(aiDir, files);
+  const { preflight, lines, rulesWritten, rulesElsewhere } = noSetupAnswer(aiDir, files, process.cwd(), keywords);
   if (options.format === 'json') {
-    console.log(JSON.stringify({ keywords: [], resolvedModules: [], triggerMatches: [], ...preflightFields(preflight, false), rulesWritten: false }, null, 2));
+    console.log(JSON.stringify({
+      keywords, resolvedModules: [], triggerMatches: [], ...preflightFields(preflight, false), rulesWritten,
+      ...(rulesElsewhere.length > 0 ? { rulesElsewhere } : {}),
+    }, null, 2));
   } else {
     for (const line of lines) console.log(line);
   }

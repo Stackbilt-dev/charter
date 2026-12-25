@@ -75,31 +75,80 @@ export interface FileHistory {
   reproduce: string | null;
 }
 
+export interface HistoryBudget {
+  until: number;
+}
+
+/** A budget of GIT_TIMEOUT_MS for all the reads of one answer, however many files it has. */
+export function historyBudget(ms: number = GIT_TIMEOUT_MS): HistoryBudget {
+  return { until: Date.now() + ms };
+}
+
 export interface HistoryOptions {
   /** Read the history as of this commit (default HEAD). For replaying the answer on past commits. */
   rev?: string;
+  /**
+   * A time limit shared by several reads (`until`: a `Date.now()` value). A
+   * read that starts after it, or is cut off by it, answers `unknown`.
+   */
+  budget?: HistoryBudget;
 }
 
-const CLEAN_ENV_KEYS = ['GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS'];
+/**
+ * Variables that would point git at another repository or index (a hook sets
+ * them), or change how it reads a path.
+ */
+const CLEAN_ENV_KEYS = [
+  'GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS',
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_EXTERNAL_DIFF',
+];
 
-/** git's stdout, or `{ error }` with what it wrote to stderr (in English: LC_ALL=C). */
-function git(root: string, args: string[]): string | { error: string } {
-  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C' };
+interface GitFailure {
+  /** What git wrote to stderr. */
+  error: string;
+  timedOut: boolean;
+}
+
+/**
+ * git's stdout, or what it wrote to stderr (in English: LC_ALL=C).
+ * GIT_NO_LAZY_FETCH (git 2.45 and later) keeps a partial clone from fetching
+ * the objects it lacks: reading history must not reach the network or write
+ * into `.git`. An older git ignores it, which `treelessFilter` covers.
+ */
+function git(root: string, args: string[], timeout: number): string | GitFailure {
+  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' };
   for (const k of CLEAN_ENV_KEYS) delete env[k];
   try {
     return execFileSync('git', args, {
       cwd: root, env, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'],
-      maxBuffer: 64 * 1024 * 1024, timeout: GIT_TIMEOUT_MS, windowsHide: true,
+      maxBuffer: 64 * 1024 * 1024, timeout, windowsHide: true,
     });
   } catch (err) {
-    return { error: String((err as { stderr?: unknown }).stderr ?? '') };
+    const e = err as { stderr?: unknown; code?: string; killed?: boolean; signal?: string | null };
+    return { error: String(e.stderr ?? ''), timedOut: e.code === 'ETIMEDOUT' || e.killed === true || e.signal === 'SIGTERM' };
   }
 }
 
-/** The arguments of the one `git log` (after `git`); `rel` is a literal path. */
+/**
+ * The arguments of the one `git log` (after `git`); `rel` is a literal path.
+ * A user's or a repository's config must not change the output or start a
+ * program, so what could is pinned:
+ *   log.follow          fails with a literal pathspec ("--follow requires exactly one pathspec")
+ *   log.showSignature   runs gpg.program once per commit (--no-show-signature)
+ *   diff.renames        --no-renames (rename detection also fetches blobs in a partial clone)
+ *   diff.ignoreSubmodules  would hide a changed submodule
+ *   core.fsmonitor, core.pager, diff.external, textconv: programs; none may run
+ *   core.quotePath      paths are raw (and -z does not quote)
+ * log.mailmap, log.diffMerges and i18n.logOutputEncoding do not reach this
+ * output (%H and raw paths, no merges). Replace refs and grafts are left on:
+ * the answer is the history `git log` shows the user.
+ */
 export function historyLogArgs(rel: string, rev = 'HEAD'): string[] {
   return [
-    '--literal-pathspecs', '-c', 'core.quotepath=false', 'log', '--no-merges', '--no-renames', '--full-diff',
+    '--literal-pathspecs', '--no-pager',
+    '-c', 'core.quotepath=false', '-c', 'log.follow=false', '-c', 'log.showSignature=false',
+    '-c', 'diff.ignoreSubmodules=none', '-c', 'core.fsmonitor=false',
+    'log', '--no-merges', '--no-renames', '--no-show-signature', '--no-ext-diff', '--no-textconv', '--full-diff',
     '--name-status', '-z', '--format=%x01%H', '-n', String(HISTORY_WINDOW), rev, '--', rel,
   ];
 }
@@ -128,12 +177,82 @@ export function parseHistoryLog(out: string): HistoryCommit[] {
  * or a read that failed or took too long.
  */
 export function readHistoryLog(root: string, rel: string, options: HistoryOptions = {}): HistoryLog {
-  const out = git(root, historyLogArgs(rel, options.rev));
+  const no = (unknown: string): HistoryLog => ({ commits: [], unknown });
+  // Without its trees a clone has no history to read locally; do not start git at all (an old git would fetch).
+  if (treelessFilter(root)) return no(PARTIAL_CLONE);
+  const budget = options.budget;
+  const left = budget ? budget.until - Date.now() : GIT_TIMEOUT_MS;
+  if (left <= 0) return no(BUDGET_USED);
+  const out = git(root, historyLogArgs(rel, options.rev), Math.min(GIT_TIMEOUT_MS, Math.max(1, left)));
   if (typeof out === 'string') return { commits: parseHistoryLog(out), unknown: null };
-  // One process per file, also when it fails: the reason is in what git said.
-  if (/not a git repository/i.test(out.error)) return { commits: [], unknown: 'not a git work tree' };
-  if (/does not have any commits yet|bad revision|unknown revision|bad default revision/i.test(out.error)) return { commits: [], unknown: 'no commits yet' };
-  return { commits: [], unknown: 'git log failed or took over 5 s' };
+  if (out.timedOut) return no(budget && budget.until - Date.now() <= 0 ? BUDGET_USED : 'git log took over 5 s');
+  // One process per file, also when it fails: the reason is what git said.
+  const first = out.error.split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? '';
+  if (/not a git repository/i.test(first)) return no('not a git work tree');
+  if (/does not have any commits yet|bad revision 'HEAD'|bad default revision 'HEAD'|ambiguous argument 'HEAD'/i.test(first)) return no('no commits yet');
+  if (/promisor|lazy fetch|could not fetch|missing (tree|blob|commit)|unable to read (tree|sha1)/i.test(out.error)) return no(PARTIAL_CLONE);
+  return no(first === '' ? 'git log failed' : `git log failed: ${escapeLine(first)}`);
+}
+
+/**
+ * The folder below `root` that holds `rel` and has a `.git` of its own (a
+ * submodule or a nested clone), or null. The outer repository's log has no
+ * commit for a file in it.
+ */
+export function nestedRepository(root: string, rel: string): string | null {
+  const parts = rel.split('/');
+  for (let i = 1; i < parts.length; i++) {
+    const dir = parts.slice(0, i).join('/');
+    if (fs.existsSync(path.join(root, dir, '.git'))) return dir;
+  }
+  return null;
+}
+
+/** The reason for a clone whose objects are not all here. */
+export const PARTIAL_CLONE = 'partial clone: the history is not all in this clone, and Charter does not fetch it';
+/** The reason once a shared time budget (`HistoryOptions.budget`) is spent. */
+export const BUDGET_USED = 'the time allowed for reading git history was used up by the files before this one';
+
+/** One line of git's stderr as plain ASCII, at most 160 characters: nothing a terminal or a shell acts on. */
+function escapeLine(line: string): string {
+  const cut = line.length > 160 ? `${line.slice(0, 157)}...` : line;
+  return cut.replace(/[^\x20-\x7e]|[`$]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
+/** The repository's common git directory, from the work tree's `.git` (a folder, or a file that names it); null when there is none. */
+function commonGitDir(root: string): string | null {
+  try {
+    let gitDir = path.join(root, '.git');
+    if (fs.statSync(gitDir).isFile()) {
+      // A linked work tree or a submodule: `.git` is a file that names the real directory.
+      const named = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(gitDir, 'utf8'))?.[1].trim();
+      if (!named) return null;
+      gitDir = path.resolve(root, named);
+      try {
+        gitDir = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim());
+      } catch {
+        // no commondir: a submodule's own directory
+      }
+    }
+    return gitDir;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True when the clone was made without its trees (`--filter=tree:0` or
+ * `tree:<n>`): the repository's config says so. Such a clone cannot list a
+ * past commit's files without fetching.
+ */
+export function treelessFilter(root: string): boolean {
+  const dir = commonGitDir(root);
+  if (dir === null) return false;
+  try {
+    return /^\s*partialclonefilter\s*=\s*"?tree:/mi.test(fs.readFileSync(path.join(dir, 'config'), 'utf8'));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -142,20 +261,10 @@ export function readHistoryLog(root: string, rel: string, options: HistoryOption
  * directory. Read from disk, so it costs no process.
  */
 export function isShallow(root: string): boolean {
+  const dir = commonGitDir(root);
+  if (dir === null) return false;
   try {
-    let gitDir = path.join(root, '.git');
-    if (fs.statSync(gitDir).isFile()) {
-      // A linked work tree or a submodule: `.git` is a file that names the real directory.
-      const named = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(gitDir, 'utf8'))?.[1].trim();
-      if (!named) return false;
-      gitDir = path.resolve(root, named);
-      try {
-        gitDir = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim());
-      } catch {
-        // no commondir: a submodule's own directory
-      }
-    }
-    return fs.statSync(path.join(gitDir, 'shallow')).size > 0;
+    return fs.statSync(path.join(dir, 'shallow')).size > 0;
   } catch {
     return false;
   }
@@ -217,6 +326,8 @@ function plainArg(rel: string): string | null {
  * repository. `log` is the file's `readHistoryLog`, passed in when the caller
  * already has it. Says `unknown` with the reason for a file with no commit,
  * and for a shallow clone whose history is too short to show anything.
+ * `onDisk` says whether the asked path exists, so a path that is nowhere is
+ * not called a new file.
  */
 export function fileHistory(
   root: string,
@@ -224,19 +335,23 @@ export function fileHistory(
   label: string,
   exists: (file: string) => boolean,
   log?: HistoryLog,
+  onDisk?: (rel: string) => boolean,
 ): FileHistory {
   const unknown = (reason: string, commits = 0, counted = 0): FileHistory =>
     ({ file: label, status: 'unknown', reason, commits, counted, alsoChanges: [], reproduce: null });
   if (rel === null) return unknown('the path is outside the repository');
+  const nested = nestedRepository(root, rel);
+  if (nested !== null) return unknown(`${nested} is a repository of its own (a submodule or a clone): its history is read when Charter is run inside it`);
   const read = log ?? readHistoryLog(root, rel);
   if (read.unknown !== null) return unknown(read.unknown);
   const commits = read.commits;
   const counted = commits.filter(c => !c.bulk).length;
-  if (commits.length === 0) return unknown('new file: no commit touches it yet');
+  if (commits.length === 0) return unknown(onDisk?.(rel) === false ? 'no such file, and no commit touches this path' : 'new file: no commit touches it yet');
   const also = alsoChanges(commits, rel, exists);
   // A cut-off history is too short to say "no companion" only when little of it is left.
   if (also.length === 0 && counted < HALF_LIFE && isShallow(root)) {
-    return unknown(`shallow clone: only ${commits.length} commit${commits.length === 1 ? '' : 's'} of this file ${commits.length === 1 ? 'is' : 'are'} here; git fetch --unshallow gives the rest`, commits.length, counted);
+    const n = commits.length;
+    return unknown(`shallow clone: ${n} commit${n === 1 ? '' : 's'} of this file ${n === 1 ? 'is' : 'are'} here, and older ones may be cut off (git fetch --unshallow fetches them)`, n, counted);
   }
   const arg = plainArg(rel);
   return {

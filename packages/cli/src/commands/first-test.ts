@@ -21,14 +21,16 @@ import type { HistoryCommit, PairEvidence } from './file-history';
 export type TestEvidence = 'name' | 'history' | 'import';
 
 /**
- * Strongest first. Chosen on ky, httpx and cobra, then scored on eight
- * repositories: hit@1 0.51, against 0.35 for names alone; in JS/TS 0.47,
- * against 0.23 for imports alone and 0.44 with imports before history.
+ * Strongest first. The order, HISTORY_TEST_MIN and the tie-break were chosen
+ * on eight repositories (ky, hono, fastify, httpx, cobra, clap, commons-lang,
+ * jekyll), so their scores there are not a test. The measurement on nine
+ * other repositories, run once on this code, is in docs/cli-reference.md.
  */
 export const DEFAULT_ORDER: readonly TestEvidence[] = ['name', 'history', 'import'];
 /**
  * Commits together (sweeps left out) before history names a test. One is
- * enough: asking for 2 or 3 lost 2 and 5 points of hit@1 in the same replay.
+ * enough where it was chosen: asking for 2 or 3 lost 1.6 and 2.6 points of
+ * hit@1 on the eight repositories above. Evidence this thin is marked weak.
  */
 export const HISTORY_TEST_MIN = 1;
 

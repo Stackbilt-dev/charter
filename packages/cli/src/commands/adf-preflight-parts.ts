@@ -14,7 +14,7 @@ import type { FileCeiling } from './adf-ceilings';
 import { canonicalRepoFile, fromMsysPath } from './adf-path-tokens';
 import { CONTRACT_GUIDANCE, detectContractPins, listRepoFiles, summarizeContractPins } from './contract-pins';
 import type { ContractPin, PinnedState } from './contract-pins';
-import { togetherText } from './file-history';
+import { historyBudget, togetherText } from './file-history';
 import type { FileHistory } from './file-history';
 import { fileEvidence } from './first-test-answer';
 import { readGitFingerprint } from './git-fingerprint';
@@ -104,10 +104,12 @@ export function rankFileTests(
   const probe = createFileProbe();
   const graph = inputs.some(isGraphSource) ? buildGraph(root, { probe }) : undefined;
   const commands = createTestCommands(root);
+  // One time limit for every file's `git log`: twenty measured files must not wait twenty times.
+  const budget = historyBudget();
   return inputs.map((input, i): FileTests => {
     const ranking = rankFirstTests(root, [input], graph ? { graph, probe } : {});
     // Import evidence, then a test with the file's name and the tests that changed with it (any language).
-    return { label: labels[i], ...fileEvidence(root, input, labels[i], ranking, repoFiles, commands, pins[i]?.pinned === true ? pins[i].by : []) };
+    return { label: labels[i], ...fileEvidence(root, input, labels[i], ranking, repoFiles, commands, pins[i]?.pinned === true ? pins[i].by : [], budget) };
   });
 }
 

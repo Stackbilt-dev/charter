@@ -5,9 +5,10 @@
  * file's "Also changes" history, read from the same one `git log`.
  */
 
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileHistory, readHistoryLog, togetherText } from './file-history';
-import type { FileHistory, HistoryLog } from './file-history';
+import type { FileHistory, HistoryBudget, HistoryLog } from './file-history';
 import { combineFirstTests, isTestPath, sourceFamily, thinHistory } from './first-test';
 import type { TestEvidence } from './first-test';
 import { shownPath } from './shell-quote';
@@ -24,7 +25,8 @@ export interface FileEvidence {
  * `input` is the absolute path of the asked file, `ranking` its import
  * ranking. A file outside the repository, or one that is not source code,
  * keeps the import ranking's answer. `pinnedBy`: the contract tests that pin
- * the file (contract-pins.ts).
+ * the file (contract-pins.ts). `budget`: one time limit for the history
+ * reads of all the files of an answer.
  */
 export function fileEvidence(
   root: string,
@@ -34,6 +36,7 @@ export function fileEvidence(
   repoFiles: readonly string[],
   commands: TestCommands,
   pinnedBy: readonly string[] = [],
+  budget?: HistoryBudget,
 ): FileEvidence {
   const direct = ranking.candidates.filter(c => c.tier !== 'transitive');
   const fallback = { tests: direct.length > 0 ? direct : ranking.candidates, unknown: ranking.unknown };
@@ -41,8 +44,8 @@ export function fileEvidence(
   const rel = relPath === '' || relPath.startsWith('..') || path.isAbsolute(relPath) ? null : relPath.split(path.sep).join('/');
   let known: Set<string> | undefined;
   const exists = (f: string): boolean => (known ??= new Set(repoFiles)).has(f);
-  const log: HistoryLog | undefined = rel === null ? undefined : readHistoryLog(root, rel);
-  const history = fileHistory(root, rel, label, exists, log);
+  const log: HistoryLog | undefined = rel === null ? undefined : readHistoryLog(root, rel, { budget });
+  const history = fileHistory(root, rel, label, exists, log, () => fs.existsSync(input));
   if (rel === null || log === undefined || sourceFamily(rel) === null) return { ...fallback, history };
 
   const byFile = new Map(direct.map(c => [c.file, c]));
@@ -80,9 +83,11 @@ export function fileEvidence(
   for (const c of direct) if (!out.some(o => o.file === c.file)) out.push(c);
   if (out.length === 0) {
     const n = log.commits.length;
-    const unknown = ranking.unknown !== null && ranking.unknown !== NOT_GRAPH
+    const unknown = !fs.existsSync(input) ? `no file at this path${n === 0 ? ', and no commit touches it' : ''}`
+      : ranking.unknown !== null && ranking.unknown !== NOT_GRAPH
       ? ranking.unknown
-      : `no test has this file's name, and none changed with it in its ${n} commit${n === 1 ? '' : 's'}`;
+      : n === 0 ? `no test has this file's name, and no commit touches it`
+        : `no test has this file's name, and none changed with it in its ${n} commit${n === 1 ? '' : 's'}`;
     return { tests: ranking.candidates, unknown, history };
   }
   // A contract test that pins the file is the test the repository itself declares for it: it goes

@@ -5,10 +5,12 @@
  *
  *   JS/TS   package.json depends on vitest, jest, ava or mocha (test-files.ts)
  *   Python  pytest is configured or required (pytest.ini, pyproject.toml, tox.ini, setup.cfg, requirements*.txt, conftest.py)
- *   Go      go.mod at the repository root
- *   Rust    Cargo.toml, for an integration test at <crate>/tests/<name>.rs
- *   Java    pom.xml at the root or above the test (Maven)
- *   Ruby    Gemfile, with rspec for *_spec.rb
+ *   Go      the nearest go.mod (the command is run from its folder: `dir`)
+ *   Rust    a Cargo.toml with [package], for an integration test at <crate>/tests/<name>.rs (run from the crate)
+ *   Java    pom.xml at the root, or a module of a root pom that lists modules (Maven)
+ *   Ruby    Gemfile, with rspec for *_spec.rb, bin/rails, or a test under test/
+ *
+ * A command that is not certain is not given: the answer names the file.
  *
  * Reads small config files by fixed names; runs nothing.
  */
@@ -81,6 +83,11 @@ export function createTestCommands(root: string): TestCommands {
     return { command: parts(q.text) };
   };
   const unknown: TestCommand = { command: null, note: UNKNOWN_RUNNER_NOTE };
+  /** `c`, to be run from `dir` (repo-relative; '' is the root). No command when the folder's name is one no shell reads alike. */
+  const from = (dir: string, c: TestCommand): TestCommand => {
+    if (dir === '' || c.command === null) return c;
+    return quoteArg(dir).posixOnly ? { command: null, note: NO_COMMAND_NOTE } : { ...c, dir };
+  };
 
   return {
     commandFor(relTest) {
@@ -98,27 +105,36 @@ export function createTestCommands(root: string): TestCommands {
         }
         case 'py':
           return usesPytest() ? build(relTest, arg => `python -m pytest ${arg}`) : unknown;
-        case 'go':
-          // Go tests run by package (the folder), from the module root.
-          return has('go.mod') ? build(dir === '' ? '.' : `./${dir}`, arg => `go test ${arg}`) : unknown;
+        case 'go': {
+          // Go tests run by package (the folder), from the module root: the nearest go.mod.
+          const mod = nearest(dir, 'go.mod');
+          if (mod === null) return unknown;
+          const pkg = dir === mod ? '.' : `./${mod === '' ? dir : dir.slice(mod.length + 1)}`;
+          return from(mod, build(pkg, arg => `go test ${arg}`));
+        }
         case 'rs': {
+          // Only an integration test of a package: <crate>/tests/<name>.rs, run from the crate's folder.
+          // A workspace root without [package] has no tests of its own, and `-p` needs a workspace above.
           const crate = nearest(dir, 'Cargo.toml');
           if (crate === null || dir !== (crate === '' ? 'tests' : `${crate}/tests`)) return unknown;
+          if (!/^\s*\[package\]/m.test(read(crate === '' ? 'Cargo.toml' : `${crate}/Cargo.toml`) ?? '')) return unknown;
           if (!/^[A-Za-z0-9_-]+$/.test(base)) return { command: null, note: NO_COMMAND_NOTE };
-          if (crate === '') return { command: `cargo test --test ${base}` };
-          const name = /^\s*\[package\][^[]*?^\s*name\s*=\s*"([A-Za-z0-9_-]+)"/ms.exec(read(`${crate}/Cargo.toml`) ?? '')?.[1];
-          return name ? { command: `cargo test -p ${name} --test ${base}` } : unknown;
+          return from(crate, { command: `cargo test --test ${base}` });
         }
         case 'jvm': {
+          // Maven from the root: for a module below it, only when the root pom lists modules (a reactor).
           const module = nearest(dir, 'pom.xml');
           if (module === null || !/^[A-Za-z0-9_]+$/.test(base)) return unknown;
           if (module === '') return { command: `mvn test -Dtest=${base}` };
+          if (!/<module>/.test(read('pom.xml') ?? '')) return unknown;
           return build(module, arg => `mvn test -pl ${arg} -Dtest=${base}`);
         }
         case 'rb':
           if (!has('Gemfile')) return unknown;
           if (/_spec\.rb$/.test(relTest)) return usesRspec() ? build(relTest, arg => `bundle exec rspec ${arg}`) : unknown;
-          return has('bin/rails') ? build(relTest, arg => `bin/rails test ${arg}`) : build(relTest, arg => `bundle exec ruby -Itest ${arg}`);
+          if (has('bin/rails')) return build(relTest, arg => `bin/rails test ${arg}`);
+          // `-Itest` is right only for a test under the root's test/ folder.
+          return relTest.startsWith('test/') ? build(relTest, arg => `bundle exec ruby -Itest ${arg}`) : unknown;
         default:
           return unknown;
       }

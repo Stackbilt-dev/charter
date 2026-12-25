@@ -153,7 +153,7 @@ describe('history of a real repository', () => {
     git(root, 'clone', '-q', '--depth', '1', `file://${root.replace(/\\/g, '/')}`, shallow);
     const h = fileHistory(shallow, 'a.ts', 'a.ts', () => true);
     expect(h.status).toBe('unknown');
-    expect(h.reason).toBe('shallow clone: only 1 commit of this file is here; git fetch --unshallow gives the rest');
+    expect(h.reason).toBe('shallow clone: 1 commit of this file is here, and older ones may be cut off (git fetch --unshallow fetches them)');
     expect(fileHistory(tempDir('charter-history-plain-'), 'a.ts', 'a.ts', () => true)).toMatchObject({ status: 'unknown', reason: 'not a git work tree' });
   });
 });
@@ -231,7 +231,8 @@ describe('the command for a test', () => {
     expect(go.commandFor('pkg/doc/md_docs_test.go').command).toBe('go test ./pkg/doc');
     expect(go.commandFor('command_test.go').command).toBe('go test .');
     const rust = createTestCommands(project({ 'Cargo.toml': '[workspace]\n', 'clap_derive/Cargo.toml': '[package]\nname = "clap_derive"\n' }));
-    expect(rust.commandFor('clap_derive/tests/basic.rs').command).toBe('cargo test -p clap_derive --test basic');
+    // From the crate's folder, so no `-p` (which needs a workspace above that lists the crate).
+    expect(rust.commandFor('clap_derive/tests/basic.rs')).toEqual({ command: 'cargo test --test basic', dir: 'clap_derive' });
     expect(rust.commandFor('clap_derive/tests/ui/a.rs').command).toBeNull();
     expect(createTestCommands(project({ 'pom.xml': '<project/>' })).commandFor('src/test/java/org/x/FooTest.java').command).toBe('mvn test -Dtest=FooTest');
     const ruby = createTestCommands(project({ Gemfile: 'gem "rspec"\n' }));
