@@ -31,7 +31,9 @@ export const MAX_CONTEXT_TEXT = 200;
  */
 export function cleanRepoText(value: unknown, max = MAX_CONTEXT_TEXT): string {
   if (typeof value !== 'string') return '';
-  const text = value.replace(INVISIBLE, ' ').replace(HEADER_DRESSING, ' ').replace(/\s+/g, ' ').trim();
+  const text = value.replace(INVISIBLE, ' ').replace(HEADER_DRESSING, ' ')
+    .split('<!--').join(' ') // it would hide the rules after it in a compiled CLAUDE.md
+    .replace(/\s+/g, ' ').trim();
   return text.length > max ? `${text.slice(0, max - 3).trimEnd()}...` : text;
 }
 

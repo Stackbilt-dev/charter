@@ -140,11 +140,29 @@ const CLOSE_BLOCK = new RegExp(`</(?:${BLOCK_TAG})\\s*>`, 'gi');
 const MAX_SUMMARY = 160;
 
 /**
+ * The text without its HTML comments. One that is never closed runs to the end, as in a
+ * browser: a `<!--` that reached a compiled CLAUDE.md would hide the rules after it.
+ */
+function withoutHtmlComments(text: string): string {
+  let out = '';
+  let at = 0;
+  for (;;) {
+    const open = text.indexOf('<!--', at);
+    out += text.slice(at, open === -1 ? undefined : open);
+    const close = open === -1 ? -1 : text.indexOf('-->', open + 4);
+    if (close === -1) return out;
+    // The space keeps the text on both sides from forming a new `<!--`.
+    if (out !== '' && !out.endsWith('\n')) out += ' ';
+    at = close + 3;
+  }
+}
+
+/**
  * The first real sentence of prose in a README: not markup, not a badge row, not
  * text inside an HTML banner. Undefined when the README has none.
  */
 export function readmeFirstSentence(markdown: string): string | undefined {
-  const lines = markdown.replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/);
+  const lines = withoutHtmlComments(markdown).split(/\r?\n/);
   const paragraph: string[] = [];
   let htmlDepth = 0;
   let fence: string | undefined;

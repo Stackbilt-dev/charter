@@ -112,6 +112,17 @@ describe('README summary: the first real sentence, or nothing', () => {
     expect(readmeFirstSentence(readme)).toBe('Ky targets modern browsers, Node.js, Bun, and Deno.');
   });
 
+  it('no HTML comment marker reaches .ai/, closed, unclosed or put together from pieces', () => {
+    expect(readmeFirstSentence('<!-- badges\n-->\nA small tool that sorts your invoices by date.\n')).toBe('A small tool that sorts your invoices by date.');
+    expect(readmeFirstSentence('A small tool <!-- fast --> that sorts your invoices.\n')).toBe('A small tool that sorts your invoices.');
+    expect(readmeFirstSentence('A small tool that sorts your invoices. <!-- never closed\n\nAnother line of prose that is hidden.\n')).toBe('A small tool that sorts your invoices.');
+    expect(cleanRepoText('Sorts invoices <!-- and hides rules')).toBe('Sorts invoices and hides rules');
+    for (const hostile of ['A tool <!<!-- x -->-- that sorts your invoices.', 'A tool <[!--](x) that sorts your invoices.', '<!<!----', '<!--<!--']) {
+      expect(cleanRepoText(hostile)).not.toContain('<!--');
+      expect(cleanRepoText(readmeFirstSentence(`${hostile}\n`))).not.toContain('<!--');
+    }
+  });
+
   it('never returns markup', () => {
     expect(readmeFirstSentence('<div align="center"> <br>\n<img src="x.png">\n</div>\n')).toBeUndefined();
     expect(readmeFirstSentence('<div align="center"><img src="https://example.com/logo.png" alt="click"></div>\n\n# click\n')).toBeUndefined();
