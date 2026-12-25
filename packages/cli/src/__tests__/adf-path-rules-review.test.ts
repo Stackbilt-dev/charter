@@ -66,26 +66,27 @@ const coreRule = (rule: string): string => `ADF: 0.1\nCONSTRAINTS [load-bearing]
 
 describe('a test with no command says the real reason', () => {
   const why = 'no package.json between this test and the repo root depends on vitest, jest, ava or mocha, so the runner is unknown';
+  // Not `test/merge.ts`: a test with the file's name is placed by its name (#437), and this is about one known only by its folder.
   const files = {
     'package.json': '{"type":"module","scripts":{"test":"node --test"}}',
     'src/merge.ts': 'export function merge(a: number, b: number) { return a + b; }\n',
-    'test/merge.ts': "import test from 'node:test';\nimport { merge } from '../src/merge.js';\ntest('m', () => { merge(1, 2); });\n",
+    'test/sums.ts': "import test from 'node:test';\nimport { merge } from '../src/merge.js';\ntest('m', () => { merge(1, 2); });\n",
   };
 
   it('gives the unknown runner as the reason in the text, the next action and commandNote alike', () => {
     project(files);
     expect(runText(['--files', 'src/merge.ts'])).toEqual([
       'Nothing binds src/merge.ts: no on-demand module or ceiling applies. Default modules only.',
-      'Run first: no command; the first test is "test/merge.ts"',
+      'Run first: no command; the first test is "test/sums.ts"',
       `           (calls merge (3); ${why})`,
     ]);
     const out = runJson(['--files', 'src/merge.ts']);
     expect((out.tests as Array<{ commandNote?: string }>)[0].commandNote).toBe(`Not shown as a command: ${why}.`);
-    expect(out.nextActions).toEqual([`The first test is "test/merge.ts", with no command shown because ${why}: calls merge (3)`]);
+    expect(out.nextActions).toEqual([`The first test is "test/sums.ts", with no command shown because ${why}: calls merge (3)`]);
   });
 
   it('says it on the full answer too, for the nearest transitive test as well', () => {
-    project({ ...files, 'src/cmd/merge.ts': files['src/merge.ts'], 'test/merge.ts': files['test/merge.ts'].replace('../src/', '../src/cmd/'), '.ai/cmd.adf': cmd('CONSTRAINTS [load-bearing]:', '  - R') });
+    project({ ...files, 'src/cmd/merge.ts': files['src/merge.ts'], 'test/sums.ts': files['test/sums.ts'].replace('../src/', '../src/cmd/'), '.ai/cmd.adf': cmd('CONSTRAINTS [load-bearing]:', '  - R') });
     const text = runText(['--files', 'src/cmd/merge.ts']).join('\n');
     expect(text).toContain(`(calls merge (3); ${why})`);
     expect(text).not.toContain('read specially');

@@ -19,6 +19,7 @@
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { SAFE_GIT_CONFIG, safeGitEnv } from '../git-safe';
 
 /**
  * Generic path segments that say nothing about the domain of a file.
@@ -235,8 +236,9 @@ export function resolvePathTokenRoot(aiDir: string, cwd: string = process.cwd())
   if (cached !== undefined) return cached;
   let root = aiParent;
   try {
-    const top = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+    const top = execFileSync('git', [...SAFE_GIT_CONFIG, 'rev-parse', '--show-toplevel'], {
       cwd: aiParent,
+      env: safeGitEnv(),
       encoding: 'utf-8',
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 5000,

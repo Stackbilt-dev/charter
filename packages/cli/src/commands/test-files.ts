@@ -151,9 +151,18 @@ export const NO_RUNNER = 'no package.json between this test and the repo root de
 /** The same as a candidate's `commandNote`. */
 export const NO_RUNNER_NOTE = `Not shown as a command: ${NO_RUNNER}.`;
 
-/** The reason a text answer gives for a missing command: the one its `commandNote` gives. */
+/** Why a test placed by its name or history has no command: the repository does not say how its tests run (test-command.ts). */
+export const UNKNOWN_RUNNER = 'Charter knows no command for this test';
+/** The same as a candidate's `commandNote`. */
+export const UNKNOWN_RUNNER_NOTE = `Not shown as a command: ${UNKNOWN_RUNNER}.`;
+
+/**
+ * The reason a text answer gives for a missing command: the one its
+ * `commandNote` gives. The one function for the preflight text, its next
+ * actions and the `evidence` repair block, in every language.
+ */
 export function noCommandReason(commandNote: string | undefined): string {
-  return commandNote === NO_RUNNER_NOTE ? NO_RUNNER : NO_COMMAND;
+  return commandNote === UNKNOWN_RUNNER_NOTE ? UNKNOWN_RUNNER : commandNote === NO_RUNNER_NOTE ? NO_RUNNER : NO_COMMAND;
 }
 
 /**

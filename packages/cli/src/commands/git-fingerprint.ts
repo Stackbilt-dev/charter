@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { GENERATED_CONTEXT_FILES, REPO_INTEL_DIR } from './generated-context';
+import { SAFE_GIT_CONFIG, safeGitEnv } from '../git-safe';
 import { isAbsoluteAnywhere, trimTrailing } from '../untrusted-path';
 
 /** Root-relative paths (or directory prefixes ending in '/') Charter writes itself. */
@@ -74,7 +75,7 @@ export interface GitFingerprintOptions {
 
 function git(cwd: string, args: string[]): string | null {
   try {
-    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return execFileSync('git', [...SAFE_GIT_CONFIG, ...args], { cwd, env: safeGitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   } catch {
     return null;
   }

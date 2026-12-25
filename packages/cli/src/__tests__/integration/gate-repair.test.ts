@@ -102,7 +102,7 @@ describe('adf evidence repair block (built CLI)', () => {
       '  Measured:    app_loc 6/5 [lines]',
       '  Declared in: .ai/core.adf',
       '  Repair:      remove 1 line or extract it to another module (this file must end up 1 line shorter, counting any import you add)',
-      "  Run first:   src/app.test.ts (imports app.ts directly but none of its exported symbols; use this repo's own test command)",
+      '  Run first:   no command; the first test is "src/app.test.ts" (has the same name as app.ts; Charter knows no command for this test)',
       '',
       "  Ceiling:     Changing a ceiling is the owner's decision, not a repair. Do not raise it to pass this gate.",
     ]);
@@ -487,7 +487,8 @@ describe('adf evidence repair block (built CLI)', () => {
   it('gives a test command only where the repo shows it runs vitest with pnpm', TIMEOUT, () => {
     const files = { 'src/app.ts': 'export const a = 1;\n' + body(5), 'src/app.test.ts': "import { a } from './app';\na;\n" };
     const other = json(repo(files), '--auto-measure').gateRepair?.items[0];
-    expect(other?.firstTest).toEqual({ file: 'src/app.test.ts', command: null, reason: 'references a (2)' });
+    // Charter knows no command for it: the note says so, as on the preflight's test (one reason everywhere).
+    expect(other?.firstTest).toEqual({ file: 'src/app.test.ts', command: null, reason: 'has the same name as app.ts; references a (2)', commandNote: 'Not shown as a command: Charter knows no command for this test.' });
     const pnpm = json(repo({ ...files, 'pnpm-lock.yaml': '', 'package.json': '{"devDependencies":{"vitest":"^4"}}' }), '--auto-measure').gateRepair?.items[0];
     expect(pnpm?.firstTest?.command).toBe('pnpm exec vitest run src/app.test.ts');
     // A test whose runner is installed in a package below the root: no command from the root, and where to run it.
@@ -495,8 +496,8 @@ describe('adf evidence repair block (built CLI)', () => {
       'pnpm-lock.yaml': '', 'package.json': '{"devDependencies":{"vitest":"^4"}}', 'pkg/package.json': '{"devDependencies":{"jest":"^29"}}',
       'pkg/src/app.ts': files['src/app.ts'], 'pkg/src/app.test.ts': files['src/app.test.ts'],
     }, { metrics: ['APP_LOC: pkg/src/app.ts'] });
-    expect(json(nested, '--auto-measure').gateRepair?.items[0]?.firstTest).toEqual({ file: 'pkg/src/app.test.ts', command: null, reason: 'references a (2)', commandDir: 'pkg' });
-    expect(evidence(nested, '--auto-measure').stdout).toMatch(/Run first: {3}pkg\/src\/app\.test\.ts \(references a \(2\); run it from pkg, whose package\.json has its test runner\)/);
+    expect(json(nested, '--auto-measure').gateRepair?.items[0]?.firstTest).toEqual({ file: 'pkg/src/app.test.ts', command: null, reason: 'has the same name as app.ts; references a (2)', commandDir: 'pkg' });
+    expect(evidence(nested, '--auto-measure').stdout).toMatch(/Run first: {3}pkg\/src\/app\.test\.ts \(has the same name as app\.ts; references a \(2\); run it from pkg, whose package\.json has its test runner\)/);
     const none = json(repo({ 'src/app.ts': body(5) }), '--auto-measure').gateRepair?.items[0];
     expect(none?.firstTest).toBeNull();
     expect(none?.firstTestUnknown).toContain('evidence ran out');
@@ -522,11 +523,11 @@ describe('adf evidence repair block (built CLI)', () => {
   it('says that the runner is unknown, not that the file name is odd, for a test known only by its folder', TIMEOUT, () => {
     const why = 'no package.json between this test and the repo root depends on vitest, jest, ava or mocha, so the runner is unknown';
     const dir = repo({
-      'src/app.ts': 'export const a = 1;\n' + body(5), 'test/app.ts': "import test from 'node:test';\nimport { a } from '../src/app.js';\ntest('a', () => { a; });\n",
+      'src/app.ts': 'export const a = 1;\n' + body(5), 'test/units.ts': "import test from 'node:test';\nimport { a } from '../src/app.js';\ntest('a', () => { a; });\n",
       'pnpm-lock.yaml': '', 'package.json': '{}',
     });
     const out = evidence(dir, '--auto-measure', '--ci').stdout;
-    expect(out).toContain(`\n  Run first:   no command; the first test is "test/app.ts" (references a (3); ${why})\n`);
+    expect(out).toContain(`\n  Run first:   no command; the first test is "test/units.ts" (references a (3); ${why})\n`);
     expect(out).not.toContain('read specially');
     expect(json(dir, '--auto-measure', '--ci').gateRepair?.items[0].firstTest?.commandNote).toBe(`Not shown as a command: ${why}.`);
   });

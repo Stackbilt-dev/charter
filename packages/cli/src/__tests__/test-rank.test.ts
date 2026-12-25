@@ -7,7 +7,7 @@ import type { FirstTestCandidate, FirstTestTier } from '../commands/test-rank';
 import { extractExportedSymbols, firstTestCommand, isTestFile, rankFirstTests } from '../commands/test-rank';
 import { looksLikeTestSource, withoutStringText } from '../commands/test-files';
 
-const TIER_ORDER: Record<FirstTestTier, number> = { seed: 0, symbol: 1, import: 2, transitive: 3 };
+const TIER_ORDER: Record<FirstTestTier, number> = { seed: 0, name: 1, history: 1, symbol: 1, import: 2, transitive: 3 };
 
 function expectTierOrder(candidates: FirstTestCandidate[]): void {
   for (let i = 1; i < candidates.length; i++) {

@@ -118,6 +118,8 @@ describe('known-args.ts', () => {
     '--get', '--git-dir', '--git-path', '--icase-pathspecs', '--is-inside-work-tree', '--json', '--limit', '--name-only',
     '--no', '--no-frozen-lockfile', '--no-index', '--no-merges', '--non-matching', '--oneline', '--others', '--short',
     '--show-cdup', '--show-prefix', '--show-toplevel', '--state', '--stdin', '--verify', '-n', '-q', '-z',
+    // git log for a file's history (file-history.ts)
+    '--full-diff', '--name-status', '--no-renames', '-c', '--no-ext-diff', '--no-pager', '--no-show-signature', '--no-textconv',
   ]);
   const sources = (dir: string): string[] => fs.readdirSync(path.join(src, dir), { withFileTypes: true }).flatMap((entry) =>
     entry.isDirectory() ? (entry.name === '__tests__' ? [] : sources(`${dir}${entry.name}/`)) : entry.name.endsWith('.ts') ? [`${dir}${entry.name}`] : []);

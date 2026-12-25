@@ -156,7 +156,8 @@ describe('this repo: absolute paths through the preflight', { timeout: PREFLIGHT
     for (const spelling of spellings(repoRoot, '.github/workflows/ci.yml')) {
       const text = run('text', ['--files', spelling]);
       expect(text.code).toBe(0);
-      expect(text.out, spelling).toEqual(['Nothing binds .github/workflows/ci.yml: no on-demand module or ceiling applies. Default modules only.']);
+      // Without the `Also changes` lines: this repository's history differs in a shallow clone and after any later commit.
+      expect(text.out.filter(l => !/^(Also changes: | {14}\S)/.test(l)), spelling).toEqual(['Nothing binds .github/workflows/ci.yml: no on-demand module or ceiling applies. Default modules only.']);
       const out = runJson(['--files', spelling]);
       expect(out.resolvedModules, spelling).not.toContain('typed-data-access.adf');
       expect(out).toMatchObject({ rules: [], ceilings: [], binds: false });
@@ -354,7 +355,7 @@ describe('filePathToKeywords moved to a leaf module', () => {
 
 /** The preflight keys of CLI --files JSON, in their order. */
 function preflightFields(cli: Record<string, unknown>): Record<string, unknown> {
-  const keys = ['rules', 'ceilings', 'unreadable', 'binds', 'contract', 'tests', 'testsUnknown', 'fresh', 'nextActions', 'taskModules', 'pathRules'];
+  const keys = ['rules', 'ceilings', 'unreadable', 'binds', 'contract', 'tests', 'testsUnknown', 'fresh', 'nextActions', 'taskModules', 'pathRules', 'history', 'rulesWritten'];
   return Object.fromEntries(keys.map(k => [k, cli[k]]));
 }
 
