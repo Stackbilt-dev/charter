@@ -1,0 +1,4 @@
+{
+  "description": "Emoji decoration on section headers. Parsers MUST capture the emoji in the 'emoji' field and MUST NOT assign it semantic meaning — key, weight, and body are unaffected.",
+  "spec": "§1.2"
+}

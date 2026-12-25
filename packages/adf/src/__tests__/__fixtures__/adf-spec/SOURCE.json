@@ -1,0 +1,6 @@
+{
+  "repository": "https://github.com/adf-spec/adf",
+  "commit": "7bcc147f3cf96d00816a8a6e86cbd788bdb0eb7c",
+  "license": "Apache-2.0, Copyright 2026 Stackbilt LLC",
+  "update": "node scripts/check-spec-fixtures.mjs --write"
+}

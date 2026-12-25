@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://adf-spec.github.io/adf/conformance/schema.json",
+  "title": "ADF Canonical AST",
+  "description": "The canonical parsed representation of an ADF document (§1). All parser fixtures produce objects matching this schema.",
+  "type": "object",
+  "required": ["version", "sections"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "description": "Declared ADF version string, or null if the version line is absent (§1.1).",
+      "oneOf": [{ "type": "string" }, { "type": "null" }]
+    },
+    "sections": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/section" }
+    }
+  },
+  "$defs": {
+    "section": {
+      "type": "object",
+      "required": ["key", "emoji", "weight", "inline", "type", "body"],
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "description": "Section key — [A-Z][A-Z0-9_]* (§1.2).",
+          "type": "string"
+        },
+        "emoji": {
+          "description": "Decoration, or null: one emoji codepoint that may be followed by U+FE0F, kept as written. Presentational only — parsers MUST NOT assign semantic meaning (§1.2).",
+          "oneOf": [{ "type": "string" }, { "type": "null" }]
+        },
+        "weight": {
+          "description": "Weight annotation (§1.4), or null for unannotated sections.",
+          "oneOf": [
+            { "type": "string", "enum": ["load-bearing", "advisory"] },
+            { "type": "null" }
+          ]
+        },
+        "inline": {
+          "description": "Inline value on the header line, or null (§1.2).",
+          "oneOf": [{ "type": "string" }, { "type": "null" }]
+        },
+        "type": {
+          "description": "Classified body type (§1.3).",
+          "type": "string",
+          "enum": ["text", "list", "map", "metric"]
+        },
+        "body": {
+          "description": "Parsed body. Shape depends on type (§1.3).",
+          "oneOf": [
+            { "$ref": "#/$defs/text-body" },
+            { "$ref": "#/$defs/list-body" },
+            { "$ref": "#/$defs/map-body" },
+            { "$ref": "#/$defs/metric-body" }
+          ]
+        }
+      }
+    },
+    "text-body": {
+      "description": "Free-form body for type=text. May be empty string.",
+      "type": "string"
+    },
+    "list-body": {
+      "description": "Array of item strings for type=list. Leading '- ' stripped.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "map-body": {
+      "description": "Key-value pairs for type=map.",
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "metric-body": {
+      "description": "Array of metric entries for type=metric.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["key", "value", "ceiling", "unit"],
+        "additionalProperties": false,
+        "properties": {
+          "key": { "type": "string" },
+          "value": { "type": "number" },
+          "ceiling": { "type": "number" },
+          "unit": { "type": "string" }
+        }
+      }
+    }
+  }
+}

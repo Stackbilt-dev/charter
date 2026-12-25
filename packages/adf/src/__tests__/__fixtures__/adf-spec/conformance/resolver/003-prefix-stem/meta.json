@@ -1,0 +1,5 @@
+{
+  "description": "Prefix-stem matching (§3 step 4): keyword 'validat' (7 chars) matches trigger 'validation' (10 chars) because 7/10 = 70% ≥ 66% threshold. Keyword 'mock' exactly matches trigger 'mock'. Both testing.adf and validation.adf are selected.",
+  "spec": "§3 step 4",
+  "notes": "The 66% prefix-stem rule: a keyword K matches trigger T when K == T, or when K is a prefix of T and len(K)/len(T) >= 0.66. Here 'validat' is a prefix of 'validation' and 7/10 = 0.70 >= 0.66. Implementations should also check the reverse: T is a prefix of K with len(T)/len(K) >= 0.66."
+}

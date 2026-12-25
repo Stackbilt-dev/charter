@@ -49,9 +49,12 @@ pnpm run test
 pnpm run publish:check
 pnpm run install:smoke
 pnpm run pins:check
+pnpm run spec:check
 ```
 
 `pins:check` asks npm whether the ranges scaffolds pin for packages released from other repos (`@stackbilt/contracts`, `@stackbilt/audit-chain`, `@stackbilt/llm-providers`) still take each one's latest version. A caret stops at the next minor on 0.x and at the next major on 1.x and later, so after such a package publishes one, raise its range in `packages/scaffold-core/src/first-party-versions.ts`. The release workflow runs it again for a pushed tag before releasing anything.
+
+`spec:check` asks GitHub whether the copy of the [ADF spec](https://github.com/adf-spec/adf)'s conformance fixtures in `packages/adf/src/__tests__/__fixtures__/adf-spec` is that of the spec's main branch. When it is not (exit code 1), run `node scripts/check-spec-fixtures.mjs --write`, then the tests, and commit the copy. Exit code 2 means it could not check: without `GITHUB_TOKEN` in the environment, GitHub allows 60 calls an hour. CI runs it on pushes to main; the release workflow does not.
 
 ## Phase 2: Version Bump
 

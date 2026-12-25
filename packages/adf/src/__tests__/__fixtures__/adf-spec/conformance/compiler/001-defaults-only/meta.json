@@ -1,0 +1,4 @@
+{
+  "description": "Tree with only DEFAULT_LOAD modules. Output has the generated banner, then each default module rendered in full. No agents-modules fence because there are no ON_DEMAND modules.",
+  "spec": "§4.1"
+}

@@ -1,0 +1,24 @@
+{
+  "version": "0.1",
+  "sections": [
+    {
+      "key": "ROLE",
+      "emoji": "🎯",
+      "weight": null,
+      "inline": "Frontend module",
+      "type": "text",
+      "body": ""
+    },
+    {
+      "key": "CONSTRAINTS",
+      "emoji": "⚠️",
+      "weight": "load-bearing",
+      "inline": null,
+      "type": "list",
+      "body": [
+        "No server-side imports in client bundles",
+        "CSS-in-JS only via the design token API"
+      ]
+    }
+  ]
+}
