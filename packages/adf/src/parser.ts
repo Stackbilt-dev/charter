@@ -13,11 +13,11 @@ import { AdfParseError } from './errors';
 // Emoji is any Emoji_Presentation or Extended_Pictographic codepoint
 // The s flag, here and below: a line can hold U+2028 or U+2029, which `.` does not match without it, so a
 // header with one in its text was not read as a header and the section was lost on the next rewrite (#499).
-const SECTION_HEADER_RE = /^(?:(\p{Emoji_Presentation}|\p{Extended_Pictographic})\uFE0F*\s+)?([A-Z][A-Z0-9_]*(?:[ \t]+[A-Z0-9_]+)*)\s*(?:\[(load-bearing|advisory)\]\s*)?:\s*(.*)$/su;
-const VERSION_RE = /^ADF\s*:\s*(.+)$/i;
+export const SECTION_HEADER_RE = /^(?:(\p{Emoji_Presentation}|\p{Extended_Pictographic})\uFE0F*\s+)?([A-Z][A-Z0-9_]*(?:[ \t]+[A-Z0-9_]+)*)\s*(?:\[(load-bearing|advisory)\]\s*)?:\s*(.*)$/su;
+export const VERSION_RE = /^ADF\s*:\s*(.+)$/i;
 const LIST_ITEM_RE = /^\s*-\s+(.*)$/s;
 const MAP_ENTRY_RE = /^\s*([A-Z][A-Z0-9_]*)\s*:\s*(.*)$/s;
-const METRIC_ENTRY_RE = /^\s*([a-z][a-z0-9_]*)\s*:\s*(-?[\d.]+)\s*\/\s*(-?[\d.]+)\s*\[([^\]]+)\]\s*$/;
+export const METRIC_ENTRY_RE = /^\s*([a-z][a-z0-9_]*)\s*:\s*(-?[\d.]+)\s*\/\s*(-?[\d.]+)\s*\[([^\]]+)\]\s*$/;
 
 export function parseAdf(input: string): AdfDocument {
   const lines = normalizeInput(input);
@@ -46,7 +46,7 @@ export function parseAdf(input: string): AdfDocument {
 /**
  * Every line trimmed at the end, code included, as before 3.0.0 (#448).
  */
-function normalizeInput(input: string): string[] {
+export function normalizeInput(input: string): string[] {
   return input
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')

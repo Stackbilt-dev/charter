@@ -36,6 +36,7 @@ import { charterTemplateLines, isVendorFile, resolveVendorMode } from './adf-ven
 import { isGeneratedContextModule } from './generated-context';
 import type { MergeRun } from './migrate-merge';
 import type { ModeSource, VendorFile, VendorMode } from './adf-vendor';
+import { assertKeepsText } from './adf-unread';
 
 // ============================================================================
 // Constants
@@ -309,7 +310,9 @@ export async function adfTidyCommand(options: CLIOptions, args: string[]): Promi
   const plan = newMergeRun();
   const moveInto = (run: MergeRun, inMemory: boolean): void => {
     for (const [module, sectionGroups] of Object.entries(allModuleGroups)) {
-      const doc = migratedModule(module, readModule(aiDir, module, run), sectionGroups, run.seen);
+      const before = readModule(aiDir, module, run);
+      if (before !== undefined) assertKeepsText(path.join(aiDir, module), before);
+      const doc = migratedModule(module, before, sectionGroups, run.seen);
       writeModule(aiDir, module, formatAdf(doc), run, inMemory);
     }
   };

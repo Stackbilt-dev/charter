@@ -35,6 +35,7 @@ import {
 import { registerModules, toRegisterAction, dedupePlannedRegistrations } from './adf-manifest-register';
 import type { ModuleRegistration, RegisterAction } from './adf-manifest-register';
 import { inferVendorMode, isVendorFile, recordedModeOf, recordVendorModes, recordWrittenVendorModes } from './adf-vendor';
+import { assertKeepsText } from './adf-unread';
 
 export const MIGRATE_RECORDED_UNMANAGED = '{file} is recorded as unmanaged; skipped. Name it explicitly to migrate it: charter adf migrate --source {file}';
 
@@ -518,6 +519,7 @@ function applyMigrationToModule(
 ): void {
   // Load or create module document
   const before = readModule(aiDir, module, run);
+  if (before !== undefined) assertKeepsText(path.join(aiDir, module), before);
   let doc: AdfDocument = before === undefined ? { version: '0.1', sections: [] } : parseAdf(before);
 
   const ops: PatchOperation[] = [];

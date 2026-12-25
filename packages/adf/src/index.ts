@@ -1,4 +1,6 @@
 export { parseAdf } from './parser';
+export { findUnreadLines } from './unread';
+export type { UnreadLine } from './unread';
 export { formatAdf } from './formatter';
 export { applyPatches } from './patcher';
 export { parseManifest, resolveModules, isKeywordMatch, buildTriggerReport, formatTriggerEntry, bundleModules } from './bundler';
