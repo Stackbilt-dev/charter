@@ -28,6 +28,8 @@ export interface TestCommand {
   command: string | null;
   /** Set only when `command` is null. */
   note?: string;
+  /** The folder, from the repository root, to run `command` from; absent for the root. */
+  dir?: string;
 }
 
 export interface TestCommands {
@@ -86,10 +88,13 @@ export function createTestCommands(root: string): TestCommands {
       const base = relTest.slice(relTest.lastIndexOf('/') + 1).replace(/\.[^.]+$/, '');
       switch (sourceFamily(relTest)) {
         case 'js': {
-          const runner = js.runnerFor(relTest);
-          if (runner === null) return unknown;
-          const command = firstTestCommand(relTest, runner, js.pnpm);
-          return command === null ? { command: null, note: NO_COMMAND_NOTE } : { command };
+          const found = js.runnerFor(relTest);
+          if (found === null) return unknown;
+          // As test-rank.ts: run from the folder whose package.json has the runner, with the path from there.
+          const fromDir = found.dir === '' ? relTest : relTest.slice(found.dir.length + 1);
+          const command = found.dir !== '' && quoteArg(found.dir).posixOnly ? null : firstTestCommand(fromDir, found.runner, js.pnpm);
+          if (command === null) return { command: null, note: NO_COMMAND_NOTE };
+          return found.dir === '' ? { command } : { command, dir: found.dir };
         }
         case 'py':
           return usesPytest() ? build(relTest, arg => `python -m pytest ${arg}`) : unknown;

@@ -8,7 +8,7 @@
 import * as path from 'node:path';
 import { fileHistory, readHistoryLog, togetherText } from './file-history';
 import type { FileHistory, HistoryLog } from './file-history';
-import { combineFirstTests, isTestPath, sourceFamily } from './first-test';
+import { combineFirstTests, isTestPath, sourceFamily, thinHistory } from './first-test';
 import type { TestEvidence } from './first-test';
 import { shownPath } from './shell-quote';
 import type { TestCommands } from './test-command';
@@ -64,6 +64,12 @@ export function fileEvidence(
       import: base?.reason ?? '',
     };
     const reason = r.all.map(e => says[e]).filter(Boolean).join('; ');
+    // History alone, and little of it: ranked where the replay put it, but said to be weak.
+    const weak = r.all.length === 1 && r.evidence === 'history' && thinHistory(r.together ?? 0, r.of ?? 0);
+    if (weak) {
+      out.push({ ...candidate(r.file, 'history', reason, commands), weak: true });
+      continue;
+    }
     if (base && r.evidence === 'import') out.push({ ...base, reason });
     // A test placed by its name or its history gets a command only from a runner the repository names
     // (test-rank.ts still assumes vitest for a `*.test.*` file when package.json names none).
@@ -90,8 +96,9 @@ export function fileEvidence(
 const NOT_GRAPH = 'not a source file the import graph covers';
 
 function candidate(file: string, tier: FirstTestCandidate['tier'], reason: string, commands: TestCommands): FirstTestCandidate {
-  const { command, note } = commands.commandFor(file);
+  const { command, note, dir } = commands.commandFor(file);
   const c: FirstTestCandidate = { file, rank: 0, tier, reason, depth: null, command };
   if (command === null && note) c.commandNote = note;
+  else if (dir) c.commandDir = dir;
   return c;
 }

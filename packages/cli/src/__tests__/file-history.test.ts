@@ -16,9 +16,10 @@ import {
   alsoChanges, fileHistory, historyLogArgs, pairEvidence, parseHistoryLog, readHistoryLog,
 } from '../commands/file-history';
 import type { FileHistory, HistoryCommit } from '../commands/file-history';
-import { combineFirstTests, isTestPath, nameTests, testStem } from '../commands/first-test';
+import { combineFirstTests, isTestPath, nameTests, testStem, thinHistory } from '../commands/first-test';
 import { projectContextContent, resolveProjectContext } from '../commands/project-context';
 import { createTestCommands, UNKNOWN_RUNNER_NOTE } from '../commands/test-command';
+import { setTelemetryFlagOptOut } from '../telemetry';
 
 const originalCwd = process.cwd();
 const tempDirs: string[] = [];
@@ -26,6 +27,7 @@ const tempDirs: string[] = [];
 afterEach(() => {
   process.chdir(originalCwd);
   vi.restoreAllMocks();
+  setTelemetryFlagOptOut(false);
   clearPathTokenRootCache();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
@@ -236,7 +238,7 @@ describe('the command for a test', () => {
     expect(ruby.commandFor('spec/a_spec.rb').command).toBe('bundle exec rspec spec/a_spec.rb');
     expect(ruby.commandFor('test/test_a.rb').command).toBe('bundle exec ruby -Itest test/test_a.rb');
     const js = createTestCommands(project({ 'package.json': '{"devDependencies":{"ava":"1"}}' }));
-    expect(js.commandFor('test/merge.ts').command).toBe('npx ava test/merge.ts');
+    expect(js.commandFor('test/merge.ts').command).toBe('npx --no ava test/merge.ts');
     expect(createTestCommands(project({ 'package.json': '{}' })).commandFor('test/merge.ts')).toEqual({ command: null, note: UNKNOWN_RUNNER_NOTE });
   });
 
@@ -286,6 +288,55 @@ describe('adf context --files without .ai/', () => {
     process.chdir(path.join(root, 'lib'));
     clearPathTokenRootCache();
     expect(() => run('text', ['--files', 'client.py'])).toThrow(missing);
+  });
+});
+
+describe('thin history', () => {
+  it('is said to be weak in the text and the JSON, and is no next action', () => {
+    const root = repo();
+    write(root, 'pytest.ini', '[pytest]\n');
+    commit(root, ['lib/a.py', 'tests/test_models.py']);
+    commit(root, ['lib/a.py', 'tests/test_models.py']);
+    process.chdir(root);
+    const text = run('text', ['--files', 'lib/a.py']).out;
+    expect(text).toContain('Run first: python -m pytest tests/test_models.py');
+    expect(text).toContain("           (weak evidence: changed together in 2 of this file's last 2 commits)");
+    const json = JSON.parse(run('json', ['--files', 'lib/a.py']).out.join('\n')) as { tests: Array<{ file: string; weak?: boolean }>; nextActions: string[] };
+    expect(json.tests[0]).toMatchObject({ file: 'tests/test_models.py', tier: 'history', weak: true });
+    expect(json.nextActions.join('\n')).not.toContain('test_models');
+
+    // Three commits together of three: no longer thin.
+    commit(root, ['lib/a.py', 'tests/test_models.py']);
+    const strong = JSON.parse(run('json', ['--files', 'lib/a.py']).out.join('\n')) as { tests: Array<{ weak?: boolean }>; nextActions: string[] };
+    expect(strong.tests[0].weak).toBeUndefined();
+    expect(strong.nextActions.join('\n')).toContain('Run python -m pytest tests/test_models.py first');
+    expect(thinHistory(5, 75)).toBe(true);
+    expect(thinHistory(8, 75)).toBe(false);
+    expect(thinHistory(1, 1)).toBe(true);
+  });
+
+  it('a test with the same name is not weak, however little history it has', () => {
+    const root = repo();
+    commit(root, ['lib/a.py', 'tests/test_a.py']);
+    process.chdir(root);
+    const json = JSON.parse(run('json', ['--files', 'lib/a.py']).out.join('\n')) as { tests: Array<{ tier: string; weak?: boolean }> };
+    expect(json.tests[0]).toMatchObject({ tier: 'name' });
+    expect(json.tests[0].weak).toBeUndefined();
+  });
+});
+
+describe('the no-setup answer writes nothing into the repository', () => {
+  it('leaves no .charter/ behind (built CLI)', () => {
+    const root = repo();
+    commit(root, ['lib/a.py', 'tests/test_a.py']);
+    const bin = path.resolve(__dirname, '../../dist/bin.js');
+    const env = { ...process.env };
+    delete env.CHARTER_TELEMETRY;
+    delete env.DO_NOT_TRACK;
+    const out = execFileSync(process.execPath, [bin, 'adf', 'context', '--files', 'lib/a.py'], { cwd: root, env, encoding: 'utf8' });
+    expect(out.split('\n')[0]).toBe(NO_RULES_LINE);
+    expect(fs.existsSync(path.join(root, '.charter'))).toBe(false);
+    expect(git(root, 'status', '--porcelain')).toBe('');
   });
 });
 

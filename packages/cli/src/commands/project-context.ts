@@ -112,6 +112,7 @@ export function projectContextContent(result: ProjectContextResult): TextContent
       nextActions: preflight.nextActions,
       taskModules: preflight.taskModules,
       pathRules: preflight.pathRules,
+      ...(preflight.pathRulesUnchecked ? { pathRulesUnchecked: preflight.pathRulesUnchecked } : {}),
       history: preflight.history,
       rulesWritten: true,
       ...(unreadText.length > 0 ? { unreadText } : {}),

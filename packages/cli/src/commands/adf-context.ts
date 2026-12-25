@@ -18,7 +18,7 @@ import {
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag, tokenizeTask } from '../flags';
-import { recordAdfResolutionEvent } from '../telemetry';
+import { recordAdfResolutionEvent, setTelemetryFlagOptOut } from '../telemetry';
 import { noSetupAnswer } from './adf-context-nosetup';
 import { fileRoutingKeywords, resolvePathTokenRoot } from './adf-path-tokens';
 import { preflightAnswer, splitFiles } from './adf-preflight';
@@ -161,6 +161,8 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
 
 /** The answer without `.ai/manifest.adf`: the same JSON keys, with nothing resolved and `rulesWritten: false`. */
 function noSetupContext(options: CLIOptions, files: string[], aiDir: string): number {
+  // A repository with no setup gets no file from Charter: no `<configPath>/telemetry/` for this run.
+  setTelemetryFlagOptOut(true);
   const { preflight, lines } = noSetupAnswer(aiDir, files);
   if (options.format === 'json') {
     console.log(JSON.stringify({ keywords: [], resolvedModules: [], triggerMatches: [], ...preflightFields(preflight, false), rulesWritten: false }, null, 2));
@@ -197,5 +199,9 @@ function filesFields(
 
 function preflightFields(preflight: Preflight, binds: boolean): Partial<Preflight> & { binds: boolean } {
   const { rules, ceilings, unreadable, contract, tests, testsUnknown, fresh, nextActions, taskModules, pathRules, history } = preflight;
-  return { ceilings, rules, unreadable, binds, contract, tests, testsUnknown, fresh, nextActions, taskModules, pathRules, history };
+  return {
+    ceilings, rules, unreadable, binds, contract, tests, testsUnknown, fresh, nextActions, taskModules, pathRules,
+    ...(preflight.pathRulesUnchecked ? { pathRulesUnchecked: preflight.pathRulesUnchecked } : {}),
+    history,
+  };
 }

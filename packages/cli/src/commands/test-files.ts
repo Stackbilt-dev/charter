@@ -6,14 +6,17 @@
  * - its folder and its text: a source file under `test/`, `tests/`,
  *   `__tests__/`, `spec/` or `specs/` (and not under a helper or fixture
  *   folder) that declares a test at the start of a line (`test(`, `it(`,
- *   `describe(`). Projects on ava, node:test, tape or mocha name their tests
+ *   `describe(`), outside quotes and template literals. Projects on ava, node:test, tape or mocha name their tests
  *   `test/merge.ts`; the folder alone would also match helpers, so the text
  *   must say it is a test.
  *
  * The command comes from the nearest package.json, between the test and the
- * repo root, that depends on a known runner. With none, a test known by its
- * name keeps the `pnpm exec vitest run` command Charter has always printed,
- * and a test known only by its folder gets no command: the runner is unknown.
+ * repo root, that depends on a known runner, and is run from that
+ * package.json's folder: started from the root, `npx` would not find a runner
+ * that only a package below depends on, and would offer to download one.
+ * `npx --no` never downloads. With no runner found, a test known by its name
+ * keeps the `pnpm exec vitest run` command Charter has always printed, and a
+ * test known only by its folder gets no command: the runner is unknown.
  */
 
 import * as fs from 'node:fs';
@@ -55,7 +58,36 @@ export function isTestFolderFile(rel: string): boolean {
  * import of a runner is not enough: helpers import `vi` or `expect` too.
  */
 export function looksLikeTestSource(source: string): boolean {
-  return TEST_DECLARATION.test(source);
+  return TEST_DECLARATION.test(withoutStringText(source));
+}
+
+/**
+ * `source` with the text inside quotes and template literals removed (the
+ * quotes and line breaks stay), so that a helper that only holds test code
+ * as text, such as a fixture it writes to disk, does not read as a test.
+ * A scan, not a parser: it does not know a regex literal, so a backtick in
+ * one opens a "template" up to the next backtick in the file, and a real
+ * test in between is then missed (never invented). A backtick with none
+ * after it is left alone.
+ */
+export function withoutStringText(source: string): string {
+  let out = '';
+  let quote = '';
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    if (quote === '') {
+      // A backtick that nothing closes is not a template (one in a regex, say): it must not hide the rest of the file.
+      if (c === '"' || c === "'" || (c === '`' && source.indexOf('`', i + 1) !== -1)) quote = c;
+      out += c;
+    } else if (c === '\\') {
+      i++;
+    } else if (c === quote || (c === '\n' && quote !== '`')) {
+      // An unclosed ' or " ends with its line (an apostrophe in a regex, say), so one cannot swallow the file.
+      quote = '';
+      out += c;
+    } else if (c === '\n') out += c;
+  }
+  return out;
 }
 
 export type TestRunner = 'vitest' | 'jest' | 'ava' | 'mocha';
@@ -64,8 +96,12 @@ const RUNNERS: TestRunner[] = ['vitest', 'jest', 'ava', 'mocha'];
 
 /** Finds each folder's runner once per ranking. */
 export interface RunnerLookup {
-  /** The runner for a test at `relFile`, or null when no package.json up to the root names one. */
-  runnerFor(relFile: string): TestRunner | null;
+  /**
+   * The runner for a test at `relFile` and the folder (repo-relative, '' for
+   * the root) of the package.json that depends on it; null when no
+   * package.json up to the root names one.
+   */
+  runnerFor(relFile: string): { runner: TestRunner; dir: string } | null;
   /** True when the repo root has a pnpm lockfile. */
   pnpm: boolean;
 }
@@ -78,7 +114,8 @@ export function createRunnerLookup(root: string): RunnerLookup {
       found = null;
       try {
         const pkg = JSON.parse(fs.readFileSync(path.join(root, dir, 'package.json'), 'utf8')) as Record<string, unknown>;
-        const deps = { ...(pkg.dependencies as object | undefined), ...(pkg.devDependencies as object | undefined) };
+        const section = (v: unknown): object => (typeof v === 'object' && v !== null ? v : {});
+        const deps = { ...section(pkg.dependencies), ...section(pkg.devDependencies) };
         found = RUNNERS.find(r => Object.prototype.hasOwnProperty.call(deps, r)) ?? null;
       } catch {
         // no package.json here, or not JSON
@@ -92,8 +129,10 @@ export function createRunnerLookup(root: string): RunnerLookup {
     runnerFor(relFile) {
       const segments = relFile.split('/').slice(0, -1);
       for (let n = segments.length; n >= 0; n--) {
-        const runner = ownRunner(segments.slice(0, n).join('/'));
-        if (runner) return runner;
+        const dir = segments.slice(0, n).join('/');
+        const runner = ownRunner(dir);
+        // When the root depends on the same runner, it runs from the root, with the path from there.
+        if (runner) return { runner, dir: ownRunner('') === runner ? '' : dir };
       }
       return null;
     },
@@ -118,11 +157,13 @@ export const NO_RUNNER_NOTE = 'Not shown as a command: no package.json between t
  * does one starting with `-`, which the runner would read as an option.
  *
  * Without `runner` (or with vitest) the command is `pnpm exec vitest run`;
- * another runner is started with `pnpm exec` in a pnpm repo, else `npx`.
+ * another runner is started with `pnpm exec` in a pnpm repo, else with
+ * `npx --no`, which runs only what is installed. `relFile` is relative to
+ * the folder the command is run from.
  */
 export function firstTestCommand(relFile: string, runner: TestRunner = 'vitest', pnpm = true): string | null {
   const q = quoteArg(relFile);
   if (q.posixOnly || relFile.startsWith('-')) return null;
   if (runner === 'vitest') return `pnpm exec vitest run ${q.text}`;
-  return `${pnpm ? 'pnpm exec' : 'npx'} ${runner} ${q.text}`;
+  return `${pnpm ? 'pnpm exec' : 'npx --no'} ${runner} ${q.text}`;
 }

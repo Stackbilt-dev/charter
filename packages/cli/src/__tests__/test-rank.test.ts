@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildGraph } from '@stackbilt/blast';
 import type { FirstTestCandidate, FirstTestTier } from '../commands/test-rank';
 import { extractExportedSymbols, firstTestCommand, isTestFile, rankFirstTests } from '../commands/test-rank';
+import { looksLikeTestSource, withoutStringText } from '../commands/test-files';
 
 const TIER_ORDER: Record<FirstTestTier, number> = { seed: 0, name: 1, history: 1, symbol: 1, import: 2, transitive: 3 };
 
@@ -313,6 +314,15 @@ describe('tests named by their folder, and imports that name the compiled file',
     write('pkg/package.json', JSON.stringify({ name: 'pkg', devDependencies: { vitest: '^3.0.0' } }));
     write('pkg/src/thing.ts', 'export const thing = 1;\n');
     write('pkg/src/thing.test.ts', "import { thing } from './thing';\nit('works', () => { thing; });\n");
+    write('jest-pkg/package.json', JSON.stringify({ name: 'jest-pkg', dependencies: 'not an object', devDependencies: { jest: '^29.0.0' } }));
+    write('jest-pkg/pk.ts', 'export const pk = 1;\n');
+    write('jest-pkg/test/pk.js', "const { pk } = require('../pk');\ntest('pk', () => { pk; });\n");
+    write('ava-pkg/package.json', JSON.stringify({ name: 'ava-pkg', devDependencies: { ava: '^6.0.0' } }));
+    write('ava-pkg/lib.ts', 'export const lib = 1;\n');
+    write('ava-pkg/test/lib.ts', "import test from 'ava';\nimport { lib } from '../lib.js';\ntest('lib', t => { t.is(lib, 1); });\n");
+    // Test code held as text: a template the helper writes to disk, and a quoted line.
+    write('test/writes-fixture.ts', "import {validateAndMerge} from '../source/utils/merge.js';\nexport const fixture = `\ntest('generated', () => {});\n`;\nexport const v = validateAndMerge({});\n");
+    write('test/quoted.ts', "import {validateAndMerge} from '../source/utils/merge.js';\nexport const s = '\\\ntest(';\nexport const v = validateAndMerge({});\n");
   });
 
   afterAll(() => {
@@ -345,14 +355,39 @@ describe('tests named by their folder, and imports that name the compiled file',
   });
 
   it('prints the command of the runner the nearest package.json names', () => {
-    expect(rank('source/utils/merge.ts').candidates[0].command).toBe('npx ava test/retry.ts');
-    expect(rank('pkg/src/thing.ts').candidates[0].command).toBe('pnpm exec vitest run pkg/src/thing.test.ts');
+    // `--no`: npx runs what is installed and never offers a download.
+    expect(rank('source/utils/merge.ts').candidates[0]).toMatchObject({ command: 'npx --no ava test/retry.ts' });
+    expect(rank('source/utils/merge.ts').candidates[0].commandDir).toBeUndefined();
     fs.writeFileSync(path.join(root, 'pnpm-lock.yaml'), '');
     try {
       expect(rank('source/utils/merge.ts').candidates[0].command).toBe('pnpm exec ava test/retry.ts');
     } finally {
       fs.rmSync(path.join(root, 'pnpm-lock.yaml'));
     }
+  });
+
+  it('runs a test from the folder whose package.json has the runner, when the root has another', () => {
+    // The root depends on ava only: from there, vitest and jest are not installed.
+    const thing = rank('pkg/src/thing.ts').candidates[0];
+    expect(thing).toMatchObject({ file: 'pkg/src/thing.test.ts', command: 'pnpm exec vitest run src/thing.test.ts', commandDir: 'pkg' });
+    const pk = rank('jest-pkg/pk.ts').candidates[0];
+    expect(pk).toMatchObject({ file: 'jest-pkg/test/pk.js', command: 'npx --no jest test/pk.js', commandDir: 'jest-pkg' });
+    // The same runner at the root: run from the root, as before.
+    const same = rank('ava-pkg/lib.ts').candidates[0];
+    expect(same).toMatchObject({ file: 'ava-pkg/test/lib.ts', command: 'npx --no ava ava-pkg/test/lib.ts' });
+    expect(same.commandDir).toBeUndefined();
+  });
+
+  it('does not take a file that only holds test code as text for a test', () => {
+    const files = rank('source/utils/merge.ts').candidates.map(c => c.file);
+    expect(files).not.toContain('test/writes-fixture.ts');
+    expect(files).not.toContain('test/quoted.ts');
+    expect(looksLikeTestSource("const a = `\ntest('x', () => {});\n`;\n")).toBe(false);
+    expect(looksLikeTestSource("const a = 'it\\'s';\ntest('x', () => {});\n")).toBe(true);
+    expect(looksLikeTestSource("const re = /don't/;\ndescribe('x', () => {});\n")).toBe(true);
+    expect(withoutStringText('a("x\\"y", `p\nq`) // z')).toBe('a("", `\n`) // z');
+    // A backtick that nothing closes (one in a regex) does not hide the rest of the file.
+    expect(looksLikeTestSource("const re = /`/;\ntest('x', () => {});\n")).toBe(true);
   });
 
   it('gives a folder-named test no command when no package.json names a runner, and says why', () => {

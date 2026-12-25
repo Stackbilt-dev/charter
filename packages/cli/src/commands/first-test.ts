@@ -169,6 +169,15 @@ export function historyTests(
     .map(([file]) => file);
 }
 
+/**
+ * History evidence is thin when the test changed with the file in fewer than
+ * 3 commits, or in under a tenth of its commits (5 of 75): one sweep or one
+ * big commit can produce that.
+ */
+export function thinHistory(together: number, of: number): boolean {
+  return together < 3 || together * 10 < of;
+}
+
 export interface RankedTest {
   file: string;
   /** The evidence that placed it. */
