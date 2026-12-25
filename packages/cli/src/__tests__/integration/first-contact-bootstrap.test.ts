@@ -63,7 +63,7 @@ function constraints(dir: string): Array<{ module: string; rule: string }> {
 
 /** True when `source` names evidence that is really in the repository. */
 function sourceExists(dir: string, source: string): boolean {
-  if (source.startsWith('git log, ')) return /^git log, \d+ of the last \d+ commit subjects$/.test(source);
+  if (source.startsWith('git log, ')) return /^git log, \d+ of the last \d+ commit subjects; types used: [a-z, ]+$/.test(source);
   const file = source.replace(/:\d+$/, '').split(' ')[0];
   return fs.existsSync(path.join(dir, file));
 }
@@ -116,8 +116,10 @@ describe('bootstrap --yes on a repository with no .ai/ (built CLI)', () => {
       expect(constraints(dir)).toEqual([]);
       for (const f of adfFiles(dir)) expect(read(dir, `.ai/${f}`)).not.toMatch(/Use Conventional Commits|Pure functions in library code|Never commit secrets/);
     }
-    expect(constraints(go)).toEqual([{ module: 'core.adf', rule: 'Use Conventional Commits (feat, fix, docs, chore) (source: git log, 24 of the last 24 commit subjects)' }]);
-    expect(goOut).toContain('Rule found in this repository, written to .ai/core.adf: Use Conventional Commits (feat, fix, docs, chore) (source: git log, 24 of the last 24 commit subjects)');
+    // No type list of Charter's own: the types are the ones this log uses.
+    const rule = 'Use Conventional Commits (source: git log, 24 of the last 24 commit subjects; types used: chore, docs, feat, fix)';
+    expect(constraints(go)).toEqual([{ module: 'core.adf', rule }]);
+    expect(goOut).toContain(`Rule found in this repository, written to .ai/core.adf: ${rule}`);
   });
 
   it('a library that tests against express is not an express backend', () => {
@@ -128,6 +130,25 @@ describe('bootstrap --yes on a repository with no .ai/ (built CLI)', () => {
     expect(JSON.parse(read(lib, '.charter/patterns/blessed-stack.json'))).toMatchObject({ preset: 'minimal', patterns: [] });
     expect(libOut).toContain('Stack: no framework found');
     expect(libOut).toContain('[ok] Patterns loaded');
+  });
+
+  it('no limit nobody asked for: no METRICS section, and the gates still pass', () => {
+    for (const dir of [lib, py, go]) {
+      for (const f of adfFiles(dir)) expect(read(dir, `.ai/${f}`)).not.toMatch(/METRICS:|entry_loc/);
+      for (const args of [['doctor', '--adf-only', '--ci', '--format', 'json'], ['adf', 'evidence', '--auto-measure', '--ci']]) {
+        const r = spawnSync(process.execPath, [CLI_BIN, ...args], { cwd: dir, encoding: 'utf-8', timeout: 60_000 });
+        expect(r.status, `${args.join(' ')}: ${r.stdout}${r.stderr}`).toBe(0);
+      }
+    }
+  });
+
+  it('charter drift on the minimal preset says that it checked nothing, and why', () => {
+    const r = spawnSync(process.execPath, [CLI_BIN, 'drift'], { cwd: py, encoding: 'utf-8', timeout: 60_000 });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('minimal preset, which blesses no stack: drift checked nothing');
+    expect(r.stdout).not.toContain('charter init');
+    const json = spawnSync(process.execPath, [CLI_BIN, 'drift', '--format', 'json'], { cwd: py, encoding: 'utf-8', timeout: 60_000 });
+    expect(JSON.parse(json.stdout)).toMatchObject({ status: 'WARN', summary: 'No patterns defined (minimal preset): nothing was checked.' });
   });
 
   it('a Python repo and a Go repo get the neutral scaffold, named by their own manifest', () => {
@@ -143,8 +164,8 @@ describe('bootstrap --yes on a repository with no .ai/ (built CLI)', () => {
 
   it('CONTEXT holds the README sentence or the description, never markup', () => {
     for (const dir of [lib, py, go]) expect(read(dir, '.ai/core.adf')).not.toMatch(/<\/?(div|br|img|a|p)\b/);
-    expect(read(lib, '.ai/core.adf')).toContain('  - project: tiny-fetch — Tiny HTTP client based on the Fetch API\n  - tiny-fetch targets modern browsers, Node.js, Bun, and Deno.\n');
-    expect(read(py, '.ai/core.adf')).toContain('  - clicky is a Python package for creating command line interfaces.\n');
+    expect(read(lib, '.ai/core.adf')).toContain('  - project: tiny-fetch — Tiny HTTP client based on the Fetch API\n  - readme: tiny-fetch targets modern browsers, Node.js, Bun, and Deno.\n');
+    expect(read(py, '.ai/core.adf')).toContain('  - readme: clicky is a Python package for creating command line interfaces.\n');
     // "# snake" alone is no sentence: nothing is written for it.
     expect(read(go, '.ai/core.adf')).toMatch(/CONTEXT:\n {2}- project: \S+\n {2}- runtime: go\n/);
   });

@@ -310,12 +310,18 @@ export function writeAdfScaffolds(opts: ScaffoldWriteOptions): ScaffoldWriteResu
  * it, so content a later step put back (populate, orphan registration, the
  * VENDORS carry-over) is not reported as lost.
  */
-export function finalizeLoss(outcomes: ScaffoldOutcome[], replacedText: Map<string, string>, manifestLabel: string): Array<Extract<ScaffoldOutcome, { kind: 'replaced' }>> {
+export function finalizeLoss(
+  outcomes: ScaffoldOutcome[],
+  replacedText: Map<string, string>,
+  manifestLabel: string,
+  /** Per file label, Charter's starter template: in a section the reset drops whole, lines not from it are named. */
+  starters: Record<string, string> = {},
+): Array<Extract<ScaffoldOutcome, { kind: 'replaced' }>> {
   const replaced = outcomes.filter((o): o is Extract<ScaffoldOutcome, { kind: 'replaced' }> => o.kind === 'replaced');
   for (const o of replaced) {
     let finalText = '';
     try { finalText = fs.readFileSync(o.file, 'utf-8'); } catch { /* removed mid-run: everything is lost */ }
-    o.lost = computeLoss(replacedText.get(o.file) ?? '', finalText, o.file === manifestLabel);
+    o.lost = computeLoss(replacedText.get(o.file) ?? '', finalText, o.file === manifestLabel, starters[o.file]);
   }
   return replaced;
 }

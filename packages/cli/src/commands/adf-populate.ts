@@ -34,6 +34,7 @@ import { getFlag } from '../flags';
 import { isNetworkPath } from '../untrusted-path';
 import { conventionalCommitsSource, findAgentPolicy, readReadmeSummary, stripSource, withSource } from './repo-conventions';
 import { findWranglerConfig, wranglerEnablesNode } from './stack-evidence';
+import { cleanRepoText, isNpmName, isPlainRepoPath, isWorkspaceRange } from './repo-text';
 import {
   loadPackageContexts,
   detectStack,
@@ -204,7 +205,8 @@ export async function adfPopulateCommand(
   const detection = detectStack(contexts);
   const projectName = inferProjectName(contexts) || path.basename(process.cwd());
   const rootPkg = readRootPackageJson();
-  const description = rootPkg?.description;
+  // The repository's own words: cleaned, capped, and written as context only.
+  const description = cleanRepoText(rootPkg?.description) || undefined;
   const readmeSummary = readReadmeSummary();
 
   const results: PopulateResult[] = [];
@@ -390,6 +392,9 @@ function updatePopulateRecord(
   return { file, ops: 0, status: 'recorded', changes: [`${read.status === 'absent' ? 'Created' : 'Updated'} ${label}`] };
 }
 
+/** Charter's longest rule with its citation fits well inside this; nothing longer is a rule of ours. */
+const MAX_CONSTRAINT = 300;
+
 // ============================================================================
 // core.adf ops
 // ============================================================================
@@ -416,7 +421,8 @@ function buildCoreOps(
   ];
   // The README's first sentence, unless it only repeats the package description.
   const said = (text: string) => normalizeValue(text).toLowerCase().replace(/[.!]+$/, '');
-  if (readmeSummary && !(description && said(readmeSummary).includes(said(description)))) contextItems.push(readmeSummary);
+  // Labelled as the README's words, so they read as a quotation and not as a line of Charter's.
+  if (readmeSummary && !(description && said(readmeSummary).includes(said(description)))) contextItems.push(`readme: ${readmeSummary}`);
   if (detection.runtime.length > 0) contextItems.push(`runtime: ${detection.runtime.join(', ')}`);
   if (detection.frameworks.length > 0) contextItems.push(`stack: ${detection.frameworks.join(', ')}`);
   if (detection.monorepo) contextItems.push('monorepo: true');
@@ -460,14 +466,18 @@ function buildCoreOps(
   const addConstraint = (rule: string, source: string, matchFn: (item: string) => boolean) => {
     if (existingItems.some(matchFn)) return;
     if (!force && known.has(ruleOf(rule))) return;
-    wanted.push(withSource(rule, source));
+    // A constraint is Charter's wording plus a checked citation. One that would
+    // carry anything else (a control character, more than a line) is not written.
+    const value = withSource(rule, source);
+    if (value.length > MAX_CONSTRAINT || cleanRepoText(value, MAX_CONSTRAINT) !== value) return;
+    wanted.push(value);
   };
 
   // Commit convention: only where the repository itself shows it (a commitlint
   // config, CONTRIBUTING, or a log that already follows it). Never a default.
   const commitSource = conventionalCommitsSource();
   if (commitSource) {
-    addConstraint('Use Conventional Commits (feat, fix, docs, chore)', commitSource, item => /conventional commits/i.test(item));
+    addConstraint('Use Conventional Commits', commitSource, item => /conventional commits/i.test(item));
   }
 
   // ESM import extensions: gated on TypeScript's moduleResolution, not on
@@ -477,10 +487,13 @@ function buildCoreOps(
   const esmSignals = esmContexts.map(ctx => esmExtensionSignal(ctx, contexts));
   const requiresEsmExtensions =
     esmSignals.includes('required') && !esmSignals.includes('not-required');
-  if (requiresEsmExtensions) {
+  // Cited by the package.json that says "module" and, when one was read, the tsconfig: nothing that is not there.
+  const esmEvidence = esmContexts.filter((ctx, i) => esmSignals[i] === 'required' && isPlainRepoPath(ctx.source))[0];
+  if (requiresEsmExtensions && esmEvidence) {
+    const tsconfig = esmTsconfig(esmEvidence);
     addConstraint(
       'Use .js extensions for all ESM imports (never .ts in import paths)',
-      `${esmContexts[esmSignals.indexOf('required')].source} "type": "module", Node module resolution`,
+      `${esmEvidence.source} "type": "module"${tsconfig ? ` and ${tsconfig} module settings` : ''}`,
       item => item.includes('.js extensions') || (item.includes('ESM') && item.includes('import'))
     );
   }
@@ -488,7 +501,7 @@ function buildCoreOps(
   // Only for a repo that deploys a Worker (a wrangler config), and not one that
   // turns Node.js APIs on: for a multi-runtime library the rule is false.
   const wranglerConfig = detection.signals.hasCloudflare ? findWranglerConfig(contexts) : undefined;
-  if (wranglerConfig && !wranglerEnablesNode(wranglerConfig)) {
+  if (wranglerConfig && isPlainRepoPath(wranglerConfig) && !wranglerEnablesNode(wranglerConfig)) {
     addConstraint(
       'No Node.js-specific APIs in Worker handlers; use CF-native APIs (fetch, KV, D1, R2)',
       wranglerConfig,
@@ -564,7 +577,9 @@ function firstWorkspaceDependency(contexts: PackageContext[]): { spec: string; s
   for (const ctx of contexts) {
     for (const deps of [ctx.dependencies, ctx.devDependencies, ctx.peerDependencies]) {
       for (const [name, version] of Object.entries(deps ?? {})) {
-        if (typeof version !== 'string' || !version.startsWith('workspace:')) continue;
+        // A package.json is untrusted text. Only an npm-grammar name, a plain
+        // `workspace:` range and an ordinary path are ever quoted in a rule.
+        if (!isNpmName(name) || !isWorkspaceRange(version) || !isPlainRepoPath(ctx.source)) continue;
         // `workspace:^1.2.0` and `workspace:^` are the same convention.
         const spec = /^workspace:[*^~]/.test(version) ? version.slice(0, 'workspace:'.length + 1) : 'workspace:';
         return { spec, source: `${ctx.source} "${name}": "${version}"` };
@@ -595,7 +610,7 @@ const MAX_EXTENDS_DEPTH = 1;
 
 function readJsonFile(filePath: string): Record<string, unknown> | null {
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf-8')) as Record<string, unknown>;
+    return JSON.parse(fs.readFileSync(filePath, 'utf-8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
   } catch {
     // Missing, unreadable, or JSONC (comments/trailing commas) that JSON.parse
     // rejects. All resolve to 'unknown' at the call site.
@@ -609,14 +624,16 @@ function readJsonFile(filePath: string): Record<string, unknown> | null {
  * imports are the correct convention. TypeScript's moduleResolution is the
  * signal that actually decides it.
  */
-function esmExtensionSignal(ctx: PackageContext, contexts: PackageContext[]): EsmExtensionSignal {
-  const packageDir = path.resolve(path.dirname(ctx.source));
-  const candidates = [path.join(packageDir, 'tsconfig.json')];
-  if (packageDir !== path.resolve('.')) candidates.push(path.resolve('tsconfig.json'));
+/** The tsconfig that decides for a package: its own, else the root's. Repo-relative; undefined when neither exists. */
+function esmTsconfig(ctx: PackageContext): string | undefined {
+  const dir = path.dirname(ctx.source).replace(/\\/g, '/');
+  const candidates = dir === '.' ? ['tsconfig.json'] : [`${dir}/tsconfig.json`, 'tsconfig.json'];
+  return candidates.find(rel => fs.existsSync(path.resolve(rel)));
+}
 
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) return readModuleResolution(candidate, 0);
-  }
+function esmExtensionSignal(ctx: PackageContext, contexts: PackageContext[]): EsmExtensionSignal {
+  const tsconfig = esmTsconfig(ctx);
+  if (tsconfig) return readModuleResolution(path.resolve(tsconfig), 0);
 
   // No tsconfig anywhere: native Node ESM does require extensions, but only
   // claim that when TypeScript is not in play at all.
@@ -727,6 +744,10 @@ function buildBackendOps(
     // Only what package.json shows: which server framework the code depends on.
     const servers = detection.frameworks.filter(f => ['express', 'fastify', 'nestjs', '@nestjs/core', 'koa'].includes(f));
     if (servers.length > 0) items.push(`Server framework: ${servers.join(', ')} (package.json dependencies)`);
+    // Rust: the names are Charter's own list, matched in Cargo.toml.
+    if (detection.runtime.includes('rust') && detection.frameworks.length > 0) {
+      items.push(`Server framework: ${detection.frameworks.join(', ')} (Cargo.toml dependencies)`);
+    }
   }
   if (items.length === 0) {
     items.push('Backend module — add service/API/database constraints and rules');
@@ -777,7 +798,7 @@ function buildFrontendOps(
 
 function readRootPackageJson(): { name?: string; description?: string; type?: string } | null {
   try {
-    return JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf-8'));
+    return JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf-8').replace(/^\uFEFF/, ''));
   } catch {
     return null;
   }

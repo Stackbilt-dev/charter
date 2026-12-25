@@ -22,16 +22,25 @@ import * as path from 'node:path';
 interface DepContext {
   source: string;
   name?: string;
+  private?: boolean;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
 }
 
-const SUPPORTING_DIR = /^(examples?|samples?|demos?|playground|tests?|__tests__|fixtures?|e2e|bench|benchmarks?|runtime-tests)$/i;
+/** Directories that hold packages which are not the product, wherever they stand in the path. */
+const SUPPORTING_CONTAINER = /^(examples|samples|demos|playground|playgrounds|tests|__tests__|fixtures|e2e|benchmarks|runtime-tests)$/i;
+/** The same in the singular: a container when a package sits inside it, but also an ordinary package name. */
+const SUPPORTING_PARENT = /^(example|sample|demo|test|fixture|bench|benchmark)$/i;
 
-/** True for a package.json that sits in an examples, tests or benchmarks directory. */
+/**
+ * True for a package.json that sits in an examples, tests or benchmarks
+ * directory. `examples/next-app` and `test/fixtures/app` are; a workspace member
+ * that is itself called `demo` or `packages/test` is a package like any other.
+ */
 export function isSupportingPackage(source: string): boolean {
-  return path.dirname(source).split(/[\\/]/).some((segment) => SUPPORTING_DIR.test(segment));
+  const segments = path.dirname(source).split(/[\\/]/).filter((s) => s !== '' && s !== '.');
+  return segments.some((segment, i) => SUPPORTING_CONTAINER.test(segment) || (i < segments.length - 1 && SUPPORTING_PARENT.test(segment)));
 }
 
 /** The packages that are the product: everything not under an examples or tests directory. */
@@ -39,14 +48,21 @@ export function productContexts<T extends DepContext>(contexts: T[]): T[] {
   return contexts.filter((ctx) => !isSupportingPackage(ctx.source));
 }
 
+/**
+ * True when `dep` is a package another package.json of this repository defines:
+ * depending on a sibling is not a stack choice. An app that happens to share
+ * its framework's name (an app called "hono" that depends on hono) still counts.
+ */
+function isOwnPackage(contexts: DepContext[], dependant: DepContext, dep: string): boolean {
+  return contexts.some((ctx) => ctx !== dependant && ctx.name === dep);
+}
+
 function collect(contexts: DepContext[], fields: Array<'dependencies' | 'devDependencies' | 'peerDependencies'>): Set<string> {
-  // Packages this repository defines: depending on one of them is not a stack choice.
-  const own = new Set(contexts.map((ctx) => ctx.name).filter((name): name is string => !!name));
   const names = new Set<string>();
   for (const ctx of productContexts(contexts)) {
     for (const field of fields) {
       for (const dep of Object.keys(ctx[field] || {})) {
-        if (!own.has(dep)) names.add(dep);
+        if (!isOwnPackage(contexts, ctx, dep)) names.add(dep);
       }
     }
   }
@@ -65,9 +81,24 @@ export function declaredDependencyNames(contexts: DepContext[]): Set<string> {
 
 const WRANGLER_CONFIGS = ['wrangler.toml', 'wrangler.json', 'wrangler.jsonc'];
 
-/** Repo-relative path of the first wrangler config in the root or a product package, if any. */
+const NOT_A_WORKER_DIR = /^(node_modules|dist|build|coverage|vendor)$/i;
+
+/** The root's own folders, one level down: where a repo keeps `worker/wrangler.toml`. Bounded and never recursive. */
+function rootSubdirectories(): string[] {
+  try {
+    return fs.readdirSync(path.resolve('.'), { withFileTypes: true })
+      .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !NOT_A_WORKER_DIR.test(e.name) && !isSupportingPackage(`${e.name}/package.json`))
+      .map((e) => e.name)
+      .sort()
+      .slice(0, 64);
+  } catch {
+    return [];
+  }
+}
+
+/** Repo-relative path of the first wrangler config in the root, a product package, or a folder of the root, if any. */
 export function findWranglerConfig(contexts: DepContext[]): string | undefined {
-  const dirs = new Set(['.', ...productContexts(contexts).map((ctx) => path.dirname(ctx.source))]);
+  const dirs = new Set(['.', ...productContexts(contexts).map((ctx) => path.dirname(ctx.source)), ...rootSubdirectories()]);
   for (const dir of dirs) {
     for (const name of WRANGLER_CONFIGS) {
       const rel = dir === '.' ? name : `${dir.replace(/\\/g, '/')}/${name}`;
@@ -84,6 +115,35 @@ export function wranglerEnablesNode(configPath: string): boolean {
   } catch {
     return false;
   }
+}
+
+const UI_LIBRARIES = ['react', 'vue'];
+const APP_TOOLING = ['webpack', 'vite', 'parcel', 'react-scripts', '@vue/cli-service', '@vitejs/plugin-react', '@vitejs/plugin-vue', '@rsbuild/core', 'react-dom'];
+
+/**
+ * React or Vue that a package lists only under devDependencies, where that
+ * package is an application: it is private (never published, so it has no
+ * consumers to supply React) or it has an index.html, and it carries a bundler
+ * or a renderer. A published library with react in devDependencies is testing
+ * against it; a private single-page app is built with it.
+ */
+export function appUiLibraries(contexts: DepContext[]): Set<string> {
+  const found = new Set<string>();
+  for (const ctx of productContexts(contexts)) {
+    const dev = Object.keys(ctx.devDependencies || {}).filter((dep) => !isOwnPackage(contexts, ctx, dep));
+    const dir = path.dirname(ctx.source);
+    const isApp = ctx.private === true || fs.existsSync(path.resolve(dir, 'index.html'));
+    if (!isApp || !dev.some((dep) => APP_TOOLING.includes(dep))) continue;
+    for (const dep of dev) if (UI_LIBRARIES.includes(dep)) found.add(dep);
+  }
+  return found;
+}
+
+const RUST_WEB_FRAMEWORKS = ['axum', 'actix-web', 'rocket', 'warp', 'poem', 'tide', 'salvo', 'tonic'];
+
+/** The web frameworks a Cargo.toml depends on (`axum = "0.7"`, `axum = { ... }`, `[dependencies.axum]`). */
+export function rustWebFrameworks(cargoToml: string): string[] {
+  return RUST_WEB_FRAMEWORKS.filter((name) => new RegExp(`^\\s*(?:${name}\\s*=|\\[(?:workspace\\.)?dependencies\\.${name}\\])`, 'm').test(cargoToml));
 }
 
 /** Manifest file → the language it names, for repositories with no package.json. */

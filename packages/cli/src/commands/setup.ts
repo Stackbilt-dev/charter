@@ -17,8 +17,9 @@ import { addsVendorCheckStep, applyGovernanceWorkflow, canRefreshSilently, descr
 import type { PackageManagerChange, WorkflowKeepReason } from './github-workflow';
 import packageJson from '../../package.json';
 import { GITHUB_COMMIT_RANGE_SCRIPT } from './github-commit-range';
-import { stringifyLike } from './json-style';
-import { declaredDependencyNames, detectNativeLanguages, findWranglerConfig, runtimeDependencyNames } from './stack-evidence';
+import { stringifyLike, stripBom } from './json-style';
+import { isNpmName, safeProjectName } from './repo-text';
+import { appUiLibraries, declaredDependencyNames, detectNativeLanguages, findWranglerConfig, runtimeDependencyNames, rustWebFrameworks } from './stack-evidence';
 
 const CLI_VERSION = packageJson.version;
 
@@ -247,6 +248,8 @@ export interface PackageContext {
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
+  /** package.json `private`: a package that is never published is an application or a workspace root. */
+  private?: boolean;
   engines?: { node?: string; pnpm?: string };
   packageManager?: string;
   name?: string;
@@ -549,16 +552,18 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
       const isWasm = /wasm-bindgen|wasm-pack|wasm32/.test(cargoContent);
       const agentStandards = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md']
         .filter((f) => fs.existsSync(path.resolve(f)));
+      // A web framework in Cargo.toml makes it a service: the backend preset, as before.
+      const rustWeb = isWasm ? [] : rustWebFrameworks(cargoContent);
       return {
         runtime: ['rust'],
-        frameworks: [],
+        frameworks: rustWeb,
         state: [],
         sources: ['Cargo.toml'],
         agentStandards,
         monorepo: false,
         signals: {
           hasFrontend: false,
-          hasBackend: false,
+          hasBackend: rustWeb.length > 0,
           hasWorker: false,
           hasCloudflare: false,
           hasHono: false,
@@ -568,9 +573,9 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
         },
         mixedStack: false,
         confidence: 'HIGH',
-        // Plain Rust says nothing about services, APIs or databases: neutral scaffold.
-        suggestedPreset: isWasm ? 'rust-wasm' : 'minimal',
-        warnings: isWasm ? [] : ['Rust project detected; no wasm-bindgen/wasm-pack signals found — using the minimal preset (no stack modules)'],
+        // Rust with no web framework says nothing about services, APIs or databases: neutral scaffold.
+        suggestedPreset: isWasm ? 'rust-wasm' : rustWeb.length > 0 ? 'backend' : 'minimal',
+        warnings: isWasm || rustWeb.length > 0 ? [] : ['Rust project detected; no wasm-bindgen/wasm-pack or web framework signals found — using the minimal preset (no stack modules)'],
       };
     }
 
@@ -606,7 +611,9 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
   const depNames = declaredDependencyNames(contexts);
   const runtimeNames = runtimeDependencyNames(contexts);
   const NEEDED_AT_RUNTIME = new Set([...BACKEND_FRAMEWORKS, 'react', 'vue']);
-  const isStack = (dep: string) => (NEEDED_AT_RUNTIME.has(dep) ? runtimeNames : depNames).has(dep);
+  // An application (private, with a bundler) keeps React or Vue in devDependencies and is still built with it.
+  const appUi = appUiLibraries(contexts);
+  const isStack = (dep: string) => (NEEDED_AT_RUNTIME.has(dep) ? runtimeNames : depNames).has(dep) || appUi.has(dep);
 
   // vitest runs on vite, so vite next to vitest is a test-runner signal unless the
   // repo has a vite app (an index.html or vite.config.*) (#449).
@@ -858,12 +865,14 @@ export function loadPackageContexts(): PackageContext[] {
     const absolutePath = path.resolve(relativePath);
     if (!fs.existsSync(absolutePath)) continue;
     try {
-      const parsed = JSON.parse(fs.readFileSync(absolutePath, 'utf-8')) as Omit<PackageContext, 'source'>;
+      // A UTF-8 BOM is not JSON, but editors write it: the file still counts.
+      const parsed = JSON.parse(fs.readFileSync(absolutePath, 'utf-8').replace(/^\uFEFF/, '')) as Omit<PackageContext, 'source'>;
       contexts.push({
         source: relativePath.replace(/\\/g, '/'),
         dependencies: parsed.dependencies,
         devDependencies: parsed.devDependencies,
         peerDependencies: parsed.peerDependencies,
+        private: parsed.private === true,
         engines: parsed.engines,
         packageManager: parsed.packageManager,
         name: parsed.name,
@@ -1092,15 +1101,11 @@ function collectPackageJsonsRecursive(rootDir: string, dirs: WorkspaceGlobCache[
 }
 
 export function inferProjectName(contexts: PackageContext[]): string {
+  // A package name is untrusted text that ends up in .ai/ and .charter/: only
+  // one that follows npm's grammar is used; otherwise the folder name, reduced.
   const root = contexts.find((c) => c.source === 'package.json');
-  if (root?.name && root.name.trim().length > 0) {
-    return root.name.trim();
-  }
-  const firstNamed = contexts.find((c) => c.name && c.name.trim().length > 0);
-  if (firstNamed?.name) {
-    return firstNamed.name.trim();
-  }
-  return path.basename(process.cwd());
+  const named = [root, ...contexts].find((c) => isNpmName(c?.name));
+  return safeProjectName(named?.name, path.basename(process.cwd()));
 }
 
 function hasAny(set: Set<string>, candidates: string[]): boolean {
@@ -1230,7 +1235,7 @@ export function syncPackageManifest(
 
   try {
     const raw = fs.readFileSync(packageJsonPath, 'utf-8');
-    const parsed = JSON.parse(raw) as { scripts?: Record<string, string>; devDependencies?: Record<string, string> };
+    const parsed = JSON.parse(stripBom(raw)) as { scripts?: Record<string, string>; devDependencies?: Record<string, string> };
     const scripts = parsed.scripts || {};
     const devDependencies = parsed.devDependencies || {};
 

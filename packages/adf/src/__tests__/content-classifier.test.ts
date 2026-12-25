@@ -485,4 +485,20 @@ describe('buildMigrationPlan — numbered steps stay together', () => {
     const plan = buildMigrationPlan([section]);
     expect(plan.migrateItems.map(i => i.classification.targetSection)).toEqual(['ADVISORY', 'ADVISORY', 'CONSTRAINTS', 'CONSTRAINTS', 'ADVISORY']);
   });
+
+  it('a NEVER bullet under a step is never demoted, even when every step is advisory', () => {
+    const [section] = parseMarkdownSections('## Review\n\n1. Prefer small PRs.\n   - NEVER force-push to main\n2. You should ask for review.\n');
+    const plan = buildMigrationPlan([section]);
+    const never = plan.migrateItems.find(i => i.element.content.startsWith('NEVER'))!;
+    expect(never.classification).toMatchObject({ targetSection: 'CONSTRAINTS', weight: 'load-bearing' });
+    // And the list stays together, with it.
+    expect(new Set(plan.migrateItems.map(i => i.classification.targetSection))).toEqual(new Set(['CONSTRAINTS']));
+  });
+
+  it('a list numbered "1. 1. 1." is one list', () => {
+    const [section] = parseMarkdownSections('## Lazy\n\n1. First do A.\n1. Then you should do B.\n1. NEVER do C.\n');
+    const plan = buildMigrationPlan([section]);
+    expect(plan.migrateItems.map(i => i.classification.targetSection)).toEqual(['CONSTRAINTS', 'CONSTRAINTS', 'CONSTRAINTS']);
+    expect(plan.migrateItems.every(i => i.classification.weight === 'load-bearing')).toBe(true);
+  });
 });

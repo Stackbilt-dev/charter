@@ -789,19 +789,24 @@ function tokenize(text: string): string[] {
  * the order written. Classified one by one, a step that says "should" went to
  * ADVISORY while its neighbours went to CONSTRAINTS, and the sequence was lost.
  * A run is the numbered items that count upward, with whatever sits between
- * them (a step's sub-bullets). The run goes where its load-bearing step goes
- * when it has one, otherwise where most of its steps go.
+ * them (a step's sub-bullets). The run goes where its load-bearing item goes
+ * when it has one (a step or a sub-bullet: a must is never demoted), otherwise
+ * where most of its steps go.
  */
 function keepStepsTogether(items: MigrationItem[]): void {
   const isStep = (item: MigrationItem) => item.element.type === 'rule' && item.element.ordinal !== undefined;
   for (let start = 0; start < items.length; start++) {
     if (!isStep(items[start])) continue;
     let end = start;
-    let last = items[start].element.ordinal!;
+    const first = items[start].element.ordinal!;
+    let last = first;
     for (let i = start + 1; i < items.length; i++) {
       if (!isStep(items[i])) continue;
       const ordinal = items[i].element.ordinal!;
-      if (ordinal <= last) break;
+      // "1. 1. 1." is one list too: markdown renumbers it. A list that counts
+      // upward ends where the numbers start again.
+      const lazy = ordinal === first && last === first;
+      if (ordinal <= last && !lazy) break;
       last = ordinal;
       end = i;
     }
@@ -811,8 +816,9 @@ function keepStepsTogether(items: MigrationItem[]): void {
     if (steps.length > 1) {
       const votes = new Map<AdfTargetSection, number>();
       for (const s of steps) votes.set(s.classification.targetSection, (votes.get(s.classification.targetSection) ?? 0) + 1);
-      // A must-step is never demoted: its section and weight win. Otherwise the majority (first seen on a tie).
-      const must = steps.find(s => s.classification.weight === 'load-bearing');
+      // A must is never demoted, wherever it stands in the run (a step, or a bullet
+      // under one): its section and weight win. Otherwise the majority (first seen on a tie).
+      const must = run.find(s => s.classification.weight === 'load-bearing');
       const target = must ? must.classification.targetSection : [...votes.entries()].sort((a, b) => b[1] - a[1])[0][0];
       const weight: WeightTag = must ? 'load-bearing' : 'advisory';
       const module = steps[0].classification.targetModule;

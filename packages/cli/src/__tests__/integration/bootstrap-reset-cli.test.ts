@@ -187,7 +187,7 @@ describe('populate never reformats or overwrites user content (built CLI)', () =
     const first = step();
     expect(first.details.notAdded).toEqual([{
       file: '.ai/core.adf', section: 'CONSTRAINTS', why: 'edited',
-      constraints: ['Use .js extensions for all ESM imports (never .ts in import paths) (source: package.json "type": "module", Node module resolution)'],
+      constraints: ['Use .js extensions for all ESM imports (never .ts in import paths) (source: package.json "type": "module")'],
     }]);
     expect(first.warnings.join('\n')).toContain('CONSTRAINTS has been edited');
     const second = step();

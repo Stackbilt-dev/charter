@@ -11,6 +11,7 @@ import type { CLIOptions } from '../index';
 import { EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import { loadConfig, loadPatterns, getPatternCustomizationStatus } from '../config';
+import { isMinimalPatternFile } from './init';
 import { scanForDrift } from '@stackbilt/drift';
 import type { DriftReport, DriftViolation, Pattern } from '@stackbilt/types';
 
@@ -34,17 +35,21 @@ export async function driftCommand(options: CLIOptions, args: string[]): Promise
 
   const patterns = loadPatterns(options.configPath);
   if (patterns.length === 0) {
+    // The minimal preset blesses nothing: drift has nothing to measure against, which is neither a pass nor a missing init.
+    const minimal = isMinimalPatternFile(options.configPath);
     if (options.format === 'json') {
       console.log(JSON.stringify({
         status: 'WARN',
-        summary: 'No patterns defined.',
+        summary: minimal ? 'No patterns defined (minimal preset): nothing was checked.' : 'No patterns defined.',
         minScore: config.drift.minScore,
         thresholdPercent: Math.round(config.drift.minScore * 100),
         configPath: options.configPath,
       }, null, 2));
     } else {
       console.log('  No patterns defined in .charter/patterns/');
-      console.log('  Run: charter init to create example patterns.');
+      console.log(minimal
+        ? '  This repository is on the minimal preset, which blesses no stack: drift checked nothing. Add the patterns your team has chosen to .charter/patterns/ to give it something to check.'
+        : '  Run: charter init to create example patterns.');
     }
     return options.ciMode ? EXIT_CODE.POLICY_VIOLATION : EXIT_CODE.SUCCESS;
   }

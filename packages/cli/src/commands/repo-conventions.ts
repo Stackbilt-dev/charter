@@ -9,6 +9,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { runGit } from '../git-helpers';
+import { cleanRepoText } from './repo-text';
 
 // ============================================================================
 // Sourced rules
@@ -41,14 +42,6 @@ function readText(rel: string): string | undefined {
   }
 }
 
-/** `file:line` of the first line of `rel` that matches, 1-based. */
-function firstLineMatching(rel: string, pattern: RegExp): string | undefined {
-  const text = readText(rel);
-  if (text === undefined) return undefined;
-  const index = text.split(/\r?\n/).findIndex((line) => pattern.test(line));
-  return index === -1 ? undefined : `${rel}:${index + 1}`;
-}
-
 // ============================================================================
 // Conventional Commits
 // ============================================================================
@@ -59,29 +52,63 @@ const COMMITLINT_CONFIGS = [
   '.commitlintrc.yaml', '.commitlintrc.yml', '.commitlintrc.js', '.commitlintrc.cjs', '.commitlintrc.mjs', '.commitlintrc.ts',
 ];
 const CONTRIBUTING_FILES = ['CONTRIBUTING.md', '.github/CONTRIBUTING.md', 'docs/CONTRIBUTING.md'];
-const CONVENTIONAL_SUBJECT = /^(feat|fix|docs|chore|refactor|test|ci|build|perf|style|revert)(\([^)]+\))?!?: \S/;
+const CONVENTIONAL_TYPES = ['feat', 'fix', 'docs', 'chore', 'refactor', 'test', 'ci', 'build', 'perf', 'style', 'revert'];
+const CONVENTIONAL_SUBJECT = new RegExp(`^(${CONVENTIONAL_TYPES.join('|')})(\\([^)]+\\))?!?: \\S`);
+const MENTIONS_CONVENTION = /conventional[- ]commits?|conventionalcommits\.org/i;
+/** A sentence that mentions the convention to turn it down ("we do NOT use ...") or only to ask about it. */
+const TURNS_IT_DOWN = /\b(not|never|no longer|don't|do not|doesn't|does not|won't|without|instead of|rather than|unlike|no need|optional|feel free)\b|n't\b|\?/i;
+/** A commitlint config that extends the Conventional Commits preset. The file is read as text, never run. */
+const CONVENTIONAL_PRESET = /@commitlint\/config-conventional|config-angular|conventional-changelog-conventionalcommits/;
 
 /** How much of the log has to follow the convention before the log alone counts as evidence. */
 export const COMMIT_LOG_SAMPLE = 100;
 export const COMMIT_LOG_MIN_SAMPLE = 20;
 export const COMMIT_LOG_MIN_SHARE = 0.9;
 
+/** The text with fenced code blocks blanked, line numbers unchanged. */
+function withoutCodeFences(text: string): string[] {
+  let fence: string | undefined;
+  return text.split(/\r?\n/).map((line) => {
+    const open = /^\s*(```+|~~~+)/.exec(line);
+    if (fence !== undefined) {
+      if (open && open[1].startsWith(fence)) fence = undefined;
+      return '';
+    }
+    if (open) { fence = open[1]; return ''; }
+    return line;
+  });
+}
+
 /**
- * Where the repository says it uses Conventional Commits: a commitlint config,
- * CONTRIBUTING, or a log that already follows it. Undefined when it says so nowhere.
+ * Where the repository says it uses Conventional Commits, read rather than
+ * guessed: a commitlint config that extends the conventional preset, a line of
+ * CONTRIBUTING that asks for it, or a log that already follows it. Undefined
+ * when it says so nowhere, and when CONTRIBUTING mentions the convention only to
+ * turn it down: then the log does not overrule it. The citation is built from
+ * fixed words, numbers and the type names of the convention itself.
  */
 export function conventionalCommitsSource(): string | undefined {
-  const config = COMMITLINT_CONFIGS.find((file) => readText(file) !== undefined);
-  if (config) return config;
+  // What CONTRIBUTING says comes first: a "we do not use it" settles the question.
+  let asked: string | undefined;
+  for (const file of CONTRIBUTING_FILES) {
+    const text = readText(file);
+    if (text === undefined) continue;
+    const lines = withoutCodeFences(text);
+    const mentions = lines.map((line, i) => ({ line, i })).filter(({ line }) => MENTIONS_CONVENTION.test(line));
+    if (mentions.some(({ line }) => TURNS_IT_DOWN.test(line))) return undefined;
+    if (mentions.length > 0 && asked === undefined) asked = `${file}:${mentions[0].i + 1}`;
+  }
+
+  const config = COMMITLINT_CONFIGS.find((file) => CONVENTIONAL_PRESET.test(readText(file) ?? ''));
+  if (config) return `${config} extends the conventional preset`;
   try {
-    const pkg = JSON.parse(readText('package.json') ?? '{}') as Record<string, unknown>;
-    if (pkg && typeof pkg === 'object' && pkg.commitlint !== undefined) return 'package.json "commitlint"';
+    const pkg = JSON.parse((readText('package.json') ?? '{}').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+    if (pkg && typeof pkg === 'object' && CONVENTIONAL_PRESET.test(JSON.stringify(pkg.commitlint ?? ''))) {
+      return 'package.json "commitlint" extends the conventional preset';
+    }
   } catch { /* unreadable package.json: no evidence */ }
 
-  for (const file of CONTRIBUTING_FILES) {
-    const where = firstLineMatching(file, /conventional[- ]commits?|conventionalcommits\.org/i);
-    if (where) return where;
-  }
+  if (asked) return asked;
 
   let subjects: string[];
   try {
@@ -90,9 +117,16 @@ export function conventionalCommitsSource(): string | undefined {
     return undefined; // not a git repository, no commits, or no git
   }
   if (subjects.length < COMMIT_LOG_MIN_SAMPLE) return undefined;
-  const following = subjects.filter((s) => CONVENTIONAL_SUBJECT.test(s)).length;
+  const used = new Map<string, number>();
+  for (const subject of subjects) {
+    const type = CONVENTIONAL_SUBJECT.exec(subject)?.[1];
+    if (type) used.set(type, (used.get(type) ?? 0) + 1);
+  }
+  const following = [...used.values()].reduce((a, b) => a + b, 0);
   if (following / subjects.length < COMMIT_LOG_MIN_SHARE) return undefined;
-  return `git log, ${following} of the last ${subjects.length} commit subjects`;
+  // The types are the ones this log uses, most used first: no list the repository does not show.
+  const types = [...used.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([type]) => type);
+  return `git log, ${following} of the last ${subjects.length} commit subjects; types used: ${types.join(', ')}`;
 }
 
 // ============================================================================
@@ -184,7 +218,7 @@ export function readmeFirstSentence(markdown: string): string | undefined {
 export function readReadmeSummary(): string | undefined {
   for (const name of ['README.md', 'readme.md', 'Readme.md']) {
     const text = readText(name);
-    if (text !== undefined) return readmeFirstSentence(text);
+    if (text !== undefined) return cleanRepoText(readmeFirstSentence(text), MAX_SUMMARY) || undefined;
   }
   return undefined;
 }
@@ -193,9 +227,15 @@ export function readReadmeSummary(): string | undefined {
 // The repository's own policy on AI agents
 // ============================================================================
 
-const AI_POLICY_NAME = /^(ai|llm|genai)[-_ ]?(policy|usage|guidelines?|contributions?)(\.(md|txt|rst))?$/i;
+const AI_WORD = '(?:AI|LLMs?|GenAI|generative AI|machine[- ]generated|AI[- ](?:assisted|generated))';
+/** A file named for a policy: AI_POLICY.md, LLM-POLICY.txt. */
+const AI_POLICY_NAME = /^(ai|llm|genai)[-_ ]?policy(\.(md|txt|rst))?$/i;
+/** A file whose name could also be product documentation (docs/ai-usage.md): its text has to be about contributing. */
+const AI_MAYBE_POLICY_NAME = /^(ai|llm|genai)[-_ ]?(usage|guidelines?|contributions?)(\.(md|txt|rst))?$/i;
 const AI_POLICY_DIRS = ['.', '.github', 'docs'];
-const AI_HEADING = /^#{1,6}\s.*\b(AI|LLMs?|generative|machine[- ]generated)\b/;
+/** A section heading (not the document title) that pairs AI with a policy word: "## AI Usage Policy", "### Use of LLMs". */
+const AI_HEADING = new RegExp(`^#{2,6}\\s.*(?:\\b${AI_WORD}\\b.*\\b(?:policy|usage|use|disclosure|contributions?|generated|assisted|tools?)\\b|\\b(?:use|usage|policy)\\b.*\\b${AI_WORD}\\b)`, 'i');
+const ABOUT_CONTRIBUTING = /\b(contribut\w+|pull requests?|maintainers?|patch(es)?|commits?|code review|reviewers?)\b/i;
 
 export interface AgentPolicyRef {
   /** Repo-relative file, forward slashes. */
@@ -206,8 +246,10 @@ export interface AgentPolicyRef {
 
 /**
  * Where the repository states its own policy on AI-assisted or autonomous
- * contributions: a file named for it (AI_POLICY.md), or a heading about it in
- * CONTRIBUTING. Charter only points at it; it does not interpret it.
+ * contributions: a file named for it (AI_POLICY.md), or a section about it in
+ * CONTRIBUTING. Charter only points at it; it does not interpret it. A file
+ * that documents a product's AI feature, a title such as "Contributing to the
+ * AI SDK" and a comment inside a code block are not a policy.
  */
 export function findAgentPolicy(): AgentPolicyRef | undefined {
   for (const dir of AI_POLICY_DIRS) {
@@ -217,15 +259,23 @@ export function findAgentPolicy(): AgentPolicyRef | undefined {
     } catch {
       continue;
     }
-    const name = names.find((n) => AI_POLICY_NAME.test(n) && readText(path.join(dir, n)) !== undefined);
-    if (!name) continue;
-    const file = dir === '.' ? name : `${dir}/${name}`;
-    const first = (readText(file) ?? '').split(/\r?\n/).findIndex((l) => l.trim() !== '');
-    return { file, line: Math.max(first, 0) + 1 };
+    for (const name of names) {
+      const named = AI_POLICY_NAME.test(name);
+      if (!named && !AI_MAYBE_POLICY_NAME.test(name)) continue;
+      const file = dir === '.' ? name : `${dir}/${name}`;
+      const text = readText(file);
+      if (text === undefined) continue;
+      // Under docs/, or with a looser name, the text has to speak of contributions.
+      if ((!named || dir === 'docs') && !ABOUT_CONTRIBUTING.test(text)) continue;
+      const first = text.split(/\r?\n/).findIndex((l) => l.trim() !== '');
+      return { file, line: Math.max(first, 0) + 1 };
+    }
   }
   for (const file of CONTRIBUTING_FILES) {
-    const where = firstLineMatching(file, AI_HEADING);
-    if (where) return { file, line: Number(where.slice(where.lastIndexOf(':') + 1)) };
+    const text = readText(file);
+    if (text === undefined) continue;
+    const index = withoutCodeFences(text).findIndex((line) => AI_HEADING.test(line));
+    if (index !== -1) return { file, line: index + 1 };
   }
   return undefined;
 }

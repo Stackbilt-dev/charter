@@ -35,6 +35,7 @@ import {
   MANIFEST_DOCS_SCAFFOLD,
   MANIFEST_FRONTEND_SCAFFOLD,
   MANIFEST_BACKEND_SCAFFOLD,
+  CORE_SCAFFOLD,
   STATE_SCAFFOLD,
   FRONTEND_SCAFFOLD,
   BACKEND_SCAFFOLD,
@@ -432,7 +433,8 @@ export async function bootstrapCommand(options: CLIOptions, args: string[]): Pro
   // so content populate or orphan registration put back is not reported lost.
   if (scaffoldMode === 'reset') {
     const outcomes = (adfResult.step.details.scaffolds as ScaffoldOutcome[] | undefined) ?? [];
-    const replaced = finalizeLoss(outcomes, adfResult.replacedText, '.ai/manifest.adf');
+    // Bootstrap's core.adf has no starter CONSTRAINTS or METRICS, so a reset drops those sections whole; the user's own lines in them are still named.
+    const replaced = finalizeLoss(outcomes, adfResult.replacedText, '.ai/manifest.adf', { '.ai/core.adf': CORE_SCAFFOLD });
     if (replaced.length > 0 && options.format === 'text') {
       console.log('Reset report (--reset-adf): what each replaced file no longer holds (the backup has it):');
       for (const o of replaced) {
@@ -855,6 +857,10 @@ function runSetupPhase(
     }
     if (manifestApplied.legacy.dependencies.updated) {
       updated.push('package.json (devDependencies)');
+    }
+    // A package.json that is there but was not updated is said, not passed over.
+    if (manifestApplied.legacy.dependencies.reason === 'package.json parse/write failed') {
+      warnings.push('package.json could not be read as JSON or written; the charter scripts and the @stackbilt/cli devDependency were not added to it.');
     }
 
     const rootManager = contexts.find(ctx => ctx.source === 'package.json')?.packageManager;
