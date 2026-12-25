@@ -87,7 +87,7 @@ function headerLike(line: string): { suggestion?: string } | undefined {
   const closed = /[*_]*$/.exec(head.trimEnd())![0];
   const open = closing.startsWith(closed) ? closing.slice(closed.length) : '';
   const value = colon < 0 ? '' : line.slice(colon + 1).trim();
-  const atEnd = open !== '' && !value.startsWith(open) && value.endsWith(open) && value.indexOf(open) === value.length - open.length;
+  const atEnd = open !== '' && !value.startsWith(open) && value.endsWith(open) && !value.slice(0, -1).includes(open);
   const rest = (open && value.startsWith(open) ? value.slice(open.length) : atEnd ? value.slice(0, -open.length) : value).trim();
   const capitals = name === name.toUpperCase() && /\p{Lu}{2}/u.test(name);
   const marked = mark.trim() !== '';
