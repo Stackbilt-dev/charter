@@ -19,6 +19,7 @@ import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag, tokenizeTask } from '../flags';
 import { recordAdfResolutionEvent } from '../telemetry';
+import { noSetupAnswer } from './adf-context-nosetup';
 import { fileRoutingKeywords, resolvePathTokenRoot } from './adf-path-tokens';
 import { preflightAnswer, splitFiles } from './adf-preflight';
 import type { Preflight } from './adf-preflight';
@@ -32,7 +33,8 @@ export { filePathToKeywords } from './adf-path-tokens';
 export function adfContextCommand(options: CLIOptions, args: string[]): number {
   const filesFlag = getFlag(args, '--files');
   const keywordsFlag = getFlag(args, '--keywords');
-  const aiDir = getFlag(args, '--ai-dir') || '.ai';
+  const givenAiDir = getFlag(args, '--ai-dir');
+  const aiDir = givenAiDir || '.ai';
   const bundle = args.includes('--bundle');
 
   if (!filesFlag && !keywordsFlag) {
@@ -44,6 +46,10 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
 
   const manifestPath = path.join(aiDir, 'manifest.adf');
   if (!fs.existsSync(manifestPath)) {
+    // No setup (#437): `--files` alone still answers from history, tests and git. Every other form fails as before.
+    // Not from a subfolder of a repository whose root has the manifest: its rules exist, and are not read from here.
+    const rulesAtRoot = fs.existsSync(path.join(resolvePathTokenRoot(aiDir, process.cwd()), '.ai', 'manifest.adf'));
+    if (filesFlag && !bundle && !givenAiDir && !rulesAtRoot) return noSetupContext(options, splitFiles(filesFlag), aiDir);
     throw new CLIError(`manifest.adf not found at ${manifestPath}. Run: charter adf init`);
   }
 
@@ -153,6 +159,17 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
   return EXIT_CODE.SUCCESS;
 }
 
+/** The answer without `.ai/manifest.adf`: the same JSON keys, with nothing resolved and `rulesWritten: false`. */
+function noSetupContext(options: CLIOptions, files: string[], aiDir: string): number {
+  const { preflight, lines } = noSetupAnswer(aiDir, files);
+  if (options.format === 'json') {
+    console.log(JSON.stringify({ keywords: [], resolvedModules: [], triggerMatches: [], ...preflightFields(preflight, false), rulesWritten: false }, null, 2));
+  } else {
+    for (const line of lines) console.log(line);
+  }
+  return EXIT_CODE.SUCCESS;
+}
+
 /**
  * Preflight fields for `--files` (#447): live ceiling headroom (#443), the
  * load-bearing rules of resolved on-demand modules with source locations,
@@ -161,6 +178,8 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
  * and `testsUnknown` (#444), `fresh` (#440), `nextActions` and `taskModules`
  * (#460: modules only `--keywords` loaded, which never set `binds`), and
  * `pathRules` (rules, in any module, whose text names one of the files).
+ * `history` (#437): per file, the files that changed in the same commits.
+ * `rulesWritten` is false only when there is no manifest (adf-context-nosetup.ts).
  * Additive: present only with --files; the existing keys keep their order.
  */
 function filesFields(
@@ -170,9 +189,13 @@ function filesFields(
   files: string[],
   cwd: string,
   root: string,
-): Partial<Preflight> & { binds?: boolean } {
+): Partial<Preflight> & { binds?: boolean; rulesWritten?: boolean } {
   if (files.length === 0) return {};
   const { preflight, binds } = preflightAnswer(aiDir, manifest, resolvedModules, files, cwd, root);
-  const { rules, ceilings, unreadable, contract, tests, testsUnknown, fresh, nextActions, taskModules, pathRules } = preflight;
-  return { ceilings, rules, unreadable, binds, contract, tests, testsUnknown, fresh, nextActions, taskModules, pathRules };
+  return { ...preflightFields(preflight, binds), rulesWritten: true };
+}
+
+function preflightFields(preflight: Preflight, binds: boolean): Partial<Preflight> & { binds: boolean } {
+  const { rules, ceilings, unreadable, contract, tests, testsUnknown, fresh, nextActions, taskModules, pathRules, history } = preflight;
+  return { ceilings, rules, unreadable, binds, contract, tests, testsUnknown, fresh, nextActions, taskModules, pathRules, history };
 }

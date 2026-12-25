@@ -52,6 +52,9 @@ describe('resolvePathTokenRoot memoization', () => {
     expect(gitArgs.filter(a => a === 'rev-parse')).toHaveLength(1);
     // The preflight's contract (ls-files) and freshness (status) reads are one
     // git process each per invocation, however many files are given (#447).
-    expect(gitArgs.filter(a => a !== 'rev-parse').sort()).toEqual(['ls-files', 'ls-files', 'status', 'status']);
+    // The history read is one `git log` per file per invocation (#437), and nothing more outside git.
+    const log = '--literal-pathspecs';
+    expect(gitArgs.filter(a => a === log)).toHaveLength(8);
+    expect(gitArgs.filter(a => a !== 'rev-parse' && a !== log).sort()).toEqual(['ls-files', 'ls-files', 'status', 'status']);
   });
 });

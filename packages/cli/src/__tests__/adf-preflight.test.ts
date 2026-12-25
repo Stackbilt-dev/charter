@@ -268,7 +268,7 @@ describe('adf context --files preflight (fixture)', () => {
 
   it('keeps existing JSON keys first and in order, list and --bundle alike (contract)', () => {
     setupRepo();
-    const added = ['contract', 'tests', 'testsUnknown', 'fresh', 'nextActions', 'taskModules', 'pathRules'];
+    const added = ['contract', 'tests', 'testsUnknown', 'fresh', 'nextActions', 'taskModules', 'pathRules', 'history', 'rulesWritten'];
     const list = runJson(['--files', 'src/billing/ledger.ts']);
     expect(Object.keys(list)).toEqual(['keywords', 'resolvedModules', 'triggerMatches', 'ceilings', 'rules', 'unreadable', 'binds', ...added]);
     const bundled = runJson(['--files', 'src/billing/ledger.ts', '--bundle']);

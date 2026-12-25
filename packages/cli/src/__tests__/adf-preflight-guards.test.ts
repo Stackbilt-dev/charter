@@ -354,7 +354,7 @@ describe('filePathToKeywords moved to a leaf module', () => {
 
 /** The preflight keys of CLI --files JSON, in their order. */
 function preflightFields(cli: Record<string, unknown>): Record<string, unknown> {
-  const keys = ['rules', 'ceilings', 'unreadable', 'binds', 'contract', 'tests', 'testsUnknown', 'fresh', 'nextActions', 'taskModules', 'pathRules'];
+  const keys = ['rules', 'ceilings', 'unreadable', 'binds', 'contract', 'tests', 'testsUnknown', 'fresh', 'nextActions', 'taskModules', 'pathRules', 'history', 'rulesWritten'];
   return Object.fromEntries(keys.map(k => [k, cli[k]]));
 }
 

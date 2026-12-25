@@ -20,7 +20,7 @@ import { locate, readModuleText, sectionItems } from './adf-rule-source';
 import { aiParentDir, fileRoutingKeywords, relativizeFilePath, resolvePathTokenRoot } from './adf-path-tokens';
 import { readPathRules } from './adf-path-rules';
 import type { PathRule } from './adf-path-rules';
-import { computePreflightParts, formatPreflightParts, knownRunFirstLines, preflightNextActions } from './adf-preflight-parts';
+import { alsoChangesBlock, computePreflightParts, formatPreflightParts, knownRunFirstLines, preflightNextActions } from './adf-preflight-parts';
 import type { PreflightParts } from './adf-preflight-parts';
 import { listRepoFiles } from './contract-pins';
 
@@ -284,7 +284,7 @@ export function formatPreflight(
   const forTask = labelled('For task:  ', taskLines);
   if (!preflightBinds(manifest, resolvedModules, p)) {
     const list = files.join(', ');
-    const runFirst = labelled('Run first: ', knownRunFirstLines(p));
+    const runFirst = [...labelled('Run first: ', knownRunFirstLines(p)), ...alsoChangesBlock(p)];
     if (taskLines.length === 0) return [`Nothing binds ${list}: no on-demand module or ceiling applies. Default modules only.`, ...runFirst];
     // Nothing binds the files, but the task loads modules of its own (#460).
     const head = files.length > 1

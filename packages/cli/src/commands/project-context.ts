@@ -85,7 +85,7 @@ export interface TextContent {
  *   text that Charter does not read as meant (#552).
  * - Files, something binds: the bundle, then the preflight text, then
  *   `{ rules, ceilings, unreadable, binds, contract, tests, testsUnknown,
- *   fresh, nextActions, taskModules, pathRules }` JSON (the CLI's --format json fields).
+ *   fresh, nextActions, taskModules, pathRules, history, rulesWritten }` JSON (the CLI's --format json fields).
  * - Files only, nothing binds: the short preflight line first, then that JSON.
  *   The default-only bundle is left out, so an agent can skip Charter quickly.
  * - Task and files, nothing binds: the task's bundle is still returned (the
@@ -112,6 +112,8 @@ export function projectContextContent(result: ProjectContextResult): TextContent
       nextActions: preflight.nextActions,
       taskModules: preflight.taskModules,
       pathRules: preflight.pathRules,
+      history: preflight.history,
+      rulesWritten: true,
       ...(unreadText.length > 0 ? { unreadText } : {}),
     }, null, 2),
   };

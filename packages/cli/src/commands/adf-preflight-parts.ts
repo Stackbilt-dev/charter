@@ -12,11 +12,15 @@
 import * as path from 'node:path';
 import type { FileCeiling } from './adf-ceilings';
 import { canonicalRepoFile, fromMsysPath } from './adf-path-tokens';
-import { CONTRACT_GUIDANCE, detectContractPins, summarizeContractPins } from './contract-pins';
+import { CONTRACT_GUIDANCE, detectContractPins, listRepoFiles, summarizeContractPins } from './contract-pins';
 import type { ContractPin, PinnedState } from './contract-pins';
+import { togetherText } from './file-history';
+import type { FileHistory } from './file-history';
+import { fileEvidence } from './first-test-answer';
 import { readGitFingerprint } from './git-fingerprint';
 import { buildGraph, createFileProbe } from '@stackbilt/blast';
 import { displayName, shownPath } from './shell-quote';
+import { createTestCommands, UNKNOWN_RUNNER, UNKNOWN_RUNNER_NOTE } from './test-command';
 import { isGraphSource, NO_COMMAND, rankFirstTests } from './test-rank';
 import type { FirstTestCandidate } from './test-rank';
 
@@ -58,6 +62,8 @@ export interface FileTests {
   label: string;
   tests: FirstTestCandidate[];
   unknown: string | null;
+  /** What the file's git history shows (file-history.ts). */
+  history: FileHistory;
 }
 
 export interface PreflightParts {
@@ -72,6 +78,11 @@ export interface PreflightParts {
   testsUnknown: string | null;
   fresh: PreflightFresh;
   testsByFile: FileTests[];
+  /**
+   * Per file, in the order given: the files that changed in the same commits
+   * (`alsoChanges`, strong evidence only), or why history says nothing.
+   */
+  history: FileHistory[];
 }
 
 const FRESH_DIRTY_LIMIT = 20;
@@ -81,15 +92,22 @@ const PAD = '           ';
  * Each file's own first-test ranking. Shared with the evidence gate's repair
  * block (#448), so both name the same test. `inputs` are absolute paths.
  */
-export function rankFileTests(root: string, inputs: string[], labels: string[]): FileTests[] {
+export function rankFileTests(
+  root: string,
+  inputs: string[],
+  labels: string[],
+  repoFiles: readonly string[] = listRepoFiles(root),
+  pins: readonly ContractPin[] = detectContractPins(root, inputs, repoFiles),
+): FileTests[] {
   // One graph scan, shared by each file's ranking; none for YAML, Markdown, ...
   // The probe's folder listings are shared too: the rankings resolve the tests' imports again.
   const probe = createFileProbe();
   const graph = inputs.some(isGraphSource) ? buildGraph(root, { probe }) : undefined;
+  const commands = createTestCommands(root);
   return inputs.map((input, i): FileTests => {
     const ranking = rankFirstTests(root, [input], graph ? { graph, probe } : {});
-    const direct = ranking.candidates.filter(c => c.tier !== 'transitive');
-    return { label: labels[i], tests: direct.length > 0 ? direct : ranking.candidates, unknown: ranking.unknown };
+    // Import evidence, then a test with the file's name and the tests that changed with it (any language).
+    return { label: labels[i], ...fileEvidence(root, input, labels[i], ranking, repoFiles, commands, pins[i]?.pinned === true ? pins[i].by : []) };
   });
 }
 
@@ -111,7 +129,7 @@ export function computePreflightParts(
   const inputs = files.map(f => canonicalRepoFile(f, root, cwd, project) ?? path.resolve(cwd, fromMsysPath(f)));
   const pins = detectContractPins(root, inputs, repoFiles);
   const summary = summarizeContractPins(pins);
-  const testsByFile = rankFileTests(root, inputs, labels);
+  const testsByFile = rankFileTests(root, inputs, labels, repoFiles, pins);
   const merged = new Map<string, PreflightTest>();
   for (const ft of testsByFile) {
     for (const c of ft.tests) {
@@ -144,6 +162,7 @@ export function computePreflightParts(
       checkedLive: true,
     },
     testsByFile,
+    history: testsByFile.map(ft => ft.history),
   };
 }
 
@@ -176,7 +195,29 @@ function contractLines(contract: PreflightContract, labels: string[]): string[] 
 function runTarget(c: FirstTestCandidate, what = 'the first test is'): { text: string; note: string } {
   return c.command !== null
     ? { text: c.command, note: '' }
-    : { text: `no command; ${what} ${displayName(c.file)}`, note: `; ${NO_COMMAND}` };
+    : { text: `no command; ${what} ${displayName(c.file)}`, note: `; ${noCommandWhy(c)}` };
+}
+
+/** Why a candidate has no command: its file name, or a runner the repository does not name. */
+function noCommandWhy(c: FirstTestCandidate): string {
+  return c.commandNote === UNKNOWN_RUNNER_NOTE ? UNKNOWN_RUNNER : NO_COMMAND;
+}
+
+/**
+ * The `Also changes:` lines: per file, the companions its history shows, or
+ * `unknown (...)` for a new file or a shallow clone. Nothing for a file whose
+ * history is complete and shows no strong companion, and nothing outside git
+ * or before the first commit (`Fresh:` says that).
+ */
+export function alsoChangesLines(parts: Partial<Pick<PreflightParts, 'history'>>): string[] {
+  // `history` is absent from answers built before #437 (tests, stored fixtures).
+  const history = parts.history ?? [];
+  const many = history.length > 1;
+  return history.flatMap((h) => {
+    const prefix = many ? `${shownPath(h.file)} → ` : '';
+    if (h.status === 'unknown') return h.reason === 'not a git work tree' || h.reason === 'no commits yet' ? [] : [`${prefix}unknown (${h.reason})`];
+    return h.alsoChanges.map(c => `${prefix}${shownPath(c.file)} (${togetherText(c)})`);
+  });
 }
 
 /** One file's Run first lines; `prefix` names the file when there are several. */
@@ -232,12 +273,18 @@ function freshLine(fresh: PreflightFresh, many: boolean): string {
   return `${head}${on}, ${tree}, checked live`;
 }
 
-/** The Contract, Run first and Fresh lines of the text answer. */
+/** `alsoChangesLines` under their label; empty when there is no line. */
+export function alsoChangesBlock(parts: Partial<Pick<PreflightParts, 'history'>>): string[] {
+  return alsoChangesLines(parts).map((l, i) => `${i === 0 ? 'Also changes: ' : '              '}${l}`);
+}
+
+/** The Contract, Run first, Also changes and Fresh lines of the text answer. */
 export function formatPreflightParts(parts: PreflightParts, labels: string[]): string[] {
   const out: string[] = [];
   const block = (label: string, lines: string[]) => lines.forEach((l, i) => out.push(`${i === 0 ? label : PAD}${l}`));
   block('Contract:  ', contractLines(parts.contract, labels));
   block('Run first: ', runFirstLines(parts));
+  out.push(...alsoChangesBlock(parts));
   block('Fresh:     ', [freshLine(parts.fresh, labels.length > 1)]);
   return out;
 }
@@ -305,7 +352,11 @@ export function preflightNextActions(
     if (top.typeOnly) continue;
     out.push(top.command !== null
       ? `Run ${top.command} first${label}: ${top.reason}`
-      : `The first test${label} is ${displayName(top.file)}, with no command shown because ${NO_COMMAND}: ${top.reason}`);
+      : `The first test${label} is ${displayName(top.file)}, with no command shown because ${noCommandWhy(top)}: ${top.reason}`);
+  }
+  for (const h of parts.history ?? []) {
+    // What history shows, not an order: the companion may not need a change this time.
+    if (h.alsoChanges.length > 0) out.push(`Check whether ${h.alsoChanges.map(c => shownPath(c.file)).join(', ')} need${h.alsoChanges.length === 1 ? 's' : ''} a change too: ${h.alsoChanges.length === 1 ? 'it' : 'they'} changed in the same commits as ${shownPath(h.file)} (${h.alsoChanges.map(c => `${c.together} of ${c.of}`).join(', ')})`);
   }
   return out;
 }

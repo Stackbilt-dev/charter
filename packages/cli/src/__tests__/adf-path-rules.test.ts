@@ -183,8 +183,9 @@ describe('"Nothing binds" is about rules only', () => {
     const text = runText(['--files', 'packages/app/src/util.ts']);
     expect(text).toEqual([
       'Nothing binds packages/app/src/util.ts: no on-demand module or ceiling applies. Default modules only.',
-      'Run first: pnpm exec vitest run packages/app/src/util.test.ts',
-      '           (calls util (3))',
+      // No command: this fixture has no package.json, so nothing names its test runner (#437).
+      'Run first: no command; the first test is "packages/app/src/util.test.ts"',
+      '           (has the same name as util.ts; calls util (3); no runner is named in the repository)',
     ]);
     // The JSON is as before: the test was always there.
     const out = runJson(['--files', 'packages/app/src/util.ts']);

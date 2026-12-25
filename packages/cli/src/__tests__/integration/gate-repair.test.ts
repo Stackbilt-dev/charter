@@ -102,7 +102,7 @@ describe('adf evidence repair block (built CLI)', () => {
       '  Measured:    app_loc 6/5 [lines]',
       '  Declared in: .ai/core.adf',
       '  Repair:      remove 1 line or extract it to another module (this file must end up 1 line shorter, counting any import you add)',
-      "  Run first:   src/app.test.ts (imports app.ts directly but none of its exported symbols; use this repo's own test command)",
+      "  Run first:   src/app.test.ts (has the same name as app.ts; use this repo's own test command)",
       '',
       "  Ceiling:     Changing a ceiling is the owner's decision, not a repair. Do not raise it to pass this gate.",
     ]);
@@ -487,7 +487,7 @@ describe('adf evidence repair block (built CLI)', () => {
   it('gives a test command only where the repo shows it runs vitest with pnpm', TIMEOUT, () => {
     const files = { 'src/app.ts': 'export const a = 1;\n' + body(5), 'src/app.test.ts': "import { a } from './app';\na;\n" };
     const other = json(repo(files), '--auto-measure').gateRepair?.items[0];
-    expect(other?.firstTest).toEqual({ file: 'src/app.test.ts', command: null, reason: 'references a (2)' });
+    expect(other?.firstTest).toEqual({ file: 'src/app.test.ts', command: null, reason: 'has the same name as app.ts; references a (2)' });
     const pnpm = json(repo({ ...files, 'pnpm-lock.yaml': '', 'package.json': '{"devDependencies":{"vitest":"^4"}}' }), '--auto-measure').gateRepair?.items[0];
     expect(pnpm?.firstTest?.command).toBe('pnpm exec vitest run src/app.test.ts');
     const none = json(repo({ 'src/app.ts': body(5) }), '--auto-measure').gateRepair?.items[0];

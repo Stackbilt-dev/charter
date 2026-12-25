@@ -37,7 +37,8 @@ import {
 
 export { firstTestCommand, isTestFile, NO_COMMAND } from './test-files';
 
-export type FirstTestTier = 'seed' | 'symbol' | 'import' | 'transitive';
+/** 'name' and 'history' come from first-test.ts (any language); the rest from the import graph. */
+export type FirstTestTier = 'seed' | 'name' | 'history' | 'symbol' | 'import' | 'transitive';
 
 export interface FirstTestCandidate {
   /** repo-relative path, forward slashes */
@@ -371,7 +372,7 @@ export function rankFirstTests(root: string, files: string[], opts: RankFirstTes
     else if (depth !== null && depth <= maxDepth) scored.push({ abs: file, tier: 'transitive', depth, total: 0, refs: {}, called, typeOnly: false });
   }
 
-  const tierOrder: Record<FirstTestTier, number> = { seed: 0, symbol: 1, import: 2, transitive: 3 };
+  const tierOrder: Record<FirstTestTier, number> = { seed: 0, name: 1, history: 1, symbol: 1, import: 2, transitive: 3 };
   const relOf = (s: Scored) => toRel(absRoot, s.abs);
   scored.sort(
     (a, b) =>

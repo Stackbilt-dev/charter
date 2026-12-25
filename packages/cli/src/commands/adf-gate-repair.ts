@@ -28,6 +28,7 @@ import { unmeasuredAdvice } from './adf-gate-unmeasured';
 import { resolvePathTokenRoot } from './adf-path-tokens';
 import { rankFileTests } from './adf-preflight-parts';
 import { displayName, quoteArg, shownPath } from './shell-quote';
+import { UNKNOWN_RUNNER_NOTE } from './test-command';
 import { NO_COMMAND } from './test-rank';
 
 export interface GateRepairInput {
@@ -264,7 +265,8 @@ function addFirstTests(items: GateRepairItem[], cwd: string, root: string): void
       if (ranked.unknown !== null || !top) measured[i].firstTestUnknown = ranked.unknown ?? 'no test evidence';
       else {
         const test: GateRepairTest = { file: top.file, command: runnable ? top.command : null, reason: top.reason };
-        if (top.commandNote) test.commandNote = top.commandNote;
+        // A runner the repository does not name is this block's own "use this repo's own test command".
+        if (top.commandNote && top.commandNote !== UNKNOWN_RUNNER_NOTE) test.commandNote = top.commandNote;
         measured[i].firstTest = test;
       }
     });
