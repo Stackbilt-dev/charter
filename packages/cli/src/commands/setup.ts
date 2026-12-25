@@ -17,6 +17,9 @@ import { addsVendorCheckStep, applyGovernanceWorkflow, canRefreshSilently, descr
 import type { PackageManagerChange, WorkflowKeepReason } from './github-workflow';
 import packageJson from '../../package.json';
 import { GITHUB_COMMIT_RANGE_SCRIPT } from './github-commit-range';
+import { stringifyLike, stripBom } from './json-style';
+import { isNpmName, safeProjectName } from './repo-text';
+import { appUiLibraries, declaredDependencyNames, detectNativeLanguages, findWranglerConfig, runtimeDependencyNames, rustWebFrameworks } from './stack-evidence';
 
 const CLI_VERSION = packageJson.version;
 
@@ -244,6 +247,9 @@ export interface PackageContext {
   source: string;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  /** package.json `private`: a package that is never published is an application or a workspace root. */
+  private?: boolean;
   engines?: { node?: string; pnpm?: string };
   packageManager?: string;
   name?: string;
@@ -264,7 +270,7 @@ export async function setupCommand(options: CLIOptions, args: string[]): Promise
   }
 
   if (presetFlag && !isValidPreset(presetFlag)) {
-    throw new CLIError(`Invalid --preset value: ${presetFlag}. Use worker|frontend|backend|fullstack|docs|rust-wasm.`);
+    throw new CLIError(`Invalid --preset value: ${presetFlag}. Use worker|frontend|backend|fullstack|docs|rust-wasm|minimal.`);
   }
 
   const contexts = loadPackageContexts();
@@ -544,18 +550,19 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
       let cargoContent = '';
       try { cargoContent = fs.readFileSync(path.resolve('Cargo.toml'), 'utf-8'); } catch { /* ignore */ }
       const isWasm = /wasm-bindgen|wasm-pack|wasm32/.test(cargoContent);
-      const agentStandards = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md']
-        .filter((f) => fs.existsSync(path.resolve(f)));
+      const agentStandards = AGENT_FILES.filter((f) => fs.existsSync(path.resolve(f)));
+      // A web framework in Cargo.toml makes it a service: the backend preset, as before.
+      const rustWeb = isWasm ? [] : rustWebFrameworks(cargoContent);
       return {
         runtime: ['rust'],
-        frameworks: [],
+        frameworks: rustWeb,
         state: [],
         sources: ['Cargo.toml'],
         agentStandards,
         monorepo: false,
         signals: {
           hasFrontend: false,
-          hasBackend: false,
+          hasBackend: rustWeb.length > 0,
           hasWorker: false,
           hasCloudflare: false,
           hasHono: false,
@@ -565,16 +572,20 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
         },
         mixedStack: false,
         confidence: 'HIGH',
-        suggestedPreset: isWasm ? 'rust-wasm' : 'backend',
-        warnings: isWasm ? [] : ['Rust project detected; no wasm-bindgen/wasm-pack signals found — defaulting to backend preset'],
+        // Rust with no web framework says nothing about services, APIs or databases: neutral scaffold.
+        suggestedPreset: isWasm ? 'rust-wasm' : rustWeb.length > 0 ? 'backend' : 'minimal',
+        warnings: isWasm || rustWeb.length > 0 ? [] : ['Rust project detected; no wasm-bindgen/wasm-pack or web framework signals found — using the minimal preset (no stack modules)'],
       };
     }
 
+    // No package.json: name the languages the repo's own manifests name, and
+    // nothing else. It is not a full-stack TypeScript app.
+    const native = detectNativeLanguages();
     return {
-      runtime: [],
+      runtime: native.map((n) => n.language),
       frameworks: [],
       state: [],
-      sources: [],
+      sources: native.map((n) => n.source),
       agentStandards: [],
       monorepo: false,
       signals: {
@@ -588,32 +599,41 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
         hasPnpm: false,
       },
       mixedStack: false,
-      confidence: 'LOW',
-      suggestedPreset: 'fullstack',
+      confidence: native.length > 0 ? 'MEDIUM' : 'LOW',
+      suggestedPreset: 'minimal',
       warnings: [],
     };
   }
 
-  const depNames = new Set<string>();
-  for (const ctx of contexts) {
-    for (const dep of Object.keys(ctx.dependencies || {})) depNames.add(dep);
-    for (const dep of Object.keys(ctx.devDependencies || {})) depNames.add(dep);
-  }
+  // Packages under examples/, tests/ and the like are not the product, and a
+  // server or UI framework that is only a devDependency is test tooling.
+  const depNames = declaredDependencyNames(contexts);
+  const runtimeNames = runtimeDependencyNames(contexts);
+  const NEEDED_AT_RUNTIME = new Set([...BACKEND_FRAMEWORKS, 'react', 'vue']);
+  // An application (private, with a bundler) keeps React or Vue in devDependencies and is still built with it.
+  const appUi = appUiLibraries(contexts);
+  const isStack = (dep: string) => (NEEDED_AT_RUNTIME.has(dep) ? runtimeNames : depNames).has(dep) || appUi.has(dep);
 
   // vitest runs on vite, so vite next to vitest is a test-runner signal unless the
   // repo has a vite app (an index.html or vite.config.*) (#449).
   const viteIsFrontend = depNames.has('vite') && (!depNames.has('vitest') || hasViteApp(contexts));
   const frontendDeps = ['next', 'react', 'vite', 'vue', '@angular/core', 'svelte']
     .filter((dep) => dep !== 'vite' || viteIsFrontend);
-  const hasFrontendDep = hasAny(depNames, frontendDeps);
+  const hasFrontendDep = frontendDeps.some(isStack);
   const hasFrontendPathSignals = hasAnyPath(['client', 'frontend', 'apps/web', 'web']);
   const hasFrontend = hasFrontendDep || hasFrontendPathSignals;
-  const hasBackend = hasAny(depNames, ['express', 'fastify', 'nestjs', '@nestjs/core', 'koa', 'hono']);
-  const hasWorker = hasAny(depNames, ['wrangler', '@cloudflare/workers-types']);
+  const hasBackend = BACKEND_FRAMEWORKS.some(isStack);
+  // wrangler as a devDependency alone is one test runtime among several (hono);
+  // with a wrangler config, or as a runtime dependency, the repo is a Worker.
+  const WORKER_DEPS = ['wrangler', '@cloudflare/workers-types'];
+  // The config may be one folder down (worker/wrangler.toml), also beside Hono or
+  // React; one in a folder named for a site (website/wrangler.toml) is the docs site.
+  const hasWorker = hasAny(runtimeNames, WORKER_DEPS)
+    || (hasAny(depNames, WORKER_DEPS) && findWranglerConfig(contexts) !== undefined);
 
-  const hasCloudflare = hasAny(depNames, ['wrangler', '@cloudflare/workers-types']);
-  const hasHono = hasAny(depNames, ['hono']);
-  const hasReact = hasAny(depNames, ['react']);
+  const hasCloudflare = hasWorker;
+  const hasHono = isStack('hono');
+  const hasReact = isStack('react');
   const hasVite = hasAny(depNames, ['vite']);
   const hasPnpm = contexts.some((ctx) => !!ctx.engines?.pnpm)
     || contexts.some((ctx) => typeof ctx.packageManager === 'string' && ctx.packageManager.toLowerCase().startsWith('pnpm@'))
@@ -621,21 +641,20 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
   const monorepo = contexts.length > 1
     || fs.existsSync(path.resolve('pnpm-workspace.yaml'))
     || hasWorkspacesField();
-  const agentStandards = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md']
-    .filter((filename) => fs.existsSync(path.resolve(filename)));
+  const agentStandards = AGENT_FILES.filter((filename) => fs.existsSync(path.resolve(filename)));
 
   const frameworks: string[] = [];
   const runtime: string[] = [];
   const state: string[] = [];
 
   if (hasFrontendDep) {
-    frameworks.push(...pick(depNames, frontendDeps));
+    frameworks.push(...frontendDeps.filter(isStack));
   }
   if (hasBackend) {
-    frameworks.push(...pick(depNames, ['express', 'fastify', 'nestjs', '@nestjs/core', 'koa', 'hono']));
+    frameworks.push(...BACKEND_FRAMEWORKS.filter(isStack));
   }
   if (hasWorker) runtime.push('edge-worker');
-  if (contexts.some((ctx) => !!ctx.engines?.node) || hasAny(depNames, ['typescript', 'ts-node', 'express', 'fastify', 'next'])) {
+  if (contexts.some((ctx) => !!ctx.engines?.node) || hasAny(depNames, ['typescript', 'ts-node', 'next']) || hasAny(runtimeNames, ['express', 'fastify'])) {
     runtime.push('node');
   }
   if (hasAny(depNames, ['zustand', 'redux', '@reduxjs/toolkit', 'mobx', 'xstate'])) {
@@ -769,7 +788,8 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
       signals,
       mixedStack: false,
       confidence: 'MEDIUM',
-      suggestedPreset: 'fullstack',
+      // A runtime with no framework is a library or a tool, not a full-stack app.
+      suggestedPreset: 'minimal',
       warnings,
     };
   }
@@ -802,10 +822,14 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
     signals,
     mixedStack: false,
     confidence: 'LOW',
-    suggestedPreset: 'fullstack',
+    suggestedPreset: 'minimal',
     warnings,
   };
 }
+
+const BACKEND_FRAMEWORKS = ['express', 'fastify', 'nestjs', '@nestjs/core', 'koa', 'hono'];
+/** Instructions for agents, which Charter itself writes on bootstrap: they say nothing about the kind of project. */
+const AGENT_FILES = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'];
 
 export function loadPackageContexts(): PackageContext[] {
   const candidates = new Set<string>(['package.json']);
@@ -843,11 +867,14 @@ export function loadPackageContexts(): PackageContext[] {
     const absolutePath = path.resolve(relativePath);
     if (!fs.existsSync(absolutePath)) continue;
     try {
-      const parsed = JSON.parse(fs.readFileSync(absolutePath, 'utf-8')) as Omit<PackageContext, 'source'>;
+      // A UTF-8 BOM is not JSON, but editors write it: the file still counts.
+      const parsed = JSON.parse(fs.readFileSync(absolutePath, 'utf-8').replace(/^\uFEFF/, '')) as Omit<PackageContext, 'source'>;
       contexts.push({
         source: relativePath.replace(/\\/g, '/'),
         dependencies: parsed.dependencies,
         devDependencies: parsed.devDependencies,
+        peerDependencies: parsed.peerDependencies,
+        private: parsed.private === true,
         engines: parsed.engines,
         packageManager: parsed.packageManager,
         name: parsed.name,
@@ -1076,15 +1103,12 @@ function collectPackageJsonsRecursive(rootDir: string, dirs: WorkspaceGlobCache[
 }
 
 export function inferProjectName(contexts: PackageContext[]): string {
+  // A package name is untrusted text that ends up in .ai/ and .charter/: only
+  // one that follows npm's grammar is used; otherwise the folder name, reduced.
+  // A root name that is not one means the folder name, not some other package's.
   const root = contexts.find((c) => c.source === 'package.json');
-  if (root?.name && root.name.trim().length > 0) {
-    return root.name.trim();
-  }
-  const firstNamed = contexts.find((c) => c.name && c.name.trim().length > 0);
-  if (firstNamed?.name) {
-    return firstNamed.name.trim();
-  }
-  return path.basename(process.cwd());
+  const named = root?.name ? root : contexts.find((c) => isNpmName(c.name));
+  return safeProjectName(named?.name, path.basename(process.cwd()));
 }
 
 function hasAny(set: Set<string>, candidates: string[]): boolean {
@@ -1113,7 +1137,8 @@ function hasAnyPath(paths: string[]): boolean {
 function checkMostlyMarkdown(): boolean {
   try {
     const entries = fs.readdirSync(process.cwd());
-    const visible = entries.filter(e => !e.startsWith('.'));
+    // Not what Charter writes: .ai/ and .charter/ start with a dot, the agent files are named.
+    const visible = entries.filter(e => !e.startsWith('.') && !AGENT_FILES.includes(e));
     const mdFiles = visible.filter(e => e.endsWith('.md'));
     return visible.length > 0 && mdFiles.length / visible.length >= 0.5;
   } catch {
@@ -1181,7 +1206,7 @@ function planManagedFile(targetPath: string, content: string, force: boolean): {
 }
 
 function isValidPreset(value: string | undefined): value is StackPreset {
-  return value === 'worker' || value === 'frontend' || value === 'backend' || value === 'fullstack' || value === 'docs' || value === 'rust-wasm';
+  return value === 'worker' || value === 'frontend' || value === 'backend' || value === 'fullstack' || value === 'docs' || value === 'rust-wasm' || value === 'minimal';
 }
 
 export function syncPackageManifest(
@@ -1214,7 +1239,7 @@ export function syncPackageManifest(
 
   try {
     const raw = fs.readFileSync(packageJsonPath, 'utf-8');
-    const parsed = JSON.parse(raw) as { scripts?: Record<string, string>; devDependencies?: Record<string, string> };
+    const parsed = JSON.parse(stripBom(raw)) as { scripts?: Record<string, string>; devDependencies?: Record<string, string> };
     const scripts = parsed.scripts || {};
     const devDependencies = parsed.devDependencies || {};
 
@@ -1283,7 +1308,8 @@ export function syncPackageManifest(
       if (syncDependencies) {
         parsed.devDependencies = devDependencies;
       }
-      fs.writeFileSync(packageJsonPath, JSON.stringify(parsed, null, 2) + '\n');
+      // In the file's own indentation, line endings and final newline: only the added keys change.
+      fs.writeFileSync(packageJsonPath, stringifyLike(raw, parsed));
     }
 
     return {

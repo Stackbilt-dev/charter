@@ -42,6 +42,7 @@ import type { ScaffoldMode } from './adf-scaffold-merge';
 import { aiDirLabel, gateReset, gitignoreReportLine, reportScaffoldRun, splitWritten, writeAdfScaffolds } from './adf-scaffold-write';
 import type { ResetConfirmation, ScaffoldSpec } from './adf-scaffold-write';
 
+import { MANIFEST_MINIMAL_SCAFFOLD } from './adf-named-scaffolds';
 // Re-export named-scaffold registry for programmatic consumers and tests.
 export {
   TYPED_DATA_ACCESS_SCAFFOLD,
@@ -230,6 +231,8 @@ export function manifestForPreset(preset?: string): string {
       return MANIFEST_BACKEND_SCAFFOLD;
     case 'rust-wasm':
       return MANIFEST_RUST_WASM_SCAFFOLD;
+    case 'minimal':
+      return MANIFEST_MINIMAL_SCAFFOLD;
     default:
       return MANIFEST_SCAFFOLD;
   }
@@ -352,6 +355,7 @@ function adfInitScaffolds(preset?: string): ScaffoldSpec[] {
   const modules = preset === 'docs' ? [s('content.adf', CONTENT_SCAFFOLD), s('decisions.adf', DECISIONS_SCAFFOLD), s('planning.adf', PLANNING_SCAFFOLD)]
     : preset === 'frontend' ? [s('frontend.adf', FRONTEND_SCAFFOLD)]
     : preset === 'backend' || preset === 'worker' ? [s('backend.adf', BACKEND_SCAFFOLD)]
+    : preset === 'minimal' ? []
     : [s('frontend.adf', FRONTEND_SCAFFOLD), s('backend.adf', BACKEND_SCAFFOLD)];
   return [s('manifest.adf', manifestForPreset(preset)), s('core.adf', CORE_SCAFFOLD), s('state.adf', STATE_SCAFFOLD), ...modules];
 }
@@ -863,7 +867,7 @@ function printHelp(): void {
   console.log('      --force: merge the template in (adds missing files, sections, modules); --reset-adf: replace, backed up to .ai/.backup/');
   console.log('      Scaffold .ai/ directory with manifest, core, and state modules.');
   console.log('      --module <name>: add a single module to an existing .ai/ (additive, no overwrite)');
-  console.log('      --preset <preset>: scaffold preset-aware modules (worker|frontend|backend|fullstack|docs|rust-wasm)');
+  console.log('      --preset <preset>: scaffold preset-aware modules (worker|frontend|backend|fullstack|docs|rust-wasm|minimal)');
   console.log('      --emit-pointers: also generate thin pointer files (CLAUDE.md, .cursorrules, AGENTS.md)');
   console.log('');
   console.log('    charter adf fmt <file> [--check] [--write] | charter adf fmt --explain');

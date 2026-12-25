@@ -368,7 +368,7 @@ wasm-bindgen = "0.2"
     expect(result.sources).toContain('Cargo.toml');
   });
 
-  it('returns HIGH confidence and backend preset for plain Rust (no wasm signals)', () => {
+  it('returns HIGH confidence and the neutral minimal preset for plain Rust (no wasm signals)', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-rust-plain-'));
     tempDirs.push(tmp);
     process.chdir(tmp);
@@ -388,11 +388,12 @@ clap = "4"
     const contexts = loadPackageContexts();
     const result = detectStack(contexts);
     expect(result.confidence).toBe('HIGH');
-    expect(result.suggestedPreset).toBe('backend');
+    // Not 'backend': a Rust CLI has no API, Node or DB module to trigger.
+    expect(result.suggestedPreset).toBe('minimal');
     expect(result.runtime).toContain('rust');
   });
 
-  it('still returns LOW confidence fullstack when no package.json and no Cargo.toml', () => {
+  it('returns LOW confidence and the neutral minimal preset when no package.json and no Cargo.toml', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-empty-'));
     tempDirs.push(tmp);
     process.chdir(tmp);
@@ -400,13 +401,14 @@ clap = "4"
     const contexts = loadPackageContexts();
     const result = detectStack(contexts);
     expect(result.confidence).toBe('LOW');
-    expect(result.suggestedPreset).toBe('fullstack');
+    expect(result.suggestedPreset).toBe('minimal');
+    expect(result.runtime).toEqual([]);
   });
 });
 
 describe('isValidPreset', () => {
   it('accepts all standard presets', () => {
-    for (const preset of ['worker', 'frontend', 'backend', 'fullstack', 'docs', 'rust-wasm']) {
+    for (const preset of ['worker', 'frontend', 'backend', 'fullstack', 'docs', 'rust-wasm', 'minimal']) {
       expect(StackPresetSchema.safeParse(preset).success).toBe(true);
     }
     expect(VALID_PRESETS).toContain('rust-wasm');

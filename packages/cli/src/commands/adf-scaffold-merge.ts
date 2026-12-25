@@ -267,7 +267,7 @@ function byKey(doc: AdfDocument): Map<string, AdfSection[]> {
  * it stands after the whole run, so content a later phase put back (populate,
  * orphan registration, the VENDORS carry-over) is not reported as lost.
  */
-export function computeLoss(oldText: string, newText: string, isManifest: boolean): LossEntry {
+export function computeLoss(oldText: string, newText: string, isManifest: boolean, starter?: string): LossEntry {
   const lost: LossEntry = { sectionsLost: [], itemsLost: [], metricsRows: [], entries: [], headerChanges: [], vendorsDropped: [], unparsed: false };
   let old: AdfDocument;
   try {
@@ -311,6 +311,12 @@ export function computeLoss(oldText: string, newText: string, isManifest: boolea
     }
     if (after.length === 0) {
       lost.sectionsLost.push(key);
+      // A section the new template no longer has at all: name what in it was the
+      // user's own, that is, not a line of Charter's starter template (`starter`).
+      const starterItems = starter === undefined ? undefined : starterSectionItems(starter, key);
+      if (starterItems) {
+        for (const item of new Set(sections.flatMap(itemsOf))) if (!starterItems.has(item)) lost.itemsLost.push({ section: key, item });
+      }
       continue;
     }
     if (key === 'METRICS' && oldRows.length > 0) continue;
@@ -342,6 +348,17 @@ export function computeLoss(oldText: string, newText: string, isManifest: boolea
     lost.vendorsDropped = [...new Set(vendors(old).filter(v => !kept.has(v)))];
   }
   return lost;
+}
+
+/** The items Charter's starter template has under `key`; undefined when it has no such section. */
+function starterSectionItems(starter: string, key: string): Set<string> | undefined {
+  try {
+    const sections = parseAdf(starter).sections.filter(s => s.key === key);
+    if (sections.length === 0) return undefined;
+    return new Set(sections.flatMap(itemsOf));
+  } catch {
+    return undefined;
+  }
 }
 
 function sectionSize(oldText: string, key: string): string {

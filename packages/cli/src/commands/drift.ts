@@ -11,6 +11,7 @@ import type { CLIOptions } from '../index';
 import { EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import { loadConfig, loadPatterns, getPatternCustomizationStatus } from '../config';
+import { isMinimalPatternFile } from './init';
 import { scanForDrift } from '@stackbilt/drift';
 import type { DriftReport, DriftViolation, Pattern } from '@stackbilt/types';
 
@@ -33,20 +34,32 @@ export async function driftCommand(options: CLIOptions, args: string[]): Promise
   }
 
   const patterns = loadPatterns(options.configPath);
-  if (patterns.length === 0) {
+  const securityPatterns = loadSecurityDenyPatterns(options.configPath);
+  // The minimal preset blesses nothing: drift has nothing to measure against, which is neither a pass nor a missing init.
+  const minimalFile = patterns.length === 0 && isMinimalPatternFile(options.configPath);
+  // That holds only when every pattern file was read: a file that failed to parse also leaves the list empty.
+  const minimal = minimalFile && patternFilesAllRead(options.configPath, securityPatterns.length);
+  // With nothing but security-deny patterns on the minimal preset, those are still scanned below.
+  if (patterns.length === 0 && !(minimal && securityPatterns.length > 0)) {
+    const unread = minimalFile && !minimal;
     if (options.format === 'json') {
       console.log(JSON.stringify({
         status: 'WARN',
-        summary: 'No patterns defined.',
+        summary: unread ? 'No patterns defined: a pattern file could not be read.' : minimal ? 'No patterns defined (minimal preset): nothing was checked.' : 'No patterns defined.',
         minScore: config.drift.minScore,
         thresholdPercent: Math.round(config.drift.minScore * 100),
         configPath: options.configPath,
       }, null, 2));
     } else {
       console.log('  No patterns defined in .charter/patterns/');
-      console.log('  Run: charter init to create example patterns.');
+      console.log(unread
+        ? '  A pattern file in .charter/patterns/ could not be read: drift checked nothing. Fix the file and run drift again.'
+        : minimal
+        ? '  This repository is on the minimal preset, which blesses no stack: drift checked nothing. Add the patterns your team has chosen to .charter/patterns/ to give it something to check.'
+        : '  Run: charter init to create example patterns.');
     }
-    return options.ciMode ? EXIT_CODE.POLICY_VIOLATION : EXIT_CODE.SUCCESS;
+    // --ci fails when the patterns are missing or unreadable, not when the minimal preset wrote none on purpose.
+    return options.ciMode && !minimal ? EXIT_CODE.POLICY_VIOLATION : EXIT_CODE.SUCCESS;
   }
 
   const scanPath = getFlag(args, '--path') || '.';
@@ -64,10 +77,10 @@ export async function driftCommand(options: CLIOptions, args: string[]): Promise
     } else {
       console.log('  No files matched the scan criteria.');
     }
+    // Also on the minimal preset: there are security-deny patterns here, and a gate that scanned nothing must not pass.
     return options.ciMode ? EXIT_CODE.POLICY_VIOLATION : EXIT_CODE.SUCCESS;
   }
 
-  const securityPatterns = loadSecurityDenyPatterns(options.configPath);
   const securityReport = securityPatterns.length > 0 ? scanForDrift(files, securityPatterns) : null;
   const securityViolations = (securityReport?.violations || []).map((violation) => ({
     ...violation,
@@ -90,6 +103,7 @@ export async function driftCommand(options: CLIOptions, args: string[]): Promise
   if (options.format === 'json') {
     console.log(JSON.stringify(output, null, 2));
   } else {
+    if (minimal) console.log('\n  Minimal preset: no stack patterns to check, only the security-deny patterns.');
     printReport(report, config.drift.minScore, patternsCustomized, securityViolations.length);
   }
 
@@ -146,6 +160,28 @@ function printReport(report: DriftReport, minScore: number, patternsCustomized: 
   }
 
   console.log('');
+}
+
+/**
+ * True when every .json file in the patterns folder parsed and holds no stack
+ * pattern, and security-deny.json gave as many patterns as it lists. Then an
+ * empty list is what the files say, not what a failed read left behind.
+ */
+function patternFilesAllRead(configPath: string, securityLoaded: number): boolean {
+  const dir = path.join(configPath, 'patterns');
+  try {
+    let stack = 0;
+    let security = 0;
+    for (const file of fs.readdirSync(dir).filter(f => f.endsWith('.json'))) {
+      const parsed = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf-8'));
+      const list: unknown[] | undefined = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.patterns) ? parsed.patterns : undefined;
+      if (file === 'security-deny.json') security += list?.length ?? 0;
+      else stack += list?.length ?? 1;
+    }
+    return stack === 0 && security === securityLoaded;
+  } catch {
+    return false;
+  }
 }
 
 function loadSecurityDenyPatterns(configPath: string): Pattern[] {

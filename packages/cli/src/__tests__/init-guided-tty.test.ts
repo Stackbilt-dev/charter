@@ -370,12 +370,12 @@ describe('promptYesNo', () => {
 });
 
 describe('help text', () => {
-  it('lists all six presets for init and setup', async () => {
+  it('lists every preset for init and setup', async () => {
     expect(await run(['--help'])).toBe(0);
     const help = out.join('\n');
-    const presets = '<worker|frontend|backend|fullstack|docs|rust-wasm>';
+    const presets = '<worker|frontend|backend|fullstack|docs|rust-wasm|minimal>';
     expect(help).toContain(`charter init [--preset ${presets}]`);
     expect(help).toContain(`charter setup [--ci github] [--preset ${presets}]`);
-    expect(help).toContain('Stack preset: worker, frontend, backend, fullstack, docs, rust-wasm');
+    expect(help).toContain('Stack preset: worker, frontend, backend, fullstack, docs, rust-wasm, minimal');
   });
 });

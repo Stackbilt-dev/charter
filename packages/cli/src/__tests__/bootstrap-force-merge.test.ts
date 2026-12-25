@@ -79,6 +79,7 @@ vi.mock('node:readline', async (importOriginal) => {
 });
 
 import { bootstrapCommand } from '../commands/bootstrap';
+import { bootstrapCoreScaffold } from '../commands/bootstrap-scaffolds';
 import { adfPopulateCommand } from '../commands/adf-populate';
 import { doctorCommand } from '../commands/doctor';
 import { parseAdf } from '@stackbilt/adf';
@@ -480,7 +481,7 @@ describe('--reset-adf', () => {
     setTty(true);
     promptAnswer = 'y';
     expect(await bootstrapCommand(TEXT, ['--reset-adf', ...BASE_ARGS])).toBe(0);
-    expect(read('.ai/core.adf')).toBe(CORE_SCAFFOLD);
+    expect(read('.ai/core.adf')).toBe(bootstrapCoreScaffold());
   });
 
   it('INV-4/6/11: backs up before replacing, gitignores the backups, and prints Replaced with the loss report', async () => {
@@ -494,7 +495,7 @@ describe('--reset-adf', () => {
       expect(read(`.ai/.backup/${b}`)).toBe(text);
     }
     expect(read('.ai/.backup/.gitignore')).toBe('*\n');
-    expect(read('.ai/core.adf')).toBe(CORE_SCAFFOLD);
+    expect(read('.ai/core.adf')).toBe(bootstrapCoreScaffold());
     expect(read('.ai/billing.adf')).toBe(BILLING);
 
     expect(out.some(l => /^ {2}Replaced \.ai\/manifest\.adf \(backup: \.ai\/\.backup\/manifest\.adf\.\S+\)$/.test(l))).toBe(true);
@@ -504,8 +505,12 @@ describe('--reset-adf', () => {
     // Compared with the final file: orphan registration re-added billing with its stem.
     expect(out).toContain('    reset entry: billing.adf (Triggers on: payments, stripe, invoice) -> (Triggers on: billing)');
     expect(out).toContain('Reset report (--reset-adf): what each replaced file no longer holds (the backup has it):');
-    expect(out).toContain('    changed METRICS entry_loc: 120 / 150 [lines] -> 0 / 500 [lines]');
+    // Nor a starter METRICS: the user's own limit is named as lost, not reset to a default nobody asked for.
+    expect(out).toContain('    lost METRICS item: entry_loc: 120 / 150 [lines]');
     expect(out).toContain('    lost CONSTRAINTS item: CUSTOM: all money math uses integer cents');
+    // Bootstrap's core.adf has no starter CONSTRAINTS: the section goes whole, and only the user's own line is named.
+    expect(out).toContain('    lost section CONSTRAINTS (4 items)');
+    expect(out.filter(l => l.startsWith('    lost CONSTRAINTS item: '))).toHaveLength(1);
     for (const f of ['manifest.adf', 'core.adf', 'state.adf', 'backend.adf']) expect(out).not.toContain(`  Created .ai/${f}`);
     // The dropped billing entry comes back by orphan registration, with its stem.
     expect(read('.ai/manifest.adf')).toContain('  - billing.adf (Triggers on: billing)');
@@ -536,7 +541,10 @@ describe('--reset-adf', () => {
     });
     const core = (init.details.scaffolds as ScaffoldOutcome[])[1];
     if (core.kind !== 'replaced') throw new Error(core.kind);
-    expect(core.lost.metricsRows).toEqual([{ key: 'entry_loc', before: '120 / 150 [lines]', after: '0 / 500 [lines]' }]);
+    // Bootstrap's core.adf has no starter METRICS: the user's limit is gone, not reset to a default.
+    expect(core.lost.metricsRows).toEqual([{ key: 'entry_loc', before: '120 / 150 [lines]', after: null }]);
+    expect(core.lost.itemsLost).toContainEqual({ section: 'METRICS', item: 'entry_loc: 120 / 150 [lines]' });
+    expect(core.lost.itemsLost).toContainEqual({ section: 'CONSTRAINTS', item: 'CUSTOM: all money math uses integer cents' });
   });
 
   it('INV-4: a file whose backup fails is not replaced (skipped{backup-failed})', async () => {
@@ -910,7 +918,7 @@ describe('populate normalizes generated values', () => {
       write('.ai/state.adf', STATE_SCAFFOLD);
       let results: Array<{ status: string }> = [];
       await adfPopulateCommand(TEXT, [], { mode: 'scaffold-only', embedded: true, report: r => { results = r; } });
-      expect(read('.ai/core.adf')).toContain(`  - project: demo-354 — ${normalizeValue(description)}\n`);
+      expect(read('.ai/core.adf')).toContain(`  - project: demo-354\n  - description: ${normalizeValue(description)}\n`);
       expect(results[0].status).toBe('populated');
     });
   }

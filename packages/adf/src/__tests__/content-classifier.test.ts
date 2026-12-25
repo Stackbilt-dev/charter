@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { classifyElement, buildMigrationPlan } from '../content-classifier';
 import type { TriggerMap } from '../content-classifier';
 import type { MarkdownElement, MarkdownSection } from '../markdown-parser';
+import { parseMarkdownSections } from '../markdown-parser';
 
 const triggerMap: TriggerMap = {
   'frontend.adf': ['react', 'css', 'ui'],
@@ -428,5 +429,145 @@ describe('routing trace headingKeyword (#239)', () => {
     ];
     const plan = buildMigrationPlan(sections);
     expect(plan.migrateItems[0].classification.routingTrace?.headingKeyword).toBe('ci');
+  });
+});
+
+// ============================================================================
+// The steps of a numbered list stay together, in order
+// ============================================================================
+
+describe('buildMigrationPlan — numbered steps stay together', () => {
+  const WORKFLOW = [
+    '## Translations',
+    '',
+    'Workflow for changing translations:',
+    '',
+    '1. Check out `l10n_master` and pull.',
+    '2. Edit the locale JSON files; keep placeholders intact.',
+    '3. Upload each edited language.',
+    '   - `--preserve-hierarchy` is required.',
+    '4. Sync back with `crowdin download`.',
+    '5. Check `git diff`: the edited files should match your edits exactly.',
+    '',
+  ].join('\n');
+
+  it('the parser keeps each step\'s number, apart from its text', () => {
+    const [section] = parseMarkdownSections(WORKFLOW);
+    const steps = section.elements.filter(e => e.ordinal !== undefined);
+    expect(steps.map(e => e.ordinal)).toEqual([1, 2, 3, 4, 5]);
+    expect(steps[0].content).toBe('Check out `l10n_master` and pull.');
+    expect(section.elements.find(e => e.content.includes('--preserve-hierarchy'))?.ordinal).toBeUndefined();
+  });
+
+  it('a step that says "should" is not moved to ADVISORY away from its list', () => {
+    const [section] = parseMarkdownSections(WORKFLOW);
+    // Classified alone, the last step is advisory and the first four are not.
+    const alone = section.elements.filter(e => e.ordinal !== undefined).map(e => classifyElement(e, section.heading).targetSection);
+    expect(new Set(alone).size).toBeGreaterThan(1);
+
+    const plan = buildMigrationPlan([section]);
+    const rules = plan.migrateItems.filter(i => i.element.type === 'rule');
+    expect(rules.map(i => i.element.ordinal ?? 'sub')).toEqual([1, 2, 3, 'sub', 4, 5]);
+    expect(new Set(rules.map(i => i.classification.targetSection)).size).toBe(1);
+    expect(new Set(rules.map(i => i.classification.targetModule)).size).toBe(1);
+    expect(rules[rules.length - 1].classification.reason).toContain('kept with its numbered list');
+  });
+
+  it('a must-step is never demoted: the list goes where it goes, load-bearing', () => {
+    const [section] = parseMarkdownSections('## Release\n\n1. You should update the changelog.\n2. You should tag the commit.\n3. NEVER publish from a dirty tree.\n');
+    const plan = buildMigrationPlan([section]);
+    expect(plan.migrateItems.map(i => i.classification.targetSection)).toEqual(['CONSTRAINTS', 'CONSTRAINTS', 'CONSTRAINTS']);
+    expect(plan.migrateItems.every(i => i.classification.weight === 'load-bearing')).toBe(true);
+  });
+
+  it('two lists under one heading are two procedures, and plain bullets are left as classified', () => {
+    const [section] = parseMarkdownSections('## Notes\n\n1. You should lint.\n2. You should test.\n\n1. ALWAYS sign tags.\n2. Push the tag.\n\n- Prefer small commits.\n');
+    const plan = buildMigrationPlan([section]);
+    expect(plan.migrateItems.map(i => i.classification.targetSection)).toEqual(['ADVISORY', 'ADVISORY', 'CONSTRAINTS', 'CONSTRAINTS', 'ADVISORY']);
+  });
+
+  it('a NEVER bullet under a step is never demoted, even when every step is advisory', () => {
+    const [section] = parseMarkdownSections('## Review\n\n1. Prefer small PRs.\n   - NEVER force-push to main\n2. You should ask for review.\n');
+    const plan = buildMigrationPlan([section]);
+    const never = plan.migrateItems.find(i => i.element.content.startsWith('NEVER'))!;
+    expect(never.classification).toMatchObject({ targetSection: 'CONSTRAINTS', weight: 'load-bearing' });
+    // And the list stays together, with it.
+    expect(new Set(plan.migrateItems.map(i => i.classification.targetSection))).toEqual(new Set(['CONSTRAINTS']));
+  });
+
+  it('a list numbered "1. 1. 1." is one list', () => {
+    const [section] = parseMarkdownSections('## Lazy\n\n1. First do A.\n1. Then you should do B.\n1. NEVER do C.\n');
+    const plan = buildMigrationPlan([section]);
+    expect(plan.migrateItems.map(i => i.classification.targetSection)).toEqual(['CONSTRAINTS', 'CONSTRAINTS', 'CONSTRAINTS']);
+    expect(plan.migrateItems.every(i => i.classification.weight === 'load-bearing')).toBe(true);
+  });
+
+  it('bullets under the last step stay with the list; a bullet at the list\'s own level does not', () => {
+    const [section] = parseMarkdownSections('## Review\n\n1. Prefer small PRs.\n2. You should ask for review.\n   - NEVER force-push to main\n   - You should rebase first.\n- Prefer short titles.\n');
+    expect(section.elements.map(e => e.indent ?? 0)).toEqual([0, 0, 3, 3, 0]);
+    const plan = buildMigrationPlan([section]);
+    const under = plan.migrateItems.slice(0, 4);
+    expect(under.map(i => i.classification.targetSection)).toEqual(['CONSTRAINTS', 'CONSTRAINTS', 'CONSTRAINTS', 'CONSTRAINTS']);
+    expect(under.every(i => i.classification.weight === 'load-bearing')).toBe(true);
+    expect(plan.migrateItems[4].classification).toMatchObject({ targetSection: 'ADVISORY', weight: 'advisory' });
+    expect(plan.migrateItems[4].classification.reason).not.toContain('kept with its numbered list');
+  });
+
+  describe('with a trigger map', () => {
+    // As bootstrap builds it for the backend preset: core.adf is loaded for every task, backend.adf on demand.
+    const triggers = { 'backend.adf': ['API', 'Node', 'DB'] };
+    const modules = (markdown: string) => {
+      const plan = buildMigrationPlan(parseMarkdownSections(markdown), undefined, triggers);
+      return plan.migrateItems.map(i => i.classification.targetModule);
+    };
+
+    it('a must that would be in core.adf alone keeps the list in core.adf, whatever the first step says', () => {
+      const md = '## Before a release\n\n1. Update the Node version in the readme\n2. Ask a teammate for review\n3. NEVER publish from a dirty tree\n4. Tag the commit\n';
+      const [section] = parseMarkdownSections(md);
+      // Alone, the first step goes to backend.adf and the must to core.adf.
+      expect(section.elements.map(e => classifyElement(e, section.heading, triggers).targetModule)).toEqual(['backend.adf', 'core.adf', 'core.adf', 'core.adf']);
+      expect(modules(md)).toEqual(['core.adf', 'core.adf', 'core.adf', 'core.adf']);
+    });
+
+    it('a must in a bullet under a step does the same', () => {
+      expect(modules('## Steps\n\n1. Bump the Node version.\n   - NEVER publish from a dirty tree\n2. Restart the API.\n3. Migrate the DB.\n'))
+        .toEqual(['core.adf', 'core.adf', 'core.adf', 'core.adf']);
+    });
+
+    it('without such a must the list goes where most steps go, and to core.adf on a tie', () => {
+      expect(modules('## Steps\n\n1. Bump the Node version.\n2. Restart the API.\n3. Tell the team.\n')).toEqual(['backend.adf', 'backend.adf', 'backend.adf']);
+      expect(modules('## Steps\n\n1. Tell the team.\n2. Bump the Node version.\n3. Restart the API.\n')).toEqual(['backend.adf', 'backend.adf', 'backend.adf']);
+      expect(modules('## Steps\n\n1. Bump the Node version.\n2. Tell the team.\n')).toEqual(['core.adf', 'core.adf']);
+    });
+
+    it('the bullets after a list do not take its must out of core.adf', () => {
+      // The list has no must and goes to backend.adf; the NEVER bullet under the same heading is in core.adf alone.
+      expect(modules('## Steps\n\n1. Update the Node version.\n2. Restart the API.\n3. Tell the team.\n\n- NEVER publish from a dirty tree\n- Keep notes short\n'))
+        .toEqual(['core.adf', 'core.adf', 'core.adf', 'core.adf', 'core.adf']);
+      // The list has the must and is in core.adf; three bullets after it are backend.adf alone.
+      expect(modules('## Steps\n\n1. Tell the team.\n2. NEVER publish from a dirty tree\n\n- Restart the API\n- Check the Node version\n- Check the DB\n'))
+        .toEqual(['core.adf', 'core.adf', 'core.adf', 'core.adf', 'core.adf']);
+    });
+
+    it('a heading without a list: a must in core.adf keeps its siblings there; without one the majority decides, as before', () => {
+      expect(modules('## Notes\n\n- NEVER publish from a dirty tree\n- Restart the API\n- Check the Node version\n- Check the DB\n')).toEqual(['core.adf', 'core.adf', 'core.adf', 'core.adf']);
+      expect(modules('## Notes\n\n- Keep notes short\n- Restart the API\n- Check the Node version\n- Check the DB\n')).toEqual(['backend.adf', 'backend.adf', 'backend.adf', 'backend.adf']);
+      // A must that is on demand alone does not pull the heading to core.adf.
+      expect(modules('## Notes\n\n- NEVER restart the API by hand\n- Check the Node version\n- Keep notes short\n')).toEqual(['backend.adf', 'backend.adf', 'backend.adf']);
+    });
+
+    it('a must that is on demand alone goes with the list', () => {
+      expect(modules('## Steps\n\n1. NEVER restart the API by hand.\n2. Tell the team.\n3. Tag the commit.\n')).toEqual(['core.adf', 'core.adf', 'core.adf']);
+    });
+  });
+
+  it('two lists that both start at 1, with prose or a bullet between them, stay two lists', () => {
+    for (const between of ['Some prose in between.', '- an unrelated bullet']) {
+      const [section] = parseMarkdownSections(`## Two\n\n1. Prefer small PRs.\n\n${between}\n\n1. NEVER force-push to main.\n`);
+      const plan = buildMigrationPlan([section]);
+      const first = plan.migrateItems.find(i => i.element.content.startsWith('Prefer'))!;
+      expect(first.classification.weight, between).not.toBe('load-bearing');
+      expect(first.classification.reason, between).not.toContain('kept with its numbered list');
+    }
   });
 });

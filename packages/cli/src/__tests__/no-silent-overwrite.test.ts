@@ -90,6 +90,7 @@ import {
   STATE_SCAFFOLD,
 } from '../commands/adf';
 import { bootstrapCommand } from '../commands/bootstrap';
+import { bootstrapCoreScaffold } from '../commands/bootstrap-scaffolds';
 import { initCommand } from '../commands/init';
 import { setupCommand } from '../commands/setup';
 
@@ -881,7 +882,7 @@ describe('warnings always reach the output', () => {
     expect(step.status).toBe('pass');
     expect(step.details.backupGitignore).toBe('failed');
     expect(step.warnings.some((w: string) => w.includes('Could not write .ai/.backup/.gitignore'))).toBe(true);
-    expect(read('.ai/core.adf')).toBe(CORE_SCAFFOLD);
+    expect(read('.ai/core.adf')).toBe(bootstrapCoreScaffold());
   });
 });
 
@@ -903,7 +904,7 @@ describe('--reset-adf with nothing to replace needs no confirmation', () => {
     expect(await bootstrapCommand(JSON_OPTS, ['--reset-adf', ...BOOT])).toBe(0);
     const r = JSON.parse(out.join('\n'));
     expect(r.resetAdf).toEqual({ kind: 'nothing-to-replace' });
-    expect(read('.ai/core.adf')).toBe(CORE_SCAFFOLD);
+    expect(read('.ai/core.adf')).toBe(bootstrapCoreScaffold());
     expect(fs.existsSync('.ai/.backup')).toBe(false);
   });
 
@@ -1019,6 +1020,6 @@ describe('--reset-adf: whitespace-only differences and an absent .ai/', () => {
     expect(await bootstrapCommand(TEXT, ['--reset-adf', ...BOOT])).toBe(0);
     for (const [f, t] of Object.entries(HAND)) expect(read(f)).toBe(t);
     expect(fs.existsSync('.charter/.backup')).toBe(false);
-    expect(read('.ai/core.adf')).toBe(CORE_SCAFFOLD);
+    expect(read('.ai/core.adf')).toBe(bootstrapCoreScaffold());
   });
 });

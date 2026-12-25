@@ -246,8 +246,9 @@ describe('adf populate — ESM extension constraint (#294)', () => {
 // #371: a CONSTRAINTS section the user edited is left alone
 // ============================================================================
 
-const CF_RULE = 'No Node.js-specific APIs in Worker handlers; use CF-native APIs (fetch, KV, D1, R2)';
-const ESM_FULL = 'Use .js extensions for all ESM imports (never .ts in import paths)';
+// Every constraint populate writes names its source in the repository.
+const CF_RULE = 'No Node.js-specific APIs in Worker handlers; use CF-native APIs (fetch, KV, D1, R2) (source: wrangler.toml)';
+const ESM_FULL = 'Use .js extensions for all ESM imports (never .ts in import paths) (source: package.json "type": "module")';
 const SECRETS_DEFAULT = '  - Never commit secrets or credentials\n';
 const CORE = path.join('.ai', 'core.adf');
 

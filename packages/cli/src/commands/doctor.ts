@@ -17,6 +17,7 @@ import { parseAdf, parseManifest, stripCharterSentinels, evaluateLocBudgets, mat
 import type { LocBudgetRule } from '@stackbilt/adf';
 import { isGitRepo, runGit } from '../git-helpers';
 import { CHARTER_OWNED_MARKERS } from './adf';
+import { isMinimalPatternFile } from './init';
 import { TARGET_FILENAMES } from '@stackbilt/adf';
 import type { CompileTarget } from '@stackbilt/adf';
 import { countExtractable } from './adf-tidy';
@@ -707,11 +708,15 @@ export async function doctorCommand(options: CLIOptions, args: string[] = []): P
     }
 
     const patterns = loadPatterns(options.configPath);
+    // The minimal preset blesses nothing on purpose: an empty list there is the file as written.
+    const noneByDesign = patterns.length === 0 && isMinimalPatternFile(options.configPath);
     checks.push({
       name: 'patterns',
-      status: patterns.length > 0 ? 'PASS' : 'WARN',
+      status: patterns.length > 0 || noneByDesign ? 'PASS' : 'WARN',
       details: patterns.length > 0
         ? `${patterns.length} pattern(s) loaded.`
+        : noneByDesign
+        ? 'No patterns yet (minimal preset): add the ones your team has chosen to .charter/patterns/.'
         : 'No patterns found in .charter/patterns/*.json.',
     });
 
