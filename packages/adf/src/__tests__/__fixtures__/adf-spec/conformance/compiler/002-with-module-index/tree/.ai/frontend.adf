@@ -1,0 +1,7 @@
+ADF: 0.1
+
+ROLE: Frontend rules
+
+CONSTRAINTS:
+- No server-side imports in client bundles
+- CSS via design token API only

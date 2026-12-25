@@ -1,0 +1,4 @@
+{
+  "description": "Text above the first section header: a Markdown title, and a header that is not read because its key is in lower case. None of it is in the AST. unread.json lists the 1-based lines that a tool MUST warn about.",
+  "spec": "§1.2"
+}

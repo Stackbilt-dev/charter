@@ -1,0 +1,4 @@
+{
+  "description": "Manifest with only DEFAULT_LOAD and no ON_DEMAND. Empty keyword set. Result is exactly the default modules in declaration order.",
+  "spec": "§3 steps 1–5"
+}

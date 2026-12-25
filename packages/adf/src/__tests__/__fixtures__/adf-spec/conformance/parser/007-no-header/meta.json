@@ -1,0 +1,4 @@
+{
+  "description": "A version line, then Markdown text in which no line reads as a section header. The AST has no sections, so the whole text is lost. unread.json lists the 1-based lines that a tool MUST warn about.",
+  "spec": "§1.2"
+}

@@ -1,0 +1,4 @@
+ROLE: Graceful degradation test
+
+CONSTRAINTS:
+- Works without version line

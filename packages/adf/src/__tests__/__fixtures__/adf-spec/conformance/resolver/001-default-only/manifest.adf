@@ -1,0 +1,7 @@
+ADF: 0.1
+
+ROLE: Simple project
+
+DEFAULT_LOAD:
+  - core.adf
+  - state.adf

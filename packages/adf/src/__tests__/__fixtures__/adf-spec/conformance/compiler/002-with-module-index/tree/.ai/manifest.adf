@@ -1,0 +1,10 @@
+ADF: 0.1
+
+ROLE: Full-stack project
+
+DEFAULT_LOAD:
+  - core.adf
+
+ON_DEMAND:
+  - frontend.adf (Triggers on: react, css, component)
+  - security.adf (Triggers on: auth, token, secret)
