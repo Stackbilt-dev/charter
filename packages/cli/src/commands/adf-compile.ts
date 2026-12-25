@@ -29,6 +29,8 @@ import {
   codeFenceMask,
   compileAdf,
   COMPILE_TARGETS,
+  parseAdf,
+  parseManifest,
   TARGET_FILENAMES,
   stripCharterSentinels,
 } from '@stackbilt/adf';
@@ -36,6 +38,7 @@ import type { CompileTarget } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
+import { unreadWarnings, warnLines } from './adf-unread-warnings';
 import {
   CHARTER_OWNED_MARKERS,
   POINTER_CLAUDE_MD,
@@ -181,6 +184,9 @@ export function adfCompileCommand(options: CLIOptions, args: string[]): number {
   // File reader (real FS)
   const readFile = (p: string): string => fs.readFileSync(p, 'utf-8');
 
+  // On stderr in every mode, so stdout stays the compiled file or the JSON
+  for (const line of warnLines(unreadCompiled(aiDir, manifestPath))) console.error(line);
+
   if (checkMode) {
     return runCheckMode(options, targets, targetOrAll === 'all', aiDir, displayAiDir, readFile);
   }
@@ -200,6 +206,17 @@ export function adfCompileCommand(options: CLIOptions, args: string[]): number {
     );
   }
   return runStdoutMode(options, targets[0], aiDir, displayAiDir, readFile);
+}
+
+/** Warnings about the text that compiled files leave out (#552): of the manifest and the DEFAULT_LOAD modules. */
+function unreadCompiled(aiDir: string, manifestPath: string): string[] {
+  let modules: string[] = [];
+  try {
+    modules = parseManifest(parseAdf(fs.readFileSync(manifestPath, 'utf-8'))).defaultLoad;
+  } catch {
+    // Compiling reports a manifest it can't use
+  }
+  return unreadWarnings(aiDir, modules, 'It is not in the compiled files');
 }
 
 // ============================================================================

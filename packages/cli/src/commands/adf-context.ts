@@ -22,6 +22,7 @@ import { recordAdfResolutionEvent } from '../telemetry';
 import { fileRoutingKeywords, resolvePathTokenRoot } from './adf-path-tokens';
 import { preflightAnswer, splitFiles } from './adf-preflight';
 import type { Preflight } from './adf-preflight';
+import { unreadWarnings, warnLines } from './adf-unread-warnings';
 
 // Moved to the leaf module adf-path-tokens.ts (breaks the
 // index -> serve -> project-context -> adf-context -> index cycle); re-exported
@@ -70,6 +71,9 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
 
   const resolvedModules = resolveModules(manifest, dedupKeywords);
   const candidateModules = manifest.onDemand.map(m => m.path);
+  // Text the answer leaves out, or gives without its section (#552); absent when there is none
+  const unreadText = unreadWarnings(aiDir, resolvedModules);
+  const unreadField = unreadText.length > 0 ? { unreadText } : {};
 
   if (bundle) {
     // Full bundle output. bundleModules already joins aiDir onto each module
@@ -95,6 +99,7 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
         triggerMatches: result.triggerMatches,
         content: formatAdf(result.mergedDocument),
         ...filesFields(aiDir, manifest, result.resolvedModules, files, cwd, root),
+        ...unreadField,
       }, null, 2));
     } else {
       if (filesFlag) {
@@ -102,6 +107,7 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
         // for `--bundle > context.adf` pipelines.
         for (const line of preflightAnswer(aiDir, manifest, result.resolvedModules, files, cwd, root).lines) console.error(line);
       }
+      for (const line of warnLines(unreadText)) console.error(line);
       console.log(formatAdf(result.mergedDocument));
     }
   } else {
@@ -121,15 +127,19 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
         resolvedModules,
         triggerMatches,
         ...filesFields(aiDir, manifest, resolvedModules, files, cwd, root),
+        ...unreadField,
       }, null, 2));
     } else {
+      const warnings = warnLines(unreadText);
       if (filesFlag) {
         // Preflight answer (#447): what binds the file, before the module detail.
         const answer = preflightAnswer(aiDir, manifest, resolvedModules, files, cwd, root);
-        for (const line of answer.lines) console.log(line);
+        for (const line of [...answer.lines, ...warnings]) console.log(line);
         // One short answer only when the task loads nothing either (#460).
         if (!answer.binds && answer.preflight.taskModules.length === 0) return EXIT_CODE.SUCCESS;
         console.log('');
+      } else {
+        for (const line of warnings) console.log(line);
       }
       console.log(`  Keywords: ${dedupKeywords.join(', ')}`);
       console.log(`  Resolved modules:`);

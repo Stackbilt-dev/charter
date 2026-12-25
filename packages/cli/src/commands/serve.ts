@@ -44,6 +44,7 @@ import { detectTsconfigAliases } from './blast';
 import { getSessionId, recordAdfResolutionEvent } from '../telemetry';
 import { refreshBeforeEachCall } from '../network-link-guard';
 import { assertKeepsText } from './adf-unread';
+import { LIMITS_NOT_CHECKED, unreadWarnings, warnLines } from './adf-unread-warnings';
 
 // ============================================================================
 // Constants
@@ -203,10 +204,10 @@ export function registerTools(server: McpServer, aiDir: string, options: CLIOpti
         const constraints = doc.sections
           .filter(s => s.key === 'CONSTRAINTS' && s.content.type === 'list')
           .flatMap(s => s.content.type === 'list' ? s.content.items : []);
-        if (constraints.length === 0) {
-          return { content: [{ type: 'text' as const, text: 'No CONSTRAINTS found in core.adf.' }] };
-        }
-        return { content: [{ type: 'text' as const, text: constraints.map(c => `- ${c}`).join('\n') }] };
+        const text = constraints.length === 0 ? 'No CONSTRAINTS found in core.adf.' : constraints.map(c => `- ${c}`).join('\n');
+        // A header that is not read hides its constraints (#552)
+        const unread = warnLines(unreadWarnings(aiDir, ['core.adf'])).join('\n');
+        return { content: [text, ...(unread ? [unread] : [])].map(t => ({ type: 'text' as const, text: t })) };
       } catch (err) {
         return { content: [{ type: 'text' as const, text: `Error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
       }
@@ -221,10 +222,14 @@ export function registerTools(server: McpServer, aiDir: string, options: CLIOpti
     async () => {
       try {
         // Measured live, as `adf evidence --auto-measure` does (#441).
-        const state = computeProjectState(aiDir, loadManifest(aiDir));
+        const manifest = loadManifest(aiDir);
+        const state = computeProjectState(aiDir, manifest);
+        // "All constraints pass" says nothing about a limit that was not read (#552)
+        const unreadText = unreadWarnings(aiDir, [...manifest.defaultLoad, ...manifest.onDemand.map(m => m.path)], LIMITS_NOT_CHECKED, LIMITS_NOT_CHECKED);
+        const text = [formatProjectState(state), ...warnLines(unreadText)].join('\n');
         return {
-          content: [{ type: 'text' as const, text: formatProjectState(state) }],
-          structuredContent: { ...state },
+          content: [{ type: 'text' as const, text }],
+          structuredContent: { ...state, ...(unreadText.length > 0 ? { unreadText } : {}) },
         };
       } catch (err) {
         return { content: [{ type: 'text' as const, text: `Error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };

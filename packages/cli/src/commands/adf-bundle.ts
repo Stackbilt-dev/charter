@@ -17,6 +17,7 @@ import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag, tokenizeTask } from '../flags';
 import { recordAdfResolutionEvent } from '../telemetry';
+import { unreadWarnings, warnLines } from './adf-unread-warnings';
 
 export function adfBundle(options: CLIOptions, args: string[]): number {
   const task = getFlag(args, '--task');
@@ -73,6 +74,8 @@ export function adfBundle(options: CLIOptions, args: string[]): number {
       tokenEstimate: result.tokenEstimate,
     });
 
+    const unreadText = unreadWarnings(aiDir, result.resolvedModules);
+
     if (options.format === 'json') {
       const jsonOut: Record<string, unknown> = {
         task,
@@ -87,6 +90,9 @@ export function adfBundle(options: CLIOptions, args: string[]): number {
       };
       if (missingModules.length > 0) {
         jsonOut.missingModules = missingModules;
+      }
+      if (unreadText.length > 0) {
+        jsonOut.unreadText = unreadText;
       }
       if (result.unmatchedModules.length > 0) {
         jsonOut.unmatchedModules = result.unmatchedModules;
@@ -111,6 +117,7 @@ export function adfBundle(options: CLIOptions, args: string[]): number {
           console.log(`    [warn] ${missing.module} (${missing.reason})`);
         }
       }
+      for (const line of warnLines(unreadText)) console.log(line);
       console.log(`  Token estimate: ~${result.tokenEstimate}`);
       if (result.tokenBudget !== null) {
         const pct = result.tokenUtilization !== null

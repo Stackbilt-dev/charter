@@ -23,7 +23,8 @@ export interface UnreadLine {
   suggestion?: string;
 }
 
-const KNOWN_KEYS = new Set([...CANONICAL_KEY_ORDER, ...Object.keys(STANDARD_DECORATIONS)]);
+// METRICS has no decoration and no place in the canonical order, but Charter does read it
+const KNOWN_KEYS = new Set([...CANONICAL_KEY_ORDER, ...Object.keys(STANDARD_DECORATIONS), 'METRICS']);
 
 /** A header is short: up to its colon, or to the end of the line without one. This also bounds the patterns below. */
 const MAX_HEAD = 120;
