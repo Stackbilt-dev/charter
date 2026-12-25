@@ -184,16 +184,19 @@ export function buildPreflight(
   // One `git ls-files` for the contract tests and for the rules that name a file.
   const repoFiles = listRepoFiles(root);
   const parts = computePreflightParts(root, files, labels, cwd, project, repoFiles);
-  const named = readPathRulesWithin(path.resolve(cwd, aiDir), manifest, files.map((f, i) => {
+  const named = readPathRulesWithin(path.resolve(cwd, aiDir), manifest, files.flatMap((f, i) => {
     const asked = relativizeFilePath(f, root, cwd, project);
-    // Where the disk ignores case, `src/A.ts` opens `src/a.ts`: read the rules for the name on disk,
-    // which is how the contract, the tests and the ceilings find the file. Only the case may differ.
+    // Where the disk ignores case, `src/A.ts` opens `src/a.ts`: the rules are read for the name on disk
+    // too, which is how the contract, the tests and the ceilings find the file. Only the case may differ.
+    // The name as asked stays: after a case-only rename it is the one git and the rules still have.
     const real = canonicalRepoFile(f, root, cwd, project);
     const onDisk = real === null ? null : path.relative(root, real).split(path.sep).join('/');
-    const rel = asked !== null && onDisk !== null && onDisk.toLowerCase() === asked.toLowerCase() ? onDisk : asked;
-    const fromProject = rel === null ? '' : path.relative(project, path.join(root, rel)).split(path.sep).join('/');
-    const projectRel = fromProject === '' || fromProject === rel || fromProject.startsWith('..') || path.isAbsolute(fromProject) ? null : fromProject;
-    return { rel, projectRel, label: labels[i] };
+    const spellings = asked !== null && onDisk !== null && onDisk !== asked && onDisk.toLowerCase() === asked.toLowerCase() ? [asked, onDisk] : [asked];
+    return spellings.map((rel) => {
+      const fromProject = rel === null ? '' : path.relative(project, path.join(root, rel)).split(path.sep).join('/');
+      const projectRel = fromProject === '' || fromProject === rel || fromProject.startsWith('..') || path.isAbsolute(fromProject) ? null : fromProject;
+      return { rel, projectRel, label: labels[i] };
+    });
   }), root, repoFiles);
   const pathRules = named.rules;
   // Modules the files' own path keywords trigger; the rest came from the task.
@@ -275,9 +278,10 @@ const PAD = '           ';
  * none. A rule in `shown` (`shownKey`) is already printed, word for word, as
  * a rule that names the file, and is left out. Only the same text in the same
  * section counts. A section the parser keeps as one block of text (a wrapped
- * item, `path: note` rows) is one entry here and several rules: the ones
- * already printed are left out and each of the others gets its own line, so
- * that none goes missing. A block with none printed stays as it is.
+ * item, `path: note` rows) is one entry here and, when `rulesIn` can take it
+ * apart, several rules: the ones already printed are left out and each of
+ * the others gets its own line, so that none goes missing. A block with none
+ * printed, and one that cannot be taken apart, stays as it is.
  */
 function moduleLines(mod: string, p: Preflight, suffix: string, shown: ReadonlySet<string> = new Set()): string[] {
   const bad = p.unreadable.find(u => u.module === mod);
@@ -352,11 +356,13 @@ export function formatPreflight(
   const many = files.length > 1;
   // Rules that name the file come first: they are about this file, not its kind.
   const named = pathRuleLines(p, files.length);
-  const shown = new Set(p.pathRules.map(shownKey));
   const binds = named.concat(onDemandModules(manifest, resolvedModules).filter(m => !p.taskModules.includes(m)).flatMap((mod) => {
     const owners = attribution?.get(mod);
     // No suffix when the module applies to every file: the list would be noise.
     const forWhom = !many || !owners || owners.length === 0 || owners.length === files.length ? '' : ` for ${owners.join(', ')}`;
+    // The module's copy of a rule is left out only when the rule that names a file is printed for every file the module is for.
+    const forFiles = owners && owners.length > 0 ? owners : files;
+    const shown = new Set(p.pathRules.filter(r => forFiles.every(f => r.for.includes(f))).map(shownKey));
     return moduleLines(mod, p, forWhom, shown);
   }));
   if (binds.length === 0) binds.push('no on-demand module (default modules only)');

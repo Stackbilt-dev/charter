@@ -121,12 +121,20 @@ describe('a name that one file has binds only that file', () => {
 describe('underscores that belong to a name stay', () => {
   it('keeps them in backticks, and around a path that has more of them', () => {
     expect(pathMentions('Never edit `__tests__/__snapshots__`')).toEqual(['__tests__/__snapshots__']);
-    expect(pathMentions('Never edit __tests__/__snapshots__')).toEqual(['__tests__/__snapshots__']);
+    // Outside backticks they may be emphasis too: both readings, the name as written first.
+    expect(pathMentions('Never edit __tests__/__snapshots__')).toEqual(['__tests__/__snapshots__', 'tests__/__snapshots']);
     expect(pathMentions('Never edit "__mocks__/__data__/"')).toEqual(['__mocks__/__data__/']);
     expect(pathMentions('Never edit `_gen_/a.ts_`')).toEqual(['_gen_/a.ts_']);
     expect(pathMentions('Never edit `*src/a.ts*`')).toEqual(['*src/a.ts*']);
     // Emphasis outside backticks is still taken off.
     expect(pathMentions('Keep __src/a.ts__ and _src/b.ts_ and **`src/c.ts`**')).toEqual(['src/c.ts', 'src/a.ts', 'src/b.ts']);
+  });
+
+  it('still reads italics around a path with an underscore in it', () => {
+    expect(pathMentions('Never edit _src/my_file.ts_')).toEqual(['_src/my_file.ts_', 'src/my_file.ts']);
+    expect(pathMentions('Never edit __src/my__file.ts__')).toContain('src/my__file.ts');
+    project({ '.ai/core.adf': coreRule('Never edit _src/my_file.ts_'), 'src/my_file.ts': '' });
+    expect(runText(['--files', 'src/my_file.ts'])[0]).toBe('Binds:     core.adf → "Never edit _src/my_file.ts_"  (.ai/core.adf:3, names src/my_file.ts)');
   });
 
   it('binds a snapshot folder named in backticks', () => {
@@ -148,6 +156,16 @@ describe('the file is read by its name on disk', () => {
   it.runIf(!foldsCase)('keeps src/A.ts and src/a.ts apart where the disk does', () => {
     project({ '.ai/core.adf': coreRule('Never edit src/a.ts'), 'src/a.ts': '' });
     expect(runText(['--files', 'src/A.ts'])[0]).toMatch(/^Nothing binds src\/A\.ts/);
+  });
+
+  it.runIf(foldsCase)('keeps the name as asked too: after a case-only rename git and the rules still have it', () => {
+    project({ '.ai/core.adf': `ADF: 0.1\nCONSTRAINTS [load-bearing]:\n  - Never edit src/a.ts\n  - Keep src/A.ts small\n`, 'src/A.ts': '' });
+    const rules = runJson(['--files', 'src/a.ts']).pathRules as PathRule[];
+    // Each rule once, and the file once in `for`, though it was read in two spellings.
+    expect(rules.map(r => [r.rule, r.names, r.for])).toEqual([
+      ['Never edit src/a.ts', 'src/a.ts', ['src/a.ts']],
+      ['Keep src/A.ts small', 'src/A.ts', ['src/a.ts']],
+    ]);
   });
 
   it('still binds a file that is not on disk by the path as asked', () => {
@@ -220,6 +238,61 @@ describe('a rule is printed once', () => {
     expect(lines.filter(l => l.includes('"Never edit src/cmd/run.ts by hand"'))).toHaveLength(1);
     expect(lines).toHaveLength(3);
     expect((runJson(['--files', 'src/cmd/run.ts']).pathRules as PathRule[])).toHaveLength(3);
+  });
+});
+
+describe('a rule that names one of several files', () => {
+  const rule = 'Every command must be registered in src/cmd/run.ts';
+  const files = { '.ai/cmd.adf': cmd('CONSTRAINTS [load-bearing]:', `  - ${rule}`, '  - Never log'), 'src/cmd/run.ts': '', 'src/cmd/other.ts': '' };
+  const binds = (asked: string): string[] => runText(['--files', asked]).filter(l => l.includes(' → "'));
+
+  it('stays listed as the module\'s rule for the files it does not name', () => {
+    project(files);
+    expect(binds('src/cmd/other.ts,src/cmd/run.ts').map(l => l.slice(11))).toEqual([
+      `cmd.adf → "${rule}"  (.ai/cmd.adf:3, names src/cmd/run.ts) for src/cmd/run.ts`,
+      `cmd.adf → "${rule}"  (.ai/cmd.adf:3)`,
+      'cmd.adf → "Never log"  (.ai/cmd.adf:4)',
+    ]);
+  });
+
+  it('is printed once when it names every file the module is for', () => {
+    project({ ...files, '.ai/cmd.adf': cmd('CONSTRAINTS [load-bearing]:', '  - Keep `src/cmd/` small', '  - Never log'), 'docs/a.md': '' });
+    expect(binds('src/cmd/other.ts,src/cmd/run.ts').map(l => l.slice(11))).toEqual([
+      'cmd.adf → "Keep `src/cmd/` small"  (.ai/cmd.adf:3, names src/cmd/)',
+      'cmd.adf → "Never log"  (.ai/cmd.adf:4)',
+    ]);
+    // A file the module is not for does not bring the module's copy back.
+    expect(binds('src/cmd/other.ts,src/cmd/run.ts,docs/a.md').filter(l => l.includes('Keep `src/cmd/` small'))).toHaveLength(1);
+  });
+});
+
+describe('a block of text that is not a list stays whole', () => {
+  const setup = (...lines: string[]): void => {
+    project({ '.ai/cmd.adf': cmd(...lines), 'src/cmd/run.ts': '', 'src/cmd/other.ts': '' });
+  };
+
+  it('does not cut prose that wraps at the margin into rules', () => {
+    setup('CONSTRAINTS [load-bearing]:', '  Never edit src/cmd/run.ts unless', '  the release manager agrees', '  Never log');
+    expect(bindsLines('src/cmd/run.ts')).toEqual(['cmd.adf → "Never edit src/cmd/run.ts unless the release manager agrees Never log"  (.ai/cmd.adf:3, names src/cmd/run.ts)']);
+    const other = bindsLines('src/cmd/other.ts');
+    expect(other).toHaveLength(1);
+    expect(other[0]).toMatch(/^cmd\.adf → "Never edit src\/cmd\/run\.ts unless\s+the release manager agrees\s+Never log"/);
+  });
+
+  it('does not print the marks of a code fence as rules', () => {
+    setup('CONSTRAINTS [load-bearing]:', '  - Never edit src/cmd/run.ts', '  ```', '  pnpm x', '  ```', '  - Never log');
+    expect(bindsLines('src/cmd/run.ts')).toEqual(['cmd.adf → "- Never edit src/cmd/run.ts ``` pnpm x ``` - Never log"  (.ai/cmd.adf:3, names src/cmd/run.ts)']);
+  });
+
+  it('keeps the header line\'s text with prose below it, and apart from bullets below it', () => {
+    setup('CONSTRAINTS [load-bearing]: Header rule', '  Never edit src/cmd/run.ts', '  Never log');
+    expect(bindsLines('src/cmd/run.ts')).toEqual(['cmd.adf → "Header rule Never edit src/cmd/run.ts Never log"  (.ai/cmd.adf:2, names src/cmd/run.ts)']);
+    setup('CONSTRAINTS [load-bearing]: Header rule', '  - Never edit src/cmd/run.ts because', '    the sync owns it', '  - Never log');
+    expect(bindsLines('src/cmd/run.ts')).toEqual([
+      'cmd.adf → "Never edit src/cmd/run.ts because the sync owns it"  (.ai/cmd.adf:3, names src/cmd/run.ts)',
+      'cmd.adf → "Header rule"  (.ai/cmd.adf:2)',
+      'cmd.adf → "Never log"  (.ai/cmd.adf:2)',
+    ]);
   });
 });
 

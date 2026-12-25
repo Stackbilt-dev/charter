@@ -34,7 +34,7 @@
  * rule does not name `src/Parser.ts`, also on Windows, where both open the
  * same file. Folding case would bind two files that differ only in case on
  * Linux to each other's rules. The file asked about is another matter: the
- * caller gives it by its name on disk (adf-preflight.ts).
+ * caller gives it as asked and by its name on disk (adf-preflight.ts).
  *
  * Pure text matching against the repo's file list. No network.
  */
@@ -119,17 +119,22 @@ export function quotedSpacedPaths(text: string): string[] {
  * map entry's key). Markdown emphasis around a path (`**src/a.ts**`) and one
  * bracket of `[see src/f.ts]` are taken off; `src/a.ts,src/b.ts` is two paths.
  * A backtick span is taken as written: `__tests__/__snapshots__` keeps its
- * underscores, as it does outside backticks.
+ * underscores. Outside backticks, underscores around a path that has more of
+ * them may be its own or emphasis (`_src/my_file.ts_`): both readings count.
  */
 export function pathMentions(text: string): string[] {
   const out = new Set<string>();
   const add = (raw: string, code = false): void => {
-    let t = raw;
     // `**src/a.ts**`, `*src/a.ts*`, `_src/a.ts_`: emphasis, not a glob or a name with underscores around it.
-    // Not in backticks, where nothing is emphasis, and not `__tests__/__snapshots__`: the underscores are the names' own.
-    const emphasis = code ? null : /^(\*\*|__|\*|_)(.+)\1$/.exec(t);
-    const own = emphasis !== null && emphasis[1].startsWith('_') && emphasis[2].includes(emphasis[1]);
-    if (emphasis && !own && /[A-Za-z0-9]/.test(emphasis[2])) t = emphasis[2];
+    // Not in backticks, where nothing is emphasis.
+    const emphasis = code ? null : /^(\*\*|__|\*|_)(.+)\1$/.exec(raw);
+    if (emphasis === null || !/[A-Za-z0-9]/.test(emphasis[2])) return one(raw);
+    // `__tests__/__snapshots__` or `_src/my_file.ts_`: the underscores may be the names' own, so it is read both ways.
+    if (emphasis[1].startsWith('_') && emphasis[2].includes(emphasis[1])) one(raw);
+    one(emphasis[2]);
+  };
+  const one = (spelling: string): void => {
+    let t = spelling;
     // `[src/f.ts]` is a Markdown link's text, and `src/f.ts]` the end of `[see src/f.ts]`: not names with brackets in them.
     if (/^\[[^[\]]+\]$/.test(t)) t = t.slice(1, -1);
     else if (t.endsWith(']') && !t.includes('[')) t = t.slice(0, -1);
@@ -395,23 +400,35 @@ export interface RuleItem {
  * A section's rules, each whole. The text on the header line
  * (`CONSTRAINTS: only for releases`) is a rule too. A wrapped list item, a
  * list broken by a code fence and `path: note` rows make the parser keep the
- * section as one block of text: there, a line that starts at the margin
- * starts a rule, and an indented line continues the one above.
+ * section as one block of text: see `rulesIn` for how it is taken apart.
  */
 function ruleItems(section: AdfSection): RuleItem[] {
   return [...(section.inline ? [section.inline] : []), ...sectionItems(section)].flatMap(rulesIn);
 }
 
-/** The rules in one item of a section: one, or each rule of a section kept as one block of text. */
+/** A line that starts a rule of its own in a block of text: a bullet, or a `key: note` row. */
+const RULE_START = /^(?:[-*]\s+\S|\S+:\s)/;
+
+/**
+ * The rules in one item of a section: one, or each rule of a section kept as
+ * one block of text. A block is taken apart only when every line at the
+ * margin, after the first (which may be the header line's text), is a bullet
+ * or a `key: note` row. Any other block (prose wrapped at the margin, a list
+ * with a code fence in it) is one rule, whole: where its rules start and end
+ * is not known.
+ */
 export function rulesIn(block: string): RuleItem[] {
+  const lines = block.split('\n').filter(l => l.trim() !== '');
+  if (!lines.slice(1).every(l => /^\s/.test(l) || RULE_START.test(l))) {
+    return [{ text: lines.map(l => l.trim()).join(' '), first: lines[0].trim() }];
+  }
   const out: RuleItem[] = [];
   let current: string[] | undefined;
   const flush = (): void => {
     if (current) out.push({ text: current.join(' '), first: current[0] });
     current = undefined;
   };
-  for (const line of block.split('\n')) {
-    if (line.trim() === '') continue;
+  for (const line of lines) {
     if (/^\s/.test(line) && current) current.push(line.trim());
     else {
       flush();
@@ -442,6 +459,7 @@ function locateItems(lines: string[], index: Array<{ line: number; key: string }
 
 const KIND_ORDER: Record<PathMentionKind, number> = { file: 0, name: 1, glob: 2, folder: 3 };
 
+/** One spelling of a requested file. A file given in two spellings (as asked, as on disk) is two inputs with one label. */
 export interface PathRuleInput {
   /** Repo-relative path, `/` separators; null when the file is outside the repo. */
   rel: string | null;
@@ -530,7 +548,8 @@ export function readPathRulesWithin(
             }
           }
           if (mine === undefined) continue;
-          owners.push(f.label);
+          // One label per file: a file may be given in two spellings.
+          if (!owners.includes(f.label)) owners.push(f.label);
           if (best === undefined || KIND_ORDER[mine.kind] < KIND_ORDER[best.kind]) best = mine;
         }
         if (best === undefined) return;
