@@ -268,6 +268,10 @@ describe('the no-setup answer', () => {
     const first = out.stdout.split('\n')[0];
     expect(first).toBe(`No rules are written here (no .ai/manifest.adf), and git could not read this folder (${GIT_MISSING}), so there is no history to answer from. From the files here:`);
     expect(first).not.toContain('not in a git repository');
+    // The Fresh line and the JSON give the same reason, and do not say "not a git work tree".
+    expect(out.stdout).toContain(`Fresh:     unknown (${GIT_MISSING})`);
+    const json = JSON.parse(cli(root, ['adf', 'context', '--files', 'lib/a.py', '--format', 'json'], env).stdout) as { fresh: { available: boolean; reason?: string } };
+    expect(json.fresh).toMatchObject({ available: false, reason: GIT_MISSING });
   });
 
   it('says what git said when it refuses the repository', () => {
@@ -275,9 +279,12 @@ describe('the no-setup answer', () => {
     commit(root, ['lib/a.py', 'tests/test_a.py']);
     // A config git cannot parse: every git call fails, as it does for a repository owned by someone else.
     fs.appendFileSync(path.join(root, '.git', 'config'), '\n[broken\n');
-    const first = cli(root, ['adf', 'context', '--files', 'lib/a.py']).stdout.split('\n')[0];
+    const text = cli(root, ['adf', 'context', '--files', 'lib/a.py']).stdout;
+    const first = text.split('\n')[0];
     expect(first).toMatch(/^No rules are written here \(no \.ai\/manifest\.adf\), and git could not read this folder \(git log failed: fatal: bad config line \d+ in file /);
     expect(first).not.toContain('not in a git repository');
+    expect(text).toMatch(/^Fresh: {5}unknown \(git log failed: fatal: bad config line \d+ in file /m);
+    expect(text).not.toContain('not a git work tree');
   });
 
   it('still says so outside a git repository', () => {
@@ -285,6 +292,8 @@ describe('the no-setup answer', () => {
     write(dir, 'a.py', 'x = 1\n');
     const first = cli(dir, ['adf', 'context', '--files', 'a.py'], { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(dir) }).stdout.split('\n')[0];
     expect(first).toContain('this folder is not in a git repository');
+    const out = cli(dir, ['adf', 'context', '--files', 'a.py', '--format', 'json'], { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(dir) }).stdout;
+    expect((JSON.parse(out) as { fresh: Record<string, unknown> }).fresh).not.toHaveProperty('reason');
   });
 
   it('is not given for an .ai/ folder that has no manifest: exit 2, as before', () => {

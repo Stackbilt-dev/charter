@@ -16,7 +16,6 @@ import type { Preflight } from './adf-preflight';
 import { formatPreflightParts } from './adf-preflight-parts';
 import { resolvePathTokenRoot } from './adf-path-tokens';
 import { listRepoFiles } from './contract-pins';
-import { NOT_A_WORK_TREE, readHistoryLog } from './file-history';
 import { shownPath } from './shell-quote';
 
 /** The first line of the text answer. */
@@ -59,9 +58,9 @@ export function noSetupAnswer(aiDir: string, files: string[], cwd: string = proc
     const more = rulesElsewhere.length > 1 ? ` (also in ${rulesElsewhere.slice(1).map(shownPath).join(', ')})` : '';
     head = `No .ai/manifest.adf here, but ${shownPath(dir)}/manifest.adf exists${more}: its rules are not read. Pass --ai-dir ${shownPath(dir)} from the repository root to read them. From the git history and tests:`;
   } else if (!preflight.fresh.available) {
-    // Why git gave nothing: not a repository, no git program, or a repository git refuses to read (one more git call, here only).
-    const why = readHistoryLog(root, '.').unknown;
-    const what = why === null || why === NOT_A_WORK_TREE ? 'this folder is not in a git repository' : `git could not read this folder (${why})`;
+    // Why git gave nothing: not a repository, or (`fresh.reason`) no git program or a repository git refuses to read.
+    const why = preflight.fresh.reason;
+    const what = why === undefined ? 'this folder is not in a git repository' : `git could not read this folder (${why})`;
     head = `No rules are written here (no .ai/manifest.adf), and ${what}, so there is no history to answer from. From the files here:`;
   }
   const lines = [head];

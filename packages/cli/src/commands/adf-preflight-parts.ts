@@ -14,7 +14,7 @@ import type { FileCeiling } from './adf-ceilings';
 import { canonicalRepoFile, fromMsysPath } from './adf-path-tokens';
 import { CONTRACT_GUIDANCE, detectContractPins, listRepoFiles, summarizeContractPins } from './contract-pins';
 import type { ContractPin, PinnedState } from './contract-pins';
-import { historyBudget, togetherText } from './file-history';
+import { historyBudget, NOT_A_WORK_TREE, readHistoryLog, togetherText } from './file-history';
 import type { FileHistory } from './file-history';
 import { fileEvidence } from './first-test-answer';
 import { readGitFingerprint } from './git-fingerprint';
@@ -38,8 +38,10 @@ export interface PreflightContract {
 }
 
 export interface PreflightFresh {
-  /** False outside a git work tree; every other field is then empty. */
+  /** False outside a git work tree, and when git cannot read it; every other field is then empty. */
   available: boolean;
+  /** Only when `available` is false inside what may be a repository: why git gave nothing (git missing, or git's own error). */
+  reason?: string;
   /** Full HEAD SHA; null before the first commit or when unavailable. */
   head: string | null;
   /** Branch name, or 'HEAD' when detached. */
@@ -149,12 +151,17 @@ export function computePreflightParts(
   // `root` is already git's top level (or a non-repo dir, where status fails).
   const fp = readGitFingerprint(root, { root });
   const dirty = new Set(fp.dirtyFiles);
+  // Not available is not always "no repository": git may be missing, or refuse this one. One more git
+  // call, and only when no file's history read has already said that there is no repository.
+  const noRepository = testsByFile.some(ft => ft.history.reason === NOT_A_WORK_TREE);
+  const why = fp.available || noRepository ? null : readHistoryLog(root, '.').unknown;
   return {
     contract: { pinned: summary.pinned, by: summary.by, surfaces: summary.surfaces, guidance: summary.guidance, files: pins },
     tests,
     testsUnknown,
     fresh: {
       available: fp.available,
+      ...(why !== null && why !== NOT_A_WORK_TREE ? { reason: why } : {}),
       head: fp.head,
       branch: fp.branch,
       dirty: fp.dirty,
@@ -261,7 +268,7 @@ export function knownRunFirstLines(parts: PreflightParts): string[] {
 }
 
 function freshLine(fresh: PreflightFresh, many: boolean): string {
-  if (!fresh.available) return 'unknown (not a git work tree)';
+  if (!fresh.available) return `unknown (${fresh.reason ?? NOT_A_WORK_TREE})`;
   const head = fresh.head ? `HEAD ${fresh.head.slice(0, 7)}` : 'no commits yet';
   const on = fresh.branch === 'HEAD' ? ' (detached)' : fresh.branch ? ` on ${fresh.branch}` : '';
   let tree = 'tree clean';
