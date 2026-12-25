@@ -1,0 +1,4 @@
+{
+  "description": "Module with multiple triggers; 'jwt' matches one of them. Per §3 step 3, once any trigger matches the module is added and remaining triggers are NOT checked — the module appears exactly once in the result.",
+  "spec": "§3 step 3"
+}

@@ -1,0 +1,7 @@
+ADF: 0.1
+
+🎯 ROLE: Frontend module
+
+⚠️ CONSTRAINTS [load-bearing]:
+- No server-side imports in client bundles
+- CSS-in-JS only via the design token API

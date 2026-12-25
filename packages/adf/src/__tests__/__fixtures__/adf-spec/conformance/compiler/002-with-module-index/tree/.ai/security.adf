@@ -1,0 +1,7 @@
+ADF: 0.1
+
+ROLE: Security rules
+
+CONSTRAINTS [load-bearing]:
+- Tokens stored in httpOnly cookies only
+- No secrets in environment variables exposed to the client

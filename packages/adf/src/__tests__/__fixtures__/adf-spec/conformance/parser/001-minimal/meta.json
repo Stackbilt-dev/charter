@@ -1,0 +1,4 @@
+{
+  "description": "Minimal valid document: version line + single text section with inline value only.",
+  "spec": "§1.1, §1.2, §1.3"
+}

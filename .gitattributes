@@ -16,3 +16,7 @@
 *.gz binary
 *.woff binary
 *.woff2 binary
+
+# The ADF spec's fixtures stay byte for byte as the spec stores them:
+# scripts/check-spec-fixtures.mjs compares their hashes
+packages/adf/src/__tests__/__fixtures__/adf-spec/conformance/** -text

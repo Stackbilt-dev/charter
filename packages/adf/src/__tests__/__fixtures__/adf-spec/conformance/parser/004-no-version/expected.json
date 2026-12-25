@@ -1,0 +1,23 @@
+{
+  "version": null,
+  "sections": [
+    {
+      "key": "ROLE",
+      "emoji": null,
+      "weight": null,
+      "inline": "Graceful degradation test",
+      "type": "text",
+      "body": ""
+    },
+    {
+      "key": "CONSTRAINTS",
+      "emoji": null,
+      "weight": null,
+      "inline": null,
+      "type": "list",
+      "body": [
+        "Works without version line"
+      ]
+    }
+  ]
+}
