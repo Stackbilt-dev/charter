@@ -63,13 +63,20 @@ export const COMMIT_LOG_MIN_SHARE = 0.9;
 
 /** Config text without its comments (block, `//` and `#` lines): a preset that is commented out is not in force. */
 function withoutComments(text: string): string {
-  // Split at each `/*`; what stands before the first `*/` in a part is the comment. A regex is quadratic on unclosed ones.
-  return text
-    .split('/*')
-    .map((part, i) => (i === 0 ? part : part.includes('*/') ? part.slice(part.indexOf('*/') + 2) : ''))
-    .join('')
+  // A scan, since a regex is quadratic on many unclosed `/*`. An unclosed one is no comment: `'packages/*'` is a glob.
+  let code = '';
+  let at = 0;
+  for (;;) {
+    const open = text.indexOf('/*', at);
+    const close = open === -1 ? -1 : text.indexOf('*/', open + 2);
+    if (close === -1) break;
+    code += text.slice(at, open);
+    at = close + 2;
+  }
+  return (code + text.slice(at))
     .split(/\r?\n/)
-    .map((line) => line.replace(/^\s*#.*$/, '').replace(/(^|[^:"'])\/\/.*$/, '$1'))
+    // `[^]`, not `.`: a dot stops at U+2028, and the search then starts again at every `//`.
+    .map((line) => line.replace(/^\s*#[^]*$/, '').replace(/(^|[^:"'])\/\/[^]*$/, '$1'))
     .join('\n');
 }
 

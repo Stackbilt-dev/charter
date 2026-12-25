@@ -358,6 +358,15 @@ describe('sourced rules', () => {
     expect(conventionalCommitsSource()).toBe('package.json "commitlint" extends the conventional preset');
     write('commitlint.config.js', "module.exports = { extends: ['@commitlint/config-conventional'] }; // see https://commitlint.js.org\n");
     expect(conventionalCommitsSource()).toBe('commitlint.config.js extends the conventional preset');
+    // The `/*` of a glob is not a comment, and many comment openers do not stall the search (54 s for 200 KB).
+    write('commitlint.config.js', "const scopes = globSync('packages/*');\nmodule.exports = { extends: ['@commitlint/config-conventional'] };\n");
+    expect(conventionalCommitsSource()).toBe('commitlint.config.js extends the conventional preset');
+    const started = Date.now();
+    for (const opener of ['//', '/* ']) {
+      write('commitlint.config.js', `${opener.repeat(200_000)}\u2028x`);
+      conventionalCommitsSource();
+    }
+    expect(Date.now() - started).toBeLessThan(4_000);
   });
 
   it.each([
