@@ -1,0 +1,8 @@
+ADF: 0.1
+
+# Deploy rules
+
+## Constraints
+
+- NEVER deploy on Friday
+- Deploys need an approval

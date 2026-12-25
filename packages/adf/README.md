@@ -173,7 +173,9 @@ The lines `parseAdf` does not read as their author probably meant: `dropped` one
 
 ### `parseSpecAst(input: string): SpecDocument`
 
-Parses a document as `parseAdf` does, and returns it in the shape of the [ADF spec](https://github.com/adf-spec/adf)'s `conformance/schema.json`: `version` is `null` without a version line, `emoji` is the decoration as written, and `inline` holds the text on the header line, apart from the `body`. Of a map key that is there twice, `body` has the last value. Use it to exchange parsed documents with other ADF tools. The other functions here take the `AdfDocument` of `parseAdf`.
+Parses a document as `parseAdf` does, and returns it in the shape of the [ADF spec](https://github.com/adf-spec/adf)'s `conformance/schema.json`: `version` is `null` without a version line that is read as one, `emoji` is the decoration as written, and `inline` holds the text on the header line, apart from the `body`. Of a map key that is there twice, `body` has the last value. Use it to exchange parsed documents with other ADF tools. The other functions here take the `AdfDocument` of `parseAdf`.
+
+A byte order mark before the version line: `parseAdf` does not read that line as a version, drops it and takes `0.1`. So behind a mark, `ADF: 0.1` gives `version: "0.1"`, the same as without the mark, and `findUnreadLines` does not report the line. Any other version behind a mark, such as `ADF: 9`, gives `version: null` and no error, since nothing read it, and `findUnreadLines` reports the line as `dropped`. Without the mark, that version throws.
 
 Charter's tests run the spec's parser, resolver and compiler fixtures against this package.
 

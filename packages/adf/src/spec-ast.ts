@@ -10,7 +10,7 @@ import { SECTION_HEADER_RE, VERSION_RE, normalizeInput, parseAdf } from './parse
 import type { AdfMetricEntry, AdfSection } from './types';
 
 export interface SpecDocument {
-  /** The declared version, or null without a version line. */
+  /** The declared version, or null without a version line that is read as one. */
   version: string | null;
   sections: SpecSection[];
 }
@@ -36,7 +36,11 @@ export type SpecSection = SpecSectionHeader & (
 export function parseSpecAst(input: string): SpecDocument {
   const { version, sections } = parseAdf(input);
   const lines = normalizeInput(input);
-  const declared = VERSION_RE.test(lines[0]);
+  // parseAdf does not read a version line behind a byte order mark: it drops the line and takes 0.1. So the
+  // document declares a version only when that is 0.1, as for findUnreadLines, which does not report such a line.
+  const first = lines[0].replace(/^\uFEFF/, '');
+  const marked = first !== lines[0];
+  const declared = marked ? VERSION_RE.exec(first)?.[1].trim() === '0.1' : VERSION_RE.test(first);
   // parseAdf starts a section at each of these lines, and nowhere else
   const headers = lines.slice(declared ? 1 : 0).filter(line => SECTION_HEADER_RE.test(line));
   return {

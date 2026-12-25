@@ -27,7 +27,7 @@
           "type": "string"
         },
         "emoji": {
-          "description": "Decoration codepoint, or null. Presentational only — parsers MUST NOT assign semantic meaning (§1.2).",
+          "description": "Decoration, or null: one emoji codepoint that may be followed by U+FE0F, kept as written. Presentational only — parsers MUST NOT assign semantic meaning (§1.2).",
           "oneOf": [{ "type": "string" }, { "type": "null" }]
         },
         "weight": {
