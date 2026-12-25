@@ -386,6 +386,8 @@ describe('tests named by their folder, and imports that name the compiled file',
     expect(looksLikeTestSource("const a = 'it\\'s';\ntest('x', () => {});\n")).toBe(true);
     expect(looksLikeTestSource("const re = /don't/;\ndescribe('x', () => {});\n")).toBe(true);
     expect(withoutStringText('a("x\\"y", `p\nq`) // z')).toBe('a("", `\n`) // z');
+    // A backtick that nothing closes (one in a regex) does not hide the rest of the file.
+    expect(looksLikeTestSource("const re = /`/;\ntest('x', () => {});\n")).toBe(true);
   });
 
   it('gives a folder-named test no command when no package.json names a runner, and says why', () => {

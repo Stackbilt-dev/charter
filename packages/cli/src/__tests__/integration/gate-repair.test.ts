@@ -490,6 +490,13 @@ describe('adf evidence repair block (built CLI)', () => {
     expect(other?.firstTest).toEqual({ file: 'src/app.test.ts', command: null, reason: 'references a (2)' });
     const pnpm = json(repo({ ...files, 'pnpm-lock.yaml': '', 'package.json': '{"devDependencies":{"vitest":"^4"}}' }), '--auto-measure').gateRepair?.items[0];
     expect(pnpm?.firstTest?.command).toBe('pnpm exec vitest run src/app.test.ts');
+    // A test whose runner is installed in a package below the root: no command from the root, and where to run it.
+    const nested = repo({
+      'pnpm-lock.yaml': '', 'package.json': '{"devDependencies":{"vitest":"^4"}}', 'pkg/package.json': '{"devDependencies":{"jest":"^29"}}',
+      'pkg/src/app.ts': files['src/app.ts'], 'pkg/src/app.test.ts': files['src/app.test.ts'],
+    }, { metrics: ['APP_LOC: pkg/src/app.ts'] });
+    expect(json(nested, '--auto-measure').gateRepair?.items[0]?.firstTest).toEqual({ file: 'pkg/src/app.test.ts', command: null, reason: 'references a (2)', commandDir: 'pkg' });
+    expect(evidence(nested, '--auto-measure').stdout).toMatch(/Run first: {3}pkg\/src\/app\.test\.ts \(references a \(2\); run it from pkg, whose package\.json has its test runner\)/);
     const none = json(repo({ 'src/app.ts': body(5) }), '--auto-measure').gateRepair?.items[0];
     expect(none?.firstTest).toBeNull();
     expect(none?.firstTestUnknown).toContain('evidence ran out');

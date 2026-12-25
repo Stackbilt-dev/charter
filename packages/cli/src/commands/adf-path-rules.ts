@@ -64,35 +64,77 @@ export interface PathRule {
 
 /** What a path may be made of. `[ ]` stay in, for names such as `app/[id]/page.tsx`. */
 const TOKEN_RUN = /[A-Za-z0-9_@.*?{},[\]~+/\\-]+/g;
-/** What may stand right before a path, and right after it: space, a quote, a bracket around it, sentence punctuation. */
-const BEFORE = /[\s("'<[]/;
-const AFTER = /[\s)"'>\];:!]/;
+/**
+ * What may stand right before a path, and right after it: space, a quote
+ * (straight or curly), a bracket around it, sentence punctuation, a dash.
+ */
+const BEFORE = /[\s("'<[,;\u2018\u201C\u2013\u2014]/;
+const AFTER = /[\s)"'>\];:!\u2019\u201D\u2013\u2014]/;
 const MAX_MENTION = 256;
+/** Text in backticks or double quotes (straight or curly), on one line. */
+const QUOTED = /`([^`\n]+)`|"([^"\n]+)"|\u201C([^\u201D\n]+)\u201D/g;
+
+function cleanPath(raw: string): string | null {
+  let t = raw.replace(/\\/g, '/').replace(/^\.\//, '');
+  // Sentence punctuation after a path is not part of it; a trailing `/` is.
+  t = t.replace(/[.,;:!?]+$/, '');
+  if (t === '' || t.length > MAX_MENTION || t.startsWith('/') || t.startsWith('~') || t.startsWith('../') || t.includes('//')) return null;
+  // A path has a folder or an extension in it; a plain word is not one.
+  if (!/[A-Za-z0-9]/.test(t) || !/[/.]/.test(t)) return null;
+  return t;
+}
+
+/**
+ * Paths with a space in them, which a rule can only write in backticks or
+ * double quotes (`my pkg/s.ts`). Such a span names a file only by its whole
+ * path: a part of it (`pkg/s.ts`) is not what the rule wrote, and most such
+ * spans are commands.
+ */
+export function quotedSpacedPaths(text: string): string[] {
+  const out = new Set<string>();
+  for (const m of text.matchAll(QUOTED)) {
+    const span = (m[1] ?? m[2] ?? m[3]).trim();
+    const t = /\s/.test(span) ? cleanPath(span) : null;
+    if (t !== null) out.add(t);
+  }
+  return [...out];
+}
 
 /**
  * Path-like tokens of a rule's text: backtick spans without spaces, and bare
  * tokens. A bare token counts only when it stands on its own: a piece of a
  * longer word cut at a character no path here has (`packages/<pkg>/test`,
- * `https://host/x`, `C:\x`, `$DIR/x`) is not the path the rule wrote. A `:`
- * after a path is punctuation (`src/d.ts: generated`, a map entry's key).
+ * `https://host/x`, `C:\x`, `$DIR/x`) is not the path the rule wrote, and
+ * nor is a piece of a quoted text with spaces (`"my dir/a.ts"` is not
+ * `dir/a.ts`). A `:` after a path is punctuation (`src/d.ts: generated`, a
+ * map entry's key). Markdown emphasis around a path (`**src/a.ts**`) and one
+ * bracket of `[see src/f.ts]` are taken off; `src/a.ts,src/b.ts` is two paths.
  */
 export function pathMentions(text: string): string[] {
   const out = new Set<string>();
   const add = (raw: string): void => {
-    let t = raw.replace(/\\/g, '/').replace(/^\.\//, '');
-    // `[src/f.ts]`: the text of a Markdown link, not a name with brackets in it.
+    let t = raw;
+    // `**src/a.ts**`, `*src/a.ts*`, `_src/a.ts_`: emphasis, not a glob or a name with underscores around it.
+    const emphasis = /^(\*\*|__|\*|_)(.+)\1$/.exec(t);
+    if (emphasis && /[A-Za-z0-9]/.test(emphasis[2])) t = emphasis[2];
+    // `[src/f.ts]` is a Markdown link's text, and `src/f.ts]` the end of `[see src/f.ts]`: not names with brackets in them.
     if (/^\[[^[\]]+\]$/.test(t)) t = t.slice(1, -1);
-    // Sentence punctuation after a path is not part of it; a trailing `/` is.
-    t = t.replace(/[.,;:!?]+$/, '');
-    if (t === '' || t.length > MAX_MENTION || t.startsWith('/') || t.startsWith('~') || t.startsWith('../') || t.includes('//')) return;
-    // A path has a folder or an extension in it; a plain word is not one.
-    if (!/[A-Za-z0-9]/.test(t) || !/[/.]/.test(t)) return;
-    out.add(t);
+    else if (t.endsWith(']') && !t.includes('[')) t = t.slice(0, -1);
+    else if (t.startsWith('[') && !t.includes(']')) t = t.slice(1);
+    // A comma outside braces separates two paths.
+    const parts = t.includes(',') && !t.includes('{') ? t.split(',') : [t];
+    for (const part of parts) {
+      const clean = cleanPath(part);
+      if (clean !== null) out.add(clean);
+    }
   };
   const rest = text
-    .replace(/`([^`\n]+)`/g, (_all, span: string) => {
-      if (!/\s/.test(span.trim())) add(span.trim());
-      return ' ';
+    .replace(QUOTED, (_all, tick?: string, straight?: string, curly?: string) => {
+      const span = (tick ?? straight ?? curly ?? '').trim();
+      // Quoted text with a space is one thing (a command, or a path with a space): its words are not paths.
+      if (/\s/.test(span)) return ' ';
+      if (tick !== undefined) add(span);
+      return tick !== undefined ? ' ' : ` ${span} `;
     })
     // `[text](target)`: two mentions, not one word.
     .replace(/\]\(/g, '] (');
@@ -132,12 +174,13 @@ function expandBraces(glob: string): string[] | null {
 }
 
 /** One path segment against one pattern segment (`*`, `?`, literals): two pointers, back to the last `*` on a miss. */
-function segmentMatches(pattern: string, name: string): boolean {
+function segmentMatches(pattern: string, name: string, work: GlobWork): boolean {
   let p = 0;
   let n = 0;
   let star = -1;
   let mark = 0;
   while (n < name.length) {
+    work.left--;
     if (p < pattern.length && (pattern[p] === '?' || pattern[p] === name[n])) {
       p++;
       n++;
@@ -154,7 +197,8 @@ function segmentMatches(pattern: string, name: string): boolean {
 }
 
 /** Pattern segments against path segments; a `**` segment takes any number of folders, also none. */
-function segmentsMatch(pattern: string[], segments: string[]): boolean {
+function segmentsMatch(pattern: string[], segments: string[], work: GlobWork): boolean {
+  work.left -= pattern.length;
   // reach[j]: the pattern so far can end after `j` path segments. One row per pattern segment.
   let reach = new Array<boolean>(segments.length + 1).fill(false);
   reach[0] = true;
@@ -168,7 +212,7 @@ function segmentsMatch(pattern: string[], segments: string[]): boolean {
       }
     } else {
       for (let j = 0; j < segments.length; j++) {
-        if (reach[j] && segmentMatches(pat, segments[j])) next[j + 1] = true;
+        if (reach[j] && segmentMatches(pat, segments[j], work)) next[j + 1] = true;
       }
     }
     reach = next;
@@ -176,9 +220,22 @@ function segmentsMatch(pattern: string[], segments: string[]): boolean {
   return reach[segments.length];
 }
 
+/**
+ * How much matching the globs of one answer may still do, in steps (about one
+ * per character compared). Matching one path is cheap; counting how much of
+ * a large repository a glob matches is not, and a module can hold hundreds
+ * of globs.
+ */
+export interface GlobWork {
+  left: number;
+}
+
+/** Steps for one answer: about a second at worst, and far more than the rules of a real `.ai/` need. */
+export const GLOB_WORK_LIMIT = 50_000_000;
+
 export interface Glob {
-  /** True when the glob matches the whole of `rel` (`/` separators). */
-  matches(rel: string): boolean;
+  /** True when the glob matches the whole of `rel` (`/` separators). `work`, when given, is charged for the steps. */
+  matches(rel: string, work?: GlobWork): boolean;
   /**
    * True when the glob says where and not what: its last segment is only
    * wildcards (`src/**`, `docs/*`), so it names a folder's contents.
@@ -204,9 +261,9 @@ export function compileGlob(glob: string): Glob | null {
   const patterns = alternatives.map(a => a.split('/').map(seg => (seg === '**' ? seg : seg.replace(/\*{2,}/g, '*'))));
   const wild = (seg: string): boolean => /^[*?]+$/.test(seg);
   return {
-    matches: (rel) => {
+    matches: (rel, work = { left: Infinity }) => {
       const segments = rel.split('/');
-      return patterns.some(p => segmentsMatch(p, segments));
+      return patterns.some(p => segmentsMatch(p, segments, work));
     },
     folderLike: patterns.some(p => wild(p[p.length - 1])),
     rooted: patterns.every(p => p[0] !== '' && !/[*?]/.test(p[0])),
@@ -219,16 +276,24 @@ export interface RepoFiles {
   endingWith(tail: string): number;
   /** The share (0 to 1) of the repo's files under `folder`, which ends with `/`. */
   share(folder: string): number;
-  /** The share (0 to 1) of the repo's files that `glob` (as written, the cache key) matches. */
-  shareMatching(glob: string, matches: (rel: string) => boolean): number;
+  /**
+   * The share (0 to 1) of the repo's files that `glob` (as written, the cache
+   * key) matches; null when the answer's glob work ran out before it was
+   * counted. Such a glob is then listed in `unchecked`.
+   */
+  shareMatching(glob: string, matches: Glob['matches']): number | null;
+  /** Globs that match an asked file but whose share of the repository could not be counted. */
+  unchecked: string[];
 }
 
 /** A folder with a larger share of the repo's files than this is layout, not a place a rule is about. */
 export const FOLDER_SHARE_LIMIT = 0.25;
 
-export function repoFileIndex(files: readonly string[]): RepoFiles {
+export function repoFileIndex(files: readonly string[], work: GlobWork = { left: GLOB_WORK_LIMIT }): RepoFiles {
   const counts = new Map<string, number>();
+  const unchecked: string[] = [];
   return {
+    unchecked,
     endingWith(tail) {
       let n = counts.get(tail);
       if (n === undefined) {
@@ -250,7 +315,15 @@ export function repoFileIndex(files: readonly string[]): RepoFiles {
       const key = `glob\0${glob}`;
       let n = counts.get(key);
       if (n === undefined) {
-        n = files.filter(matches).length;
+        n = 0;
+        for (const f of files) {
+          if (work.left <= 0) break;
+          if (matches(f, work)) n++;
+        }
+        if (work.left <= 0) {
+          if (!unchecked.includes(glob)) unchecked.push(glob);
+          return null;
+        }
         counts.set(key, n);
       }
       return files.length === 0 ? 0 : n / files.length;
@@ -273,7 +346,8 @@ export function mentionNames(mention: string, rel: string, repo: RepoFiles, fold
     // load-bearing section.
     if (glob === null || !glob.rooted || !glob.matches(rel)) return null;
     if (glob.folderLike && !folders) return null;
-    return repo.shareMatching(written, glob.matches) <= FOLDER_SHARE_LIMIT ? 'glob' : null;
+    const share = repo.shareMatching(written, glob.matches);
+    return share !== null && share <= FOLDER_SHARE_LIMIT ? 'glob' : null;
   }
   // A root file named without a folder (`package.json`) is that file only when no other file shares the name.
   if (mention === rel) return mention.includes('/') || repo.endingWith(mention) <= 1 ? 'file' : null;
@@ -367,9 +441,31 @@ export function readPathRules(
   root: string,
   repoFiles: readonly string[],
 ): PathRule[] {
+  return readPathRulesWithin(aiDir, manifest, files, root, repoFiles).rules;
+}
+
+export interface PathRulesResult {
+  rules: PathRule[];
+  /**
+   * Globs in rules that match one of the files but were not counted against
+   * the repository, because the answer's glob work (GLOB_WORK_LIMIT) ran out.
+   * Whether they bind is unknown; empty in any ordinary `.ai/`.
+   */
+  unchecked: string[];
+}
+
+/** `readPathRules`, and the globs it could not finish checking within `work`. */
+export function readPathRulesWithin(
+  aiDir: string,
+  manifest: Manifest,
+  files: PathRuleInput[],
+  root: string,
+  repoFiles: readonly string[],
+  work: GlobWork = { left: GLOB_WORK_LIMIT },
+): PathRulesResult {
   const inside = files.filter(f => f.rel !== null);
-  if (inside.length === 0) return [];
-  const repo = repoFileIndex(repoFiles);
+  if (inside.length === 0) return { rules: [], unchecked: [] };
+  const repo = repoFileIndex(repoFiles, work);
   const modules = [...new Set([...manifest.defaultLoad, ...manifest.onDemand.map(m => m.path)])];
   const out: PathRule[] = [];
   for (const mod of modules) {
@@ -393,13 +489,16 @@ export function readPathRules(
       const at = locateItems(lines, index, section.key, occurrence, items);
       items.forEach((item, i) => {
         const mentions = pathMentions(item.text);
-        if (mentions.length === 0) return;
+        const spaced = quotedSpacedPaths(item.text);
+        if (mentions.length === 0 && spaced.length === 0) return;
         let best: { names: string; kind: PathMentionKind } | undefined;
         const owners: string[] = [];
         for (const f of inside) {
           let mine: { names: string; kind: PathMentionKind } | undefined;
           for (const rel of [f.rel, f.projectRel]) {
             if (!rel) continue;
+            // A quoted path with a space names only the file with exactly that path.
+            if (spaced.includes(rel)) mine = { names: rel, kind: 'file' };
             for (const names of mentions) {
               const kind = mentionNames(names, rel, repo, section.weight === 'load-bearing');
               if (kind === null) continue;
@@ -417,8 +516,9 @@ export function readPathRules(
       });
     }
   }
-  return out
+  const rules = out
     .map((r, i) => ({ r, i }))
     .sort((a, b) => KIND_ORDER[a.r.kind] - KIND_ORDER[b.r.kind] || b.r.names.length - a.r.names.length || a.i - b.i)
     .map(({ r }) => r);
+  return { rules, unchecked: repo.unchecked };
 }

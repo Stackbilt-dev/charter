@@ -65,6 +65,10 @@ export function looksLikeTestSource(source: string): boolean {
  * `source` with the text inside quotes and template literals removed (the
  * quotes and line breaks stay), so that a helper that only holds test code
  * as text, such as a fixture it writes to disk, does not read as a test.
+ * A scan, not a parser: it does not know a regex literal, so a backtick in
+ * one opens a "template" up to the next backtick in the file, and a real
+ * test in between is then missed (never invented). A backtick with none
+ * after it is left alone.
  */
 export function withoutStringText(source: string): string {
   let out = '';
@@ -72,7 +76,8 @@ export function withoutStringText(source: string): string {
   for (let i = 0; i < source.length; i++) {
     const c = source[i];
     if (quote === '') {
-      if (c === '"' || c === "'" || c === '`') quote = c;
+      // A backtick that nothing closes is not a template (one in a regex, say): it must not hide the rest of the file.
+      if (c === '"' || c === "'" || (c === '`' && source.indexOf('`', i + 1) !== -1)) quote = c;
       out += c;
     } else if (c === '\\') {
       i++;

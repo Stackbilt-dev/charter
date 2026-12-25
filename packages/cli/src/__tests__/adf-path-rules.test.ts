@@ -4,8 +4,9 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CLIOptions } from '../index';
 import { adfContextCommand } from '../commands/adf-context';
-import { fileLabels } from '../commands/adf-preflight';
-import { compileGlob, mentionNames, pathMentions, repoFileIndex } from '../commands/adf-path-rules';
+import { buildPreflight, fileLabels, formatPreflight } from '../commands/adf-preflight';
+import { parseManifest, parseAdf } from '@stackbilt/adf';
+import { compileGlob, mentionNames, pathMentions, quotedSpacedPaths, repoFileIndex } from '../commands/adf-path-rules';
 import type { PathRule } from '../commands/adf-path-rules';
 import { clearPathTokenRootCache } from '../commands/adf-path-tokens';
 import { resolveProjectContext } from '../commands/project-context';
@@ -64,6 +65,45 @@ describe('pathMentions: what stands around a path', () => {
     expect(pathMentions('Tests in packages/<pkg>/test only')).toEqual([]);
     expect(pathMentions('Write to $OUT/dist/x.js, ~/notes.md or foo.bar() and a=b/c.ts')).toEqual([]);
     expect(pathMentions('https://example.com/lib/only.ts and D:/work/x.ts and file:///c/x.ts')).toEqual([]);
+  });
+});
+
+describe('pathMentions: Markdown, quotes and lists', () => {
+  it('takes emphasis, curly quotes, a dash and one bracket off a path', () => {
+    for (const text of ['Keep **src/a.ts** stable', '*src/a.ts*', '_src/a.ts_', '__src/a.ts__', '\u201Csrc/a.ts\u201D', 'src/a.ts\u2014generated', 'src/a.ts \u2013 generated', '[see src/a.ts]', '[src/a.ts and more]']) {
+      expect(pathMentions(text), text).toEqual(['src/a.ts']);
+    }
+    // A glob keeps its stars.
+    expect(pathMentions('All of src/**/*.ts and *.md')).toEqual(['src/**/*.ts', '*.md']);
+  });
+
+  it('reads a comma or a semicolon without a space as a separator', () => {
+    expect(pathMentions('src/a.ts,src/b.ts')).toEqual(['src/a.ts', 'src/b.ts']);
+    expect(pathMentions('src/a.ts;src/b.ts')).toEqual(['src/a.ts', 'src/b.ts']);
+    expect(pathMentions('src/*.{ts,tsx}')).toEqual(['src/*.{ts,tsx}']);
+  });
+
+  it('keeps a quoted path with a space whole, and takes no piece of it', () => {
+    for (const text of ['Never edit `my pkg/s.ts`', 'See "my pkg/s.ts".', 'See \u201Cmy pkg/s.ts\u201D']) {
+      expect(pathMentions(text), text).toEqual([]);
+      expect(quotedSpacedPaths(text), text).toEqual(['my pkg/s.ts']);
+    }
+    expect(quotedSpacedPaths('Run `pnpm test` and "be careful"')).toEqual([]);
+    expect(quotedSpacedPaths('`src/a.ts`')).toEqual([]);
+  });
+});
+
+describe('glob work has a limit for one answer', () => {
+  it('stops counting when the work runs out, and names the glob it did not finish', () => {
+    const files = Array.from({ length: 200 }, (_, i) => `src/gen/file${i}.ts`).concat(Array.from({ length: 2000 }, (_, i) => `other/${i}.md`));
+    const enough = repoFileIndex(files);
+    expect(mentionNames('src/gen/*.ts', files[0], enough)).toBe('glob');
+    expect(enough.unchecked).toEqual([]);
+    const short = repoFileIndex(files, { left: 500 });
+    expect(mentionNames('src/gen/*.ts', files[0], short)).toBeNull();
+    expect(short.unchecked).toEqual(['src/gen/*.ts']);
+    // A file by its own path needs no counting.
+    expect(mentionNames('src/gen/file1.ts', 'src/gen/file1.ts', short)).toBe('file');
   });
 });
 
@@ -299,6 +339,68 @@ describe('adf context --files: where a rule is, and all of it', () => {
     setupWrapped();
     expect(rulesFor('src/h.ts')).toEqual([['Never hand-edit src/h.ts', 2, 'src/h.ts']]);
     expect(rulesFor('src/n.ts')).toEqual([['The header names src/n.ts', 11, 'src/n.ts']]);
+  });
+});
+
+describe('adf context --files: no rule is hidden by another', () => {
+  function setupCmd(header: string, lines: string[]): void {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-path-rules-cmd-'));
+    tempDirs.push(tmp);
+    process.chdir(tmp);
+    fs.mkdirSync(path.join(tmp, '.ai'));
+    fs.mkdirSync(path.join(tmp, 'src', 'cmd'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'my pkg'));
+    fs.writeFileSync(path.join(tmp, '.ai', 'manifest.adf'), 'ADF: 0.1\nDEFAULT_LOAD:\n  - core.adf\n\nON_DEMAND:\n  - cmd.adf (Triggers on: cmd, pkg)\n');
+    fs.writeFileSync(path.join(tmp, '.ai', 'core.adf'), 'ADF: 0.1\nCONTEXT:\n  - A project\n');
+    fs.writeFileSync(path.join(tmp, '.ai', 'cmd.adf'), ['ADF: 0.1', header, ...lines, ''].join('\n'));
+    fs.writeFileSync(path.join(tmp, 'src', 'cmd', 'run.ts'), '');
+    fs.writeFileSync(path.join(tmp, 'my pkg', 's.ts'), '');
+    fs.mkdirSync(path.join(tmp, 'pkg'));
+    fs.writeFileSync(path.join(tmp, 'pkg', 's.ts'), '');
+    for (let i = 0; i < 20; i++) fs.writeFileSync(path.join(tmp, `pad${i}.md`), '');
+  }
+
+  it('prints a module\'s other rules next to the one on the header line that names the file', () => {
+    setupCmd('CONSTRAINTS [load-bearing]: Never hand-edit src/cmd/run.ts', ['  - Keep exit', '    codes stable', '  - Never log secrets']);
+    const text = runText(['--files', 'src/cmd/run.ts']).join('\n');
+    expect(text).toContain('Never hand-edit src/cmd/run.ts');
+    expect(text).toMatch(/Keep exit\s+codes stable/);
+    expect(text).toContain('Never log secrets');
+    const out = runJson(['--files', 'src/cmd/run.ts']);
+    expect((out.pathRules as PathRule[]).map(r => r.rule)).toEqual(['Never hand-edit src/cmd/run.ts']);
+  });
+
+  it('prints every rule of a section that is kept as one block of text', () => {
+    setupCmd('CONSTRAINTS [load-bearing]:', ['  Never hand-edit src/cmd/run.ts', '  Keep exit codes stable', '  Never log secrets']);
+    const text = runText(['--files', 'src/cmd/run.ts']).join('\n');
+    for (const rule of ['Never hand-edit src/cmd/run.ts', 'Keep exit codes stable', 'Never log secrets']) expect(text, rule).toContain(rule);
+  });
+
+  it('prints a rule once when it both names the file and is the module\'s rule', () => {
+    setupCmd('CONSTRAINTS [load-bearing]:', ['  - Never hand-edit src/cmd/run.ts', '  - Never log secrets']);
+    const text = runText(['--files', 'src/cmd/run.ts']);
+    expect(text.filter(l => l.includes('Never hand-edit src/cmd/run.ts'))).toHaveLength(1);
+    expect(text.join('\n')).toContain('Never log secrets');
+  });
+
+  it('binds a quoted path with a space to that file only', () => {
+    setupCmd('CONSTRAINTS [load-bearing]:', ['  - Never hand-edit `my pkg/s.ts`', '  - See "my pkg/s.ts" too']);
+    const names = (file: string) => (runJson(['--files', file]).pathRules as PathRule[]).map(r => [r.rule, r.names, r.kind]);
+    expect(names('my pkg/s.ts')).toEqual([['Never hand-edit `my pkg/s.ts`', 'my pkg/s.ts', 'file'], ['See "my pkg/s.ts" too', 'my pkg/s.ts', 'file']]);
+    expect(names('pkg/s.ts')).toEqual([]);
+  });
+});
+
+describe('adf context --files: when glob work runs out', () => {
+  it('says that it does not know, and does not say "Nothing binds"', () => {
+    const root = setupRepo();
+    const manifest = parseManifest(parseAdf(fs.readFileSync(path.join(root, '.ai', 'manifest.adf'), 'utf-8')));
+    const p = buildPreflight('.ai', manifest, ['core.adf'], ['docs/1.md'], root, root);
+    expect(p.pathRulesUnchecked).toBeUndefined();
+    expect(formatPreflight(manifest, ['core.adf'], p, ['docs/1.md'])[0]).toMatch(/^Nothing binds docs\/1\.md/);
+    const text = formatPreflight(manifest, ['core.adf'], { ...p, pathRulesUnchecked: ['docs/*a*.md'] }, ['docs/1.md']);
+    expect(text[0]).toMatch(/^Unknown whether a rule binds docs\/1\.md: 1 glob in \.ai\/ rules matches but was not checked to the end \(first: docs\/\*a\*\.md\)/);
+    expect(text.join('\n')).not.toContain('Nothing binds');
   });
 });
 

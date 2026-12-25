@@ -174,5 +174,8 @@ function filesFields(
   if (files.length === 0) return {};
   const { preflight, binds } = preflightAnswer(aiDir, manifest, resolvedModules, files, cwd, root);
   const { rules, ceilings, unreadable, contract, tests, testsUnknown, fresh, nextActions, taskModules, pathRules } = preflight;
-  return { ceilings, rules, unreadable, binds, contract, tests, testsUnknown, fresh, nextActions, taskModules, pathRules };
+  return {
+    ceilings, rules, unreadable, binds, contract, tests, testsUnknown, fresh, nextActions, taskModules, pathRules,
+    ...(preflight.pathRulesUnchecked ? { pathRulesUnchecked: preflight.pathRulesUnchecked } : {}),
+  };
 }

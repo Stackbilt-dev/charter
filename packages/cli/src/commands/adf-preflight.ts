@@ -18,7 +18,7 @@ import type { FileCeiling } from './adf-ceilings';
 import { sectionIndex } from './adf-manifest-register';
 import { locate, readModuleText, sectionItems } from './adf-rule-source';
 import { aiParentDir, fileRoutingKeywords, relativizeFilePath, resolvePathTokenRoot } from './adf-path-tokens';
-import { readPathRules } from './adf-path-rules';
+import { readPathRulesWithin } from './adf-path-rules';
 import type { PathRule } from './adf-path-rules';
 import { computePreflightParts, formatPreflightParts, knownRunFirstLines, preflightNextActions } from './adf-preflight-parts';
 import type { PreflightParts } from './adf-preflight-parts';
@@ -63,6 +63,13 @@ export interface Preflight extends PreflightParts {
    * (adf-path-rules.ts). Any of them makes the file bind.
    */
   pathRules: PathRule[];
+  /**
+   * Set only when Charter stopped matching globs at its work limit: the
+   * globs in rules that match one of the files but were not checked to the
+   * end. Whether they bind is unknown, so the text answer does not say
+   * "Nothing binds".
+   */
+  pathRulesUnchecked?: string[];
 }
 
 /** Split a comma-separated --files value. */
@@ -171,12 +178,13 @@ export function buildPreflight(
   // One `git ls-files` for the contract tests and for the rules that name a file.
   const repoFiles = listRepoFiles(root);
   const parts = computePreflightParts(root, files, labels, cwd, project, repoFiles);
-  const pathRules = readPathRules(path.resolve(cwd, aiDir), manifest, files.map((f, i) => {
+  const named = readPathRulesWithin(path.resolve(cwd, aiDir), manifest, files.map((f, i) => {
     const rel = relativizeFilePath(f, root, cwd, project);
     const fromProject = rel === null ? '' : path.relative(project, path.join(root, rel)).split(path.sep).join('/');
     const projectRel = fromProject === '' || fromProject === rel || fromProject.startsWith('..') || path.isAbsolute(fromProject) ? null : fromProject;
     return { rel, projectRel, label: labels[i] };
   }), root, repoFiles);
+  const pathRules = named.rules;
   // Modules the files' own path keywords trigger; the rest came from the task.
   const fromFiles = new Set(resolveModules(manifest, fileRoutingKeywords(files, aiDir, cwd, root)));
   const taskModules = onDemandModules(manifest, resolvedModules).filter(m => !fromFiles.has(m));
@@ -185,10 +193,20 @@ export function buildPreflight(
     ceilings,
     unreadable,
     ...parts,
-    nextActions: preflightNextActions(rules, ceilings, unreadable, parts, taskModules, pathRules),
+    nextActions: [
+      ...preflightNextActions(rules, ceilings, unreadable, parts, taskModules, pathRules),
+      ...(named.unchecked.length > 0 ? [uncheckedNote(named.unchecked)] : []),
+    ],
     taskModules,
     pathRules,
+    ...(named.unchecked.length > 0 ? { pathRulesUnchecked: named.unchecked } : {}),
   };
+}
+
+/** Said when the glob work limit left globs that match the files unchecked. */
+function uncheckedNote(unchecked: string[]): string {
+  const more = unchecked.length > 1 ? ` and ${unchecked.length - 1} more` : '';
+  return `Read the rules in .ai/ that hold the glob ${unchecked[0]}${more}: it matches the file, but Charter reached its limit for glob matching before it could tell whether the glob is narrow enough to bind`;
 }
 
 /** The resolved modules that are ON_DEMAND and not also DEFAULT_LOAD, in order. */
@@ -237,15 +255,23 @@ const PAD = '           ';
 
 /**
  * One line per load-bearing rule of `mod`, or one line saying why there is
- * none. Rules in `shown` (`file:line`) are already printed as rules that name
- * the file, and are left out.
+ * none. A rule in `shown` (`shownKey`) is already printed, word for word, as
+ * a rule that names the file, and is left out. Only the same text at the same
+ * place counts: a path rule on a section's header line, or in a section the
+ * parser keeps as one block, shares its line with other rules, and none of
+ * those may go missing.
  */
 function moduleLines(mod: string, p: Preflight, suffix: string, shown: ReadonlySet<string> = new Set()): string[] {
   const bad = p.unreadable.find(u => u.module === mod);
   if (bad) return [`${mod} (unreadable: ${bad.reason})  (${bad.file})${suffix}`];
   const modRules = p.rules.filter(r => r.module === mod);
   if (modRules.length === 0) return [`${mod} (no load-bearing rules)${suffix}`];
-  return modRules.filter(r => !shown.has(`${r.file}:${r.line}`)).map(r => `${mod} → "${r.rule}"  (${r.file}:${r.line})${suffix}`);
+  return modRules.filter(r => !shown.has(shownKey(r))).map(r => `${mod} → "${r.rule}"  (${r.file}:${r.line})${suffix}`);
+}
+
+/** Where a rule is and what it says, with runs of white space as one space. */
+function shownKey(r: { file: string; line: number; rule: string }): string {
+  return `${r.file}:${r.line}:${r.rule.trim().replace(/\s+/g, ' ')}`;
 }
 
 /**
@@ -285,6 +311,14 @@ export function formatPreflight(
   if (!preflightBinds(manifest, resolvedModules, p)) {
     const list = files.join(', ');
     const runFirst = labelled('Run first: ', knownRunFirstLines(p));
+    // Not "Nothing binds": a glob that matches the file was left unchecked, so that is not known.
+    if (p.pathRulesUnchecked?.length) {
+      const n = p.pathRulesUnchecked.length;
+      return [
+        `Unknown whether a rule binds ${list}: ${n} glob${n === 1 ? '' : 's'} in .ai/ rules match${n === 1 ? 'es' : ''} but ${n === 1 ? 'was' : 'were'} not checked to the end (first: ${p.pathRulesUnchecked[0]}), because Charter reached its limit for glob matching. No other rule, on-demand module or ceiling applies.`,
+        ...forTask, ...runFirst,
+      ];
+    }
     if (taskLines.length === 0) return [`Nothing binds ${list}: no on-demand module or ceiling applies. Default modules only.`, ...runFirst];
     // Nothing binds the files, but the task loads modules of its own (#460).
     const head = files.length > 1
@@ -297,7 +331,7 @@ export function formatPreflight(
   const many = files.length > 1;
   // Rules that name the file come first: they are about this file, not its kind.
   const named = pathRuleLines(p, files.length);
-  const shown = new Set(p.pathRules.map(r => `${r.file}:${r.line}`));
+  const shown = new Set(p.pathRules.map(shownKey));
   const binds = named.concat(onDemandModules(manifest, resolvedModules).filter(m => !p.taskModules.includes(m)).flatMap((mod) => {
     const owners = attribution?.get(mod);
     // No suffix when the module applies to every file: the list would be noise.
