@@ -614,6 +614,8 @@ npx charter adf bundle --task "Add REST endpoint" --format json
 
 JSON output includes `triggerMatches` (with `matchedKeywords` and `loadReason`), `unmatchedModules`, `tokenEstimate`, `tokenBudget`, `tokenUtilization`, and `perModuleTokens`.
 
+**Text that is not read.** `adf bundle`, `adf context`, `adf compile` and the MCP tools `getProjectContext` and `getArchitecturalDecisions` warn when the manifest or a module they load has text above its first section, which they leave out, or a line that looks like a section header but is read as text of the section above ([#552](https://github.com/Stackbilt-dev/charter/issues/552)). Each warning gives the file and the line, so you can read the text there and correct the header. With `--format json`, `adf bundle` and `adf context` have the warnings in `unreadText[]`, which is absent when there are none. `adf compile`, in every mode, and `adf context --bundle` print them on stderr. They do not change the exit code; `charter doctor --ci` fails for text above the first section.
+
 ### charter adf sync
 
 Verifies source `.adf` files match locked hashes, or updates the lock file.
@@ -933,7 +935,7 @@ With `--format json` and `--files`, these additive keys follow the existing ones
 - `nextActions[]`: what to do next, in order: stay within a ceiling or extract first, follow the binding rules, follow the rules of each `taskModules` module (worded `Follow the N load-bearing rules in <module> (<file>), loaded for the task (they do not bind these files)`), fix each unreadable module (`Fix <module> so its rules can be read: <reason>`, with ` (loaded for the task; it does not bind these files)` before the colon for a `taskModules` module), treat a pinned surface as a contract change, run the first test
 - `taskModules[]`: the resolved on-demand modules that only `--keywords` (or the MCP `task`) loaded, which no file's own path keywords trigger (the text answer's `For task:` modules); empty when there are none. Filter `rules[]` by `module` to tell their rules from the binding ones
 
-Without `--files` none of them appear. Existing keys, their order and exit codes are unchanged.
+Without `--files` none of them appear. With or without `--files`, `unreadText[]` comes last when Charter does not read some text as meant (see [`charter adf bundle`](#charter-adf-bundle)). Existing keys, their order and exit codes are unchanged.
 
 ### charter adf suggest
 
@@ -1076,9 +1078,9 @@ If startup validation fails (missing `.ai/` directory or `manifest.adf`), `chart
 |------|-------------|
 | `charter_brief` | **Call first.** Pre-digested repo brief — routes, hotspots, governance. |
 | `charter_context` | Session continuity snapshot reader/refresher (`.ai/context.snapshot.json`). Use `refresh=true` to run `context-refresh` before reading. |
-| `getProjectContext` | ADF bundle resolved for a given task or trigger keywords. With `files: string[]`, it also returns the `adf context --files` preflight answer: the bundle, the preflight text, then `{ rules, ceilings, unreadable, binds, contract, tests, testsUnknown, fresh, nextActions, taskModules }` JSON (the same values as `adf context --files --format json`; a module only the `task` loads is in `taskModules` and under `For task:`, and does not make `binds` true). When nothing binds the files and no `task` is given, it returns only the one-line answer and that JSON, without the bundle; with a `task`, the task's bundle comes first as usual. |
+| `getProjectContext` | ADF bundle resolved for a given task or trigger keywords. With `files: string[]`, it also returns the `adf context --files` preflight answer: the bundle, the preflight text, then `{ rules, ceilings, unreadable, binds, contract, tests, testsUnknown, fresh, nextActions, taskModules }` JSON (the same values as `adf context --files --format json`; a module only the `task` loads is in `taskModules` and under `For task:`, and does not make `binds` true). When nothing binds the files and no `task` is given, it returns only the one-line answer and that JSON, without the bundle; with a `task`, the task's bundle comes first as usual. When Charter does not read some text of the loaded modules as meant, a warning follows: at the end of the preflight text and in the JSON (`unreadText`), or without `files` as an item of its own. |
 | `getProjectState` | Constraint validation results across all loaded modules. |
-| `getArchitecturalDecisions` | Load-bearing constraints from `core.adf`. |
+| `getArchitecturalDecisions` | Load-bearing constraints from `core.adf`, and a warning when it has text that is not read as meant. |
 | `getRecentChanges` | Recent git commits classified by type. |
 | `charter_blast` | Blast radius for one or more source files. |
 | `charter_surface` | API surface — HTTP routes and D1/SQLite schema tables, each with its source file and `scope` (`implemented`, `generated`, `fixture`, `example`, `template`). |

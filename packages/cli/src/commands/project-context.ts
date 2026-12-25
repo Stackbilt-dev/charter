@@ -21,6 +21,7 @@ import { tokenizeTask } from '../flags';
 import { fileRoutingKeywords, resolvePathTokenRoot } from './adf-path-tokens';
 import { preflightAnswer } from './adf-preflight';
 import type { Preflight } from './adf-preflight';
+import { unreadWarnings, warnLines } from './adf-unread-warnings';
 
 export interface ProjectContextResult {
   keywords: string[];
@@ -30,6 +31,8 @@ export interface ProjectContextResult {
   preflight?: Preflight;
   /** Same text `charter adf context --files` prints first (#447). */
   preflightText?: string;
+  /** Text in `.ai/` that the bundle leaves out, or gives without its section (#552); empty when there is none. */
+  unreadText: string[];
   /** Present only when files were given: false means nothing file-specific binds them. */
   binds?: boolean;
   /** Present only when files were given: true when a non-empty task came with them. */
@@ -56,14 +59,16 @@ export function resolveProjectContext(aiDir: string, task?: string, files?: stri
     keywords,
     manifest,
   );
-  if (fileList.length === 0) return { keywords, manifest, bundle };
+  const unreadText = unreadWarnings(aiDir, bundle.resolvedModules);
+  if (fileList.length === 0) return { keywords, manifest, bundle, unreadText };
   const answer = preflightAnswer(aiDir, manifest, bundle.resolvedModules, fileList, cwd, root);
   return {
     keywords,
     manifest,
     bundle,
+    unreadText,
     preflight: answer.preflight,
-    preflightText: answer.lines.join('\n'),
+    preflightText: [...answer.lines, ...warnLines(unreadText)].join('\n'),
     binds: answer.binds,
     withTask: Boolean(task && task.trim()),
   };
@@ -76,7 +81,8 @@ export interface TextContent {
 
 /**
  * MCP `content` array for getProjectContext.
- * - No files: one item, the ADF bundle (unchanged).
+ * - No files: one item, the ADF bundle, and one with warnings when `.ai/` has
+ *   text that Charter does not read as meant (#552).
  * - Files, something binds: the bundle, then the preflight text, then
  *   `{ rules, ceilings, unreadable, binds, contract, tests, testsUnknown,
  *   fresh, nextActions, taskModules }` JSON (the CLI's --format json fields).
@@ -86,9 +92,11 @@ export interface TextContent {
  *   caller asked for task context), then the nothing-binds line, then the JSON.
  */
 export function projectContextContent(result: ProjectContextResult): TextContent[] {
-  const { bundle, preflight, preflightText, binds, withTask } = result;
+  const { bundle, preflight, preflightText, binds, withTask, unreadText } = result;
   if (!preflight || preflightText === undefined) {
-    return [{ type: 'text', text: formatAdf(bundle.mergedDocument) }];
+    const text: TextContent[] = [{ type: 'text', text: formatAdf(bundle.mergedDocument) }];
+    if (unreadText.length > 0) text.push({ type: 'text', text: warnLines(unreadText).join('\n') });
+    return text;
   }
   const fields: TextContent = {
     type: 'text',
@@ -103,6 +111,7 @@ export function projectContextContent(result: ProjectContextResult): TextContent
       fresh: preflight.fresh,
       nextActions: preflight.nextActions,
       taskModules: preflight.taskModules,
+      ...(unreadText.length > 0 ? { unreadText } : {}),
     }, null, 2),
   };
   const answer: TextContent = { type: 'text', text: preflightText };
