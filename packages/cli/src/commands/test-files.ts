@@ -146,8 +146,15 @@ export function createRunnerLookup(root: string): RunnerLookup {
 export const NO_COMMAND = 'its file name has characters some shells or the test runner read specially';
 /** The same as a candidate's `commandNote`. */
 export const NO_COMMAND_NOTE = 'Not shown as a command: the file name has characters some shells or the test runner read specially.';
-/** `commandNote` of a test known only by its folder, in a repo whose runner Charter cannot name. */
-export const NO_RUNNER_NOTE = 'Not shown as a command: no package.json between this test and the repo root depends on vitest, jest, ava or mocha, so the runner is unknown.';
+/** Why a test known only by its folder has no command, in a repo whose runner Charter cannot name. */
+export const NO_RUNNER = 'no package.json between this test and the repo root depends on vitest, jest, ava or mocha, so the runner is unknown';
+/** The same as a candidate's `commandNote`. */
+export const NO_RUNNER_NOTE = `Not shown as a command: ${NO_RUNNER}.`;
+
+/** The reason a text answer gives for a missing command: the one its `commandNote` gives. */
+export function noCommandReason(commandNote: string | undefined): string {
+  return commandNote === NO_RUNNER_NOTE ? NO_RUNNER : NO_COMMAND;
+}
 
 /**
  * The command that runs `relFile`, or null when no command can run it the

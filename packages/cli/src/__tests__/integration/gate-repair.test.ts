@@ -519,6 +519,18 @@ describe('adf evidence repair block (built CLI)', () => {
     expect(evidence(repo(files), '--auto-measure', '--ci').stdout).toContain(line);
   });
 
+  it('says that the runner is unknown, not that the file name is odd, for a test known only by its folder', TIMEOUT, () => {
+    const why = 'no package.json between this test and the repo root depends on vitest, jest, ava or mocha, so the runner is unknown';
+    const dir = repo({
+      'src/app.ts': 'export const a = 1;\n' + body(5), 'test/app.ts': "import test from 'node:test';\nimport { a } from '../src/app.js';\ntest('a', () => { a; });\n",
+      'pnpm-lock.yaml': '', 'package.json': '{}',
+    });
+    const out = evidence(dir, '--auto-measure', '--ci').stdout;
+    expect(out).toContain(`\n  Run first:   no command; the first test is "test/app.ts" (references a (3); ${why})\n`);
+    expect(out).not.toContain('read specially');
+    expect(json(dir, '--auto-measure', '--ci').gateRepair?.items[0].firstTest?.commandNote).toBe(`Not shown as a command: ${why}.`);
+  });
+
   it('keeps a test name with a space one argument, in quotes bash, PowerShell and cmd read alike', TIMEOUT, () => {
     const name = 'src/my app.test.ts';
     const dir = repo({

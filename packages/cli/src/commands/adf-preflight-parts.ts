@@ -17,7 +17,8 @@ import type { ContractPin, PinnedState } from './contract-pins';
 import { readGitFingerprint } from './git-fingerprint';
 import { buildGraph, createFileProbe } from '@stackbilt/blast';
 import { displayName, shownPath } from './shell-quote';
-import { isGraphSource, NO_COMMAND, rankFirstTests } from './test-rank';
+import { noCommandReason } from './test-files';
+import { isGraphSource, rankFirstTests } from './test-rank';
 import type { FirstTestCandidate } from './test-rank';
 
 export interface PreflightContract {
@@ -169,14 +170,15 @@ function contractLines(contract: PreflightContract, labels: string[]): string[] 
 }
 
 /**
- * What to run: the command, or, when the file name can go in no command,
+ * What to run: the command, or, when there is none (the file name can go in
+ * no command, or the runner is unknown),
  * `no command; the first test is "<inert ASCII JSON name>"` with the reason
  * to follow the evidence.
  */
 function runTarget(c: FirstTestCandidate, what = 'the first test is'): { text: string; note: string } {
   return c.command !== null
     ? { text: c.command, note: '' }
-    : { text: `no command; ${what} ${displayName(c.file)}`, note: `; ${NO_COMMAND}` };
+    : { text: `no command; ${what} ${displayName(c.file)}`, note: `; ${noCommandReason(c.commandNote)}` };
 }
 
 /** One file's Run first lines; `prefix` names the file when there are several. */
@@ -308,7 +310,7 @@ export function preflightNextActions(
     const from = top.commandDir ? `, from ${shownPath(top.commandDir)}` : '';
     out.push(top.command !== null
       ? `Run ${top.command} first${from}${label}: ${top.reason}`
-      : `The first test${label} is ${displayName(top.file)}, with no command shown because ${NO_COMMAND}: ${top.reason}`);
+      : `The first test${label} is ${displayName(top.file)}, with no command shown because ${noCommandReason(top.commandNote)}: ${top.reason}`);
   }
   return out;
 }

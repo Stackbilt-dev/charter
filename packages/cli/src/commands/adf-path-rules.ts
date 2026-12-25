@@ -22,7 +22,8 @@
  *             the repository is a default rule, which every file already
  *             follows;
  * - `name`:   the end of the file's path (`parser.ts`, `src/parser.ts`) when
- *             exactly one file in the repository ends that way.
+ *             exactly one file in the repository ends that way, and it is
+ *             this file (not one that is still to be written).
  * A bare word is never a path. A bare file name such as `index.ts` or
  * `package.json`, which several files share, binds none of them: the rule
  * does not say which one it means. A glob without a folder (`*.json`) binds
@@ -32,7 +33,8 @@
  * Names are compared as git stores them, case and all: `SRC/Parser.ts` in a
  * rule does not name `src/Parser.ts`, also on Windows, where both open the
  * same file. Folding case would bind two files that differ only in case on
- * Linux to each other's rules.
+ * Linux to each other's rules. The file asked about is another matter: the
+ * caller gives it by its name on disk (adf-preflight.ts).
  *
  * Pure text matching against the repo's file list. No network.
  */
@@ -71,13 +73,20 @@ const TOKEN_RUN = /[A-Za-z0-9_@.*?{},[\]~+/\\-]+/g;
 const BEFORE = /[\s("'<[,;\u2018\u201C\u2013\u2014]/;
 const AFTER = /[\s)"'>\];:!\u2019\u201D\u2013\u2014]/;
 const MAX_MENTION = 256;
-/** Text in backticks or double quotes (straight or curly), on one line. */
-const QUOTED = /`([^`\n]+)`|"([^"\n]+)"|\u201C([^\u201D\n]+)\u201D/g;
+/**
+ * Text in backticks or double quotes (straight or curly), on one line. No
+ * span holds its own opening quote, so a line of unclosed quotes is read
+ * once, not once for each quote.
+ */
+const QUOTED = /`([^`\n]+)`|"([^"\n]+)"|\u201C([^\u201C\u201D\n]+)\u201D/g;
 
 function cleanPath(raw: string): string | null {
   let t = raw.replace(/\\/g, '/').replace(/^\.\//, '');
   // Sentence punctuation after a path is not part of it; a trailing `/` is.
-  t = t.replace(/[.,;:!?]+$/, '');
+  // A loop from the end: `/[.,;:!?]+$/` tries every start in a long run of dots.
+  let end = t.length;
+  while (end > 0 && '.,;:!?'.includes(t[end - 1])) end--;
+  t = t.slice(0, end);
   if (t === '' || t.length > MAX_MENTION || t.startsWith('/') || t.startsWith('~') || t.startsWith('../') || t.includes('//')) return null;
   // A path has a folder or an extension in it; a plain word is not one.
   if (!/[A-Za-z0-9]/.test(t) || !/[/.]/.test(t)) return null;
@@ -109,14 +118,18 @@ export function quotedSpacedPaths(text: string): string[] {
  * `dir/a.ts`). A `:` after a path is punctuation (`src/d.ts: generated`, a
  * map entry's key). Markdown emphasis around a path (`**src/a.ts**`) and one
  * bracket of `[see src/f.ts]` are taken off; `src/a.ts,src/b.ts` is two paths.
+ * A backtick span is taken as written: `__tests__/__snapshots__` keeps its
+ * underscores, as it does outside backticks.
  */
 export function pathMentions(text: string): string[] {
   const out = new Set<string>();
-  const add = (raw: string): void => {
+  const add = (raw: string, code = false): void => {
     let t = raw;
     // `**src/a.ts**`, `*src/a.ts*`, `_src/a.ts_`: emphasis, not a glob or a name with underscores around it.
-    const emphasis = /^(\*\*|__|\*|_)(.+)\1$/.exec(t);
-    if (emphasis && /[A-Za-z0-9]/.test(emphasis[2])) t = emphasis[2];
+    // Not in backticks, where nothing is emphasis, and not `__tests__/__snapshots__`: the underscores are the names' own.
+    const emphasis = code ? null : /^(\*\*|__|\*|_)(.+)\1$/.exec(t);
+    const own = emphasis !== null && emphasis[1].startsWith('_') && emphasis[2].includes(emphasis[1]);
+    if (emphasis && !own && /[A-Za-z0-9]/.test(emphasis[2])) t = emphasis[2];
     // `[src/f.ts]` is a Markdown link's text, and `src/f.ts]` the end of `[see src/f.ts]`: not names with brackets in them.
     if (/^\[[^[\]]+\]$/.test(t)) t = t.slice(1, -1);
     else if (t.endsWith(']') && !t.includes('[')) t = t.slice(0, -1);
@@ -133,7 +146,7 @@ export function pathMentions(text: string): string[] {
       const span = (tick ?? straight ?? curly ?? '').trim();
       // Quoted text with a space is one thing (a command, or a path with a space): its words are not paths.
       if (/\s/.test(span)) return ' ';
-      if (tick !== undefined) add(span);
+      if (tick !== undefined) add(span, true);
       return tick !== undefined ? ' ' : ` ${span} `;
     })
     // `[text](target)`: two mentions, not one word.
@@ -274,6 +287,8 @@ export function compileGlob(glob: string): Glob | null {
 export interface RepoFiles {
   /** How many repo files end with `/<tail>` or are `<tail>`. */
   endingWith(tail: string): number;
+  /** True when `file` is one of the repo's files. */
+  has(file: string): boolean;
   /** The share (0 to 1) of the repo's files under `folder`, which ends with `/`. */
   share(folder: string): number;
   /**
@@ -292,8 +307,10 @@ export const FOLDER_SHARE_LIMIT = 0.25;
 export function repoFileIndex(files: readonly string[], work: GlobWork = { left: GLOB_WORK_LIMIT }): RepoFiles {
   const counts = new Map<string, number>();
   const unchecked: string[] = [];
+  const all = new Set(files);
   return {
     unchecked,
+    has: file => all.has(file),
     endingWith(tail) {
       let n = counts.get(tail);
       if (n === undefined) {
@@ -334,9 +351,13 @@ export function repoFileIndex(files: readonly string[], work: GlobWork = { left:
 /**
  * How `mention` names the file at `rel` (repo-relative, `/` separators), or
  * null when it does not. See the top of this file for each kind. A folder
- * counts only with `folders` (the rule is in a load-bearing section).
+ * counts only with `folders` (the rule is in a load-bearing section). `self`
+ * is the file's path from the repo root when `rel` is its path from the
+ * folder that holds `.ai/`.
  */
-export function mentionNames(mention: string, rel: string, repo: RepoFiles, folders = true): PathMentionKind | null {
+export function mentionNames(mention: string, rel: string, repo: RepoFiles, folders = true, self = rel): PathMentionKind | null {
+  // A name one file has names the asked file only when that one file is it: not a new `lib/parser.ts` beside `src/parser.ts`.
+  const onlyMine = (): boolean => repo.endingWith(mention) === 1 && repo.has(self);
   if (GLOB_CHARS.test(mention)) {
     if (!mention.includes('/')) return null;
     const written = mention.endsWith('/') ? `${mention}**` : mention;
@@ -350,7 +371,7 @@ export function mentionNames(mention: string, rel: string, repo: RepoFiles, fold
     return share !== null && share <= FOLDER_SHARE_LIMIT ? 'glob' : null;
   }
   // A root file named without a folder (`package.json`) is that file only when no other file shares the name.
-  if (mention === rel) return mention.includes('/') || repo.endingWith(mention) <= 1 ? 'file' : null;
+  if (mention === rel) return mention.includes('/') || repo.endingWith(mention) === 0 || onlyMine() ? 'file' : null;
   const folder = mention.endsWith('/') ? mention : `${mention}/`;
   if (mention.includes('/') && rel.startsWith(folder)) {
     return folders && repo.share(folder) <= FOLDER_SHARE_LIMIT ? 'folder' : null;
@@ -360,10 +381,10 @@ export function mentionNames(mention: string, rel: string, repo: RepoFiles, fold
   const base = mention.split('/').pop() as string;
   if (!/^\.?[^.]+\.[A-Za-z0-9_.-]*[A-Za-z0-9]$|^\.[A-Za-z0-9_-]+$/.test(base)) return null;
   if (rel !== mention && !rel.endsWith(`/${mention}`)) return null;
-  return repo.endingWith(mention) === 1 ? 'name' : null;
+  return onlyMine() ? 'name' : null;
 }
 
-interface RuleItem {
+export interface RuleItem {
   /** The whole rule on one line: a wrapped item's lines joined by a space. */
   text: string;
   /** Its first line as written, to find it in the file. */
@@ -378,25 +399,26 @@ interface RuleItem {
  * starts a rule, and an indented line continues the one above.
  */
 function ruleItems(section: AdfSection): RuleItem[] {
+  return [...(section.inline ? [section.inline] : []), ...sectionItems(section)].flatMap(rulesIn);
+}
+
+/** The rules in one item of a section: one, or each rule of a section kept as one block of text. */
+export function rulesIn(block: string): RuleItem[] {
   const out: RuleItem[] = [];
-  const push = (block: string): void => {
-    let current: string[] | undefined;
-    const flush = (): void => {
-      if (current) out.push({ text: current.join(' '), first: current[0] });
-      current = undefined;
-    };
-    for (const line of block.split('\n')) {
-      if (line.trim() === '') continue;
-      if (/^\s/.test(line) && current) current.push(line.trim());
-      else {
-        flush();
-        current = [line.trim().replace(/^[-*]\s+/, '')];
-      }
-    }
-    flush();
+  let current: string[] | undefined;
+  const flush = (): void => {
+    if (current) out.push({ text: current.join(' '), first: current[0] });
+    current = undefined;
   };
-  if (section.inline) push(section.inline);
-  for (const item of sectionItems(section)) push(item);
+  for (const line of block.split('\n')) {
+    if (line.trim() === '') continue;
+    if (/^\s/.test(line) && current) current.push(line.trim());
+    else {
+      flush();
+      current = [line.trim().replace(/^[-*]\s+/, '')];
+    }
+  }
+  flush();
   return out;
 }
 
@@ -500,7 +522,7 @@ export function readPathRulesWithin(
             // A quoted path with a space names only the file with exactly that path.
             if (spaced.includes(rel)) mine = { names: rel, kind: 'file' };
             for (const names of mentions) {
-              const kind = mentionNames(names, rel, repo, section.weight === 'load-bearing');
+              const kind = mentionNames(names, rel, repo, section.weight === 'load-bearing', f.rel as string);
               if (kind === null) continue;
               const closer = mine === undefined || KIND_ORDER[kind] < KIND_ORDER[mine.kind] ||
                 (kind === mine.kind && names.length > mine.names.length);
