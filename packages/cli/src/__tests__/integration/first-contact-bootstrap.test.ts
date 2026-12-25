@@ -183,8 +183,12 @@ describe('bootstrap --yes on a repository with no .ai/ (built CLI)', () => {
     expect(report.status).toBe('FAIL');
     expect(report.securityBlockers).toBeGreaterThan(0);
 
+    // Security patterns with no file to scan: nothing was checked, so the gate does not pass.
+    fs.rmSync(path.join(dir, 'src'), { recursive: true });
+    expect(drift('text').stdout).toContain('No files matched the scan criteria');
+    expect(drift('json').status).toBe(1);
+
     // A security-deny file that cannot be read is not "no security patterns".
-    fs.rmSync(path.join(dir, 'src/auth.ts'));
     fs.writeFileSync(path.join(dir, '.charter/patterns/security-deny.json'), '{"patterns":[{"name":"X",}]}');
     expect(drift('text').status).toBe(1);
     expect(drift('json').status).toBe(1);

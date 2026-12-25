@@ -77,8 +77,8 @@ export async function driftCommand(options: CLIOptions, args: string[]): Promise
     } else {
       console.log('  No files matched the scan criteria.');
     }
-    // On the minimal preset only security-deny patterns are left, and with no file to scan none of them matched.
-    return options.ciMode && !minimal ? EXIT_CODE.POLICY_VIOLATION : EXIT_CODE.SUCCESS;
+    // Also on the minimal preset: there are security-deny patterns here, and a gate that scanned nothing must not pass.
+    return options.ciMode ? EXIT_CODE.POLICY_VIOLATION : EXIT_CODE.SUCCESS;
   }
 
   const securityReport = securityPatterns.length > 0 ? scanForDrift(files, securityPatterns) : null;
