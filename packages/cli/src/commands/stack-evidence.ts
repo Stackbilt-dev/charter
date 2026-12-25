@@ -96,9 +96,14 @@ function rootSubdirectories(): string[] {
   }
 }
 
-/** Repo-relative path of the first wrangler config in the root, a product package, or a folder of the root, if any. */
-export function findWranglerConfig(contexts: DepContext[]): string | undefined {
-  const dirs = new Set(['.', ...productContexts(contexts).map((ctx) => path.dirname(ctx.source)), ...rootSubdirectories()]);
+/**
+ * Repo-relative path of the first wrangler config in the root or a product
+ * package. With `rootFolders`, also one folder down (`worker/wrangler.toml`):
+ * the caller asks for that only when nothing else names the repository's stack,
+ * because `website/wrangler.toml` beside an express API is the docs site.
+ */
+export function findWranglerConfig(contexts: DepContext[], rootFolders = false): string | undefined {
+  const dirs = new Set(['.', ...productContexts(contexts).map((ctx) => path.dirname(ctx.source)), ...(rootFolders ? rootSubdirectories() : [])]);
   for (const dir of dirs) {
     for (const name of WRANGLER_CONFIGS) {
       const rel = dir === '.' ? name : `${dir.replace(/\\/g, '/')}/${name}`;
@@ -141,9 +146,28 @@ export function appUiLibraries(contexts: DepContext[]): Set<string> {
 
 const RUST_WEB_FRAMEWORKS = ['axum', 'actix-web', 'rocket', 'warp', 'poem', 'tide', 'salvo', 'tonic'];
 
-/** The web frameworks a Cargo.toml depends on (`axum = "0.7"`, `axum = { ... }`, `[dependencies.axum]`). */
+/**
+ * The web frameworks a Cargo.toml depends on: a key under `[dependencies]`,
+ * `[workspace.dependencies]` or `[target.<cfg>.dependencies]`, or a
+ * `[dependencies.<name>]` table. Not dev- or build-dependencies, and not a
+ * feature that happens to be called `axum`.
+ */
 export function rustWebFrameworks(cargoToml: string): string[] {
-  return RUST_WEB_FRAMEWORKS.filter((name) => new RegExp(`^\\s*(?:${name}\\s*=|\\[(?:workspace\\.)?dependencies\\.${name}\\])`, 'm').test(cargoToml));
+  const found = new Set<string>();
+  let table = '';
+  for (const raw of cargoToml.split(/\r?\n/)) {
+    const line = raw.trim();
+    const header = /^\[\[?\s*([^\]]+?)\s*\]\]?/.exec(line);
+    if (header) {
+      table = header[1].replace(/\s+/g, '');
+      const own = /(?:^|\.)dependencies\.([A-Za-z0-9_-]+)$/.exec(table);
+      if (own) found.add(own[1]);
+      continue;
+    }
+    const key = /^["']?([A-Za-z0-9_-]+)["']?\s*=/.exec(line);
+    if (key && /(?:^|\.)dependencies$/.test(table)) found.add(key[1]);
+  }
+  return RUST_WEB_FRAMEWORKS.filter((name) => found.has(name));
 }
 
 /** Manifest file → the language it names, for repositories with no package.json. */

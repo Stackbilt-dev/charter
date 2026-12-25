@@ -13,20 +13,25 @@
  *   repo-relative path. What does not match is not written.
  */
 
-// C0 and C1 controls, zero-width and bidi controls, line and paragraph separators, BOM, tag characters.
-// eslint-disable-next-line no-control-regex
-const INVISIBLE = /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u2028-\u202F\u2060-\u206F\uFEFF\uFFF9-\uFFFB]|\uDB40[\uDC00-\uDC7F]/g;
+// Controls, format characters (zero-width, bidi), line and paragraph separators,
+// private-use and unassigned code points, everything Unicode marks as ignorable
+// by default (Hangul fillers, variation selectors, tag characters), and the
+// blank braille cell: characters a reader does not see.
+const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+// What makes a line look like an ADF section header: the pictograph in front and the [weight] tag.
+const HEADER_DRESSING = /[\p{Extended_Pictographic}\[\]]/gu;
 
 export const MAX_CONTEXT_TEXT = 200;
 
 /**
  * Free text from the repository, made safe to sit on one line of context:
- * invisible and control characters become spaces, whitespace collapses, and the
- * result is capped. It cannot start a line, a bullet or a section of its own.
+ * invisible and control characters become spaces, pictographs and square
+ * brackets are dropped, whitespace collapses, and the result is capped. It
+ * cannot start a line, a bullet or a section of its own, nor look like one.
  */
 export function cleanRepoText(value: unknown, max = MAX_CONTEXT_TEXT): string {
   if (typeof value !== 'string') return '';
-  const text = value.replace(INVISIBLE, ' ').replace(/\s+/g, ' ').trim();
+  const text = value.replace(INVISIBLE, ' ').replace(HEADER_DRESSING, ' ').replace(/\s+/g, ' ').trim();
   return text.length > max ? `${text.slice(0, max - 3).trimEnd()}...` : text;
 }
 

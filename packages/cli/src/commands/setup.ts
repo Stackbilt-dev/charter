@@ -627,8 +627,10 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
   // wrangler as a devDependency alone is one test runtime among several (hono);
   // with a wrangler config, or as a runtime dependency, the repo is a Worker.
   const WORKER_DEPS = ['wrangler', '@cloudflare/workers-types'];
+  // A config one folder down (worker/wrangler.toml) counts only when no framework
+  // names the stack: beside an express API, website/wrangler.toml is the docs site.
   const hasWorker = hasAny(runtimeNames, WORKER_DEPS)
-    || (hasAny(depNames, WORKER_DEPS) && findWranglerConfig(contexts) !== undefined);
+    || (hasAny(depNames, WORKER_DEPS) && findWranglerConfig(contexts, !hasBackend && !hasFrontendDep) !== undefined);
 
   const hasCloudflare = hasWorker;
   const hasHono = isStack('hono');
@@ -1103,8 +1105,9 @@ function collectPackageJsonsRecursive(rootDir: string, dirs: WorkspaceGlobCache[
 export function inferProjectName(contexts: PackageContext[]): string {
   // A package name is untrusted text that ends up in .ai/ and .charter/: only
   // one that follows npm's grammar is used; otherwise the folder name, reduced.
+  // A root name that is not one means the folder name, not some other package's.
   const root = contexts.find((c) => c.source === 'package.json');
-  const named = [root, ...contexts].find((c) => isNpmName(c?.name));
+  const named = root?.name ? root : contexts.find((c) => isNpmName(c.name));
   return safeProjectName(named?.name, path.basename(process.cwd()));
 }
 

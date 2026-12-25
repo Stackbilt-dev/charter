@@ -803,9 +803,10 @@ function keepStepsTogether(items: MigrationItem[]): void {
     for (let i = start + 1; i < items.length; i++) {
       if (!isStep(items[i])) continue;
       const ordinal = items[i].element.ordinal!;
-      // "1. 1. 1." is one list too: markdown renumbers it. A list that counts
-      // upward ends where the numbers start again.
-      const lazy = ordinal === first && last === first;
+      // "1. 1. 1." is one list too: markdown renumbers it. Only with nothing
+      // between the steps, though: after prose or a bullet, a second "1." is a
+      // new list. A list that counts upward ends where the numbers start again.
+      const lazy = ordinal === first && last === first && i === end + 1;
       if (ordinal <= last && !lazy) break;
       last = ordinal;
       end = i;

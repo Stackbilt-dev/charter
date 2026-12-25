@@ -918,7 +918,7 @@ describe('populate normalizes generated values', () => {
       write('.ai/state.adf', STATE_SCAFFOLD);
       let results: Array<{ status: string }> = [];
       await adfPopulateCommand(TEXT, [], { mode: 'scaffold-only', embedded: true, report: r => { results = r; } });
-      expect(read('.ai/core.adf')).toContain(`  - project: demo-354 — ${normalizeValue(description)}\n`);
+      expect(read('.ai/core.adf')).toContain(`  - project: demo-354\n  - description: ${normalizeValue(description)}\n`);
       expect(results[0].status).toBe('populated');
     });
   }

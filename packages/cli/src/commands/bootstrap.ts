@@ -29,7 +29,7 @@ import type { PackageManagerChange, WorkflowKeepReason } from './github-workflow
 /** The governance workflow as the #374 JSON fields and messages name it. */
 const WORKFLOW_FILE = '.github/workflows/charter-governance.yml';
 import { bootstrapCoreScaffold } from './bootstrap-scaffolds';
-import { findAgentPolicy } from './repo-conventions';
+import { conventionalCommitsMention, conventionalCommitsSource, describeAgentPolicy, findAgentPolicy } from './repo-conventions';
 import {
   MANIFEST_SCAFFOLD,
   MANIFEST_DOCS_SCAFFOLD,
@@ -697,7 +697,10 @@ function runDetectPhase(
     warnings.push(...detection.warnings);
     // The repository's own policy on AI agents is named before anything is written (file:line).
     const agentPolicy = findAgentPolicy();
-    if (agentPolicy) warnings.push(fill(BOOTSTRAP_MSG.agentPolicy, { where: `${agentPolicy.file}:${agentPolicy.line}` }));
+    if (agentPolicy) warnings.push(fill(BOOTSTRAP_MSG.agentPolicy, { what: describeAgentPolicy(agentPolicy) }));
+    // Prose about the convention is reported, not read: only a commitlint config or the log makes a rule.
+    const commitMention = conventionalCommitsSource() ? undefined : conventionalCommitsMention();
+    if (commitMention) warnings.push(fill(BOOTSTRAP_MSG.commitMention, { where: commitMention }));
 
     return {
       step: {
@@ -1677,7 +1680,8 @@ export const BOOTSTRAP_MSG = {
   skipCustomForceYes: '{file} has custom content; skipping pointer even with --force, because bootstrap does not back up vendor files. Phase 4 below migrates its rules into .ai/ and then writes the pointer.',
   skipRecordedUnmanaged: '{file} is recorded as unmanaged; leaving it as is.',
   skipRecordedCompiledAbsent: '{file} is recorded as compiled but is not on disk; not writing a pointer. Generate it: charter adf compile --target {target} --write',
-  agentPolicy: 'This repository has its own policy on AI-assisted contributions: {where}. Read it before an agent works here. Charter points at it from .ai/core.adf and does not interpret it.',
+  agentPolicy: '{what}. Charter points at it from .ai/core.adf and does not interpret it.',
+  commitMention: '{where} mentions Conventional Commits. Charter does not interpret prose and wrote no commit rule; add one to .ai/core.adf if the repository asks for it.',
   migrateRecordedUnmanaged: '{file} is recorded as unmanaged; not migrating. To migrate it anyway: charter adf migrate --source {file}',
 } as const;
 

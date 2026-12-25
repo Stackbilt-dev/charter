@@ -51,12 +51,8 @@ const COMMITLINT_CONFIGS = [
   'commitlint.config.cts', 'commitlint.config.mts', '.commitlintrc', '.commitlintrc.json',
   '.commitlintrc.yaml', '.commitlintrc.yml', '.commitlintrc.js', '.commitlintrc.cjs', '.commitlintrc.mjs', '.commitlintrc.ts',
 ];
-const CONTRIBUTING_FILES = ['CONTRIBUTING.md', '.github/CONTRIBUTING.md', 'docs/CONTRIBUTING.md'];
 const CONVENTIONAL_TYPES = ['feat', 'fix', 'docs', 'chore', 'refactor', 'test', 'ci', 'build', 'perf', 'style', 'revert'];
 const CONVENTIONAL_SUBJECT = new RegExp(`^(${CONVENTIONAL_TYPES.join('|')})(\\([^)]+\\))?!?: \\S`);
-const MENTIONS_CONVENTION = /conventional[- ]commits?|conventionalcommits\.org/i;
-/** A sentence that mentions the convention to turn it down ("we do NOT use ...") or only to ask about it. */
-const TURNS_IT_DOWN = /\b(not|never|no longer|don't|do not|doesn't|does not|won't|without|instead of|rather than|unlike|no need|optional|feel free)\b|n't\b|\?/i;
 /** A commitlint config that extends the Conventional Commits preset. The file is read as text, never run. */
 const CONVENTIONAL_PRESET = /@commitlint\/config-conventional|config-angular|conventional-changelog-conventionalcommits/;
 
@@ -64,6 +60,15 @@ const CONVENTIONAL_PRESET = /@commitlint\/config-conventional|config-angular|con
 export const COMMIT_LOG_SAMPLE = 100;
 export const COMMIT_LOG_MIN_SAMPLE = 20;
 export const COMMIT_LOG_MIN_SHARE = 0.9;
+
+/** Config text without its comments (block, `//` and `#` lines): a preset that is commented out is not in force. */
+function withoutComments(text: string): string {
+  return text
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*#.*$/, '').replace(/(^|[^:"'])\/\/.*$/, '$1'))
+    .join('\n');
+}
 
 /** The text with fenced code blocks blanked, line numbers unchanged. */
 function withoutCodeFences(text: string): string[] {
@@ -80,26 +85,15 @@ function withoutCodeFences(text: string): string[] {
 }
 
 /**
- * Where the repository says it uses Conventional Commits, read rather than
- * guessed: a commitlint config that extends the conventional preset, a line of
- * CONTRIBUTING that asks for it, or a log that already follows it. Undefined
- * when it says so nowhere, and when CONTRIBUTING mentions the convention only to
- * turn it down: then the log does not overrule it. The citation is built from
- * fixed words, numbers and the type names of the convention itself.
+ * What in the repository enforces or shows Conventional Commits: a commitlint
+ * config that extends the conventional preset, or a log that already follows
+ * the convention. Undefined otherwise. Prose is not a source: a sentence in
+ * CONTRIBUTING can ask for the convention, turn it down or only mention it, and
+ * Charter does not decide which (see `conventionalCommitsMention`). The citation
+ * is built from fixed words, numbers and the type names of the convention itself.
  */
 export function conventionalCommitsSource(): string | undefined {
-  // What CONTRIBUTING says comes first: a "we do not use it" settles the question.
-  let asked: string | undefined;
-  for (const file of CONTRIBUTING_FILES) {
-    const text = readText(file);
-    if (text === undefined) continue;
-    const lines = withoutCodeFences(text);
-    const mentions = lines.map((line, i) => ({ line, i })).filter(({ line }) => MENTIONS_CONVENTION.test(line));
-    if (mentions.some(({ line }) => TURNS_IT_DOWN.test(line))) return undefined;
-    if (mentions.length > 0 && asked === undefined) asked = `${file}:${mentions[0].i + 1}`;
-  }
-
-  const config = COMMITLINT_CONFIGS.find((file) => CONVENTIONAL_PRESET.test(readText(file) ?? ''));
+  const config = COMMITLINT_CONFIGS.find((file) => CONVENTIONAL_PRESET.test(withoutComments(readText(file) ?? '')));
   if (config) return `${config} extends the conventional preset`;
   try {
     const pkg = JSON.parse((readText('package.json') ?? '{}').replace(/^\uFEFF/, '')) as Record<string, unknown>;
@@ -107,8 +101,6 @@ export function conventionalCommitsSource(): string | undefined {
       return 'package.json "commitlint" extends the conventional preset';
     }
   } catch { /* unreadable package.json: no evidence */ }
-
-  if (asked) return asked;
 
   let subjects: string[];
   try {
@@ -127,6 +119,15 @@ export function conventionalCommitsSource(): string | undefined {
   // The types are the ones this log uses, most used first: no list the repository does not show.
   const types = [...used.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([type]) => type);
   return `git log, ${following} of the last ${subjects.length} commit subjects; types used: ${types.join(', ')}`;
+}
+
+/** `file:line` of the first line of a contributing guide that names Conventional Commits. Reported, never interpreted. */
+export function conventionalCommitsMention(): string | undefined {
+  for (const file of guideFiles().filter((f) => /contribut/i.test(f))) {
+    const index = withoutCodeFences(readText(file) ?? '').findIndex((line) => /conventional[- ]commits?|conventionalcommits\.org/i.test(line));
+    if (index !== -1) return `${file}:${index + 1}`;
+  }
+  return undefined;
 }
 
 // ============================================================================
@@ -224,58 +225,78 @@ export function readReadmeSummary(): string | undefined {
 }
 
 // ============================================================================
-// The repository's own policy on AI agents
+// Where the repository speaks about AI
 // ============================================================================
 
-const AI_WORD = '(?:AI|LLMs?|GenAI|generative AI|machine[- ]generated|AI[- ](?:assisted|generated))';
-/** A file named for a policy: AI_POLICY.md, LLM-POLICY.txt. */
-const AI_POLICY_NAME = /^(ai|llm|genai)[-_ ]?policy(\.(md|txt|rst))?$/i;
-/** A file whose name could also be product documentation (docs/ai-usage.md): its text has to be about contributing. */
-const AI_MAYBE_POLICY_NAME = /^(ai|llm|genai)[-_ ]?(usage|guidelines?|contributions?)(\.(md|txt|rst))?$/i;
-const AI_POLICY_DIRS = ['.', '.github', 'docs'];
-/** A section heading (not the document title) that pairs AI with a policy word: "## AI Usage Policy", "### Use of LLMs". */
-const AI_HEADING = new RegExp(`^#{2,6}\\s.*(?:\\b${AI_WORD}\\b.*\\b(?:policy|usage|use|disclosure|contributions?|generated|assisted|tools?)\\b|\\b(?:use|usage|policy)\\b.*\\b${AI_WORD}\\b)`, 'i');
-const ABOUT_CONTRIBUTING = /\b(contribut\w+|pull requests?|maintainers?|patch(es)?|commits?|code review|reviewers?)\b/i;
+const GUIDE_DIRS = ['.', '.github', 'docs'];
+const GUIDE_NAME = /^(contributing|contribute|code_of_conduct)(\.(md|txt|rst))?$/i;
+
+function listDir(dir: string): string[] {
+  try {
+    return fs.readdirSync(path.resolve(dir)).sort();
+  } catch {
+    return [];
+  }
+}
+
+/** The contributing guides and codes of conduct in the root, .github and docs. */
+function guideFiles(): string[] {
+  return GUIDE_DIRS.flatMap((dir) => listDir(dir).filter((name) => GUIDE_NAME.test(name)).map((name) => (dir === '.' ? name : `${dir}/${name}`)));
+}
+
+/** A file name's words, lower case: `AIToolPolicy.md` and `AI_USAGE_POLICY.md` both hold "ai" and "policy". */
+function nameWords(name: string): string[] {
+  return name
+    .replace(/\.[A-Za-z]+$/, '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function isAiPolicyName(name: string): boolean {
+  const words = nameWords(name);
+  return words.includes('policy') && words.some((w) => w === 'ai' || w === 'llm' || w === 'llms' || w === 'agent' || w === 'agents');
+}
+
+/** A heading that names AI, LLMs, generative AI or machine-generated code. Not read any further than that. */
+const AI_HEADING = /^#{1,6}\s.*(?:\b(?:AI|LLMs?|GenAI)\b|\bgenerative ai\b|\bmachine[- ]generated\b)/;
+const AI_HEADING_ANY_CASE = /^#{1,6}\s.*\b(?:generative ai|machine[- ]generated)\b/i;
 
 export interface AgentPolicyRef {
   /** Repo-relative file, forward slashes. */
   file: string;
-  /** 1-based line where the policy starts. */
+  /** 1-based line: 1 for a file found by its name, the heading's line otherwise. */
   line: number;
+  /** `file`: named for an AI policy. `heading`: a heading in a contributing guide or code of conduct that names AI. */
+  kind: 'file' | 'heading';
 }
 
 /**
- * Where the repository states its own policy on AI-assisted or autonomous
- * contributions: a file named for it (AI_POLICY.md), or a section about it in
- * CONTRIBUTING. Charter only points at it; it does not interpret it. A file
- * that documents a product's AI feature, a title such as "Contributing to the
- * AI SDK" and a comment inside a code block are not a policy.
+ * Where the repository speaks about AI: a file named for an AI policy
+ * (AI_POLICY.md, AIToolPolicy.md, .github/AGENT_POLICY.md), or a heading that
+ * names AI in a contributing guide or code of conduct. Charter says where and
+ * does not read what it says, so a heading about an AI feature of the product
+ * costs one line of context and nothing false is stated.
  */
 export function findAgentPolicy(): AgentPolicyRef | undefined {
-  for (const dir of AI_POLICY_DIRS) {
-    let names: string[];
-    try {
-      names = fs.readdirSync(path.resolve(dir)).sort();
-    } catch {
-      continue;
-    }
-    for (const name of names) {
-      const named = AI_POLICY_NAME.test(name);
-      if (!named && !AI_MAYBE_POLICY_NAME.test(name)) continue;
-      const file = dir === '.' ? name : `${dir}/${name}`;
-      const text = readText(file);
-      if (text === undefined) continue;
-      // Under docs/, or with a looser name, the text has to speak of contributions.
-      if ((!named || dir === 'docs') && !ABOUT_CONTRIBUTING.test(text)) continue;
-      const first = text.split(/\r?\n/).findIndex((l) => l.trim() !== '');
-      return { file, line: Math.max(first, 0) + 1 };
+  for (const dir of GUIDE_DIRS) {
+    const name = listDir(dir).find(isAiPolicyName);
+    if (name && readText(dir === '.' ? name : `${dir}/${name}`) !== undefined) {
+      return { file: dir === '.' ? name : `${dir}/${name}`, line: 1, kind: 'file' };
     }
   }
-  for (const file of CONTRIBUTING_FILES) {
-    const text = readText(file);
-    if (text === undefined) continue;
-    const index = withoutCodeFences(text).findIndex((line) => AI_HEADING.test(line));
-    if (index !== -1) return { file, line: index + 1 };
+  for (const file of guideFiles()) {
+    const index = withoutCodeFences(readText(file) ?? '').findIndex((line) => AI_HEADING.test(line) || AI_HEADING_ANY_CASE.test(line));
+    if (index !== -1) return { file, line: index + 1, kind: 'heading' };
   }
   return undefined;
+}
+
+/** One true sentence for either kind, used in core.adf and in bootstrap's warning. */
+export function describeAgentPolicy(ref: AgentPolicyRef): string {
+  return ref.kind === 'file'
+    ? `${ref.file} is named as an AI policy; read it before contributing`
+    : `${ref.file}:${ref.line} has a heading that mentions AI; read it before contributing`;
 }

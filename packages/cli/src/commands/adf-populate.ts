@@ -32,7 +32,7 @@ import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import { isNetworkPath } from '../untrusted-path';
-import { conventionalCommitsSource, findAgentPolicy, readReadmeSummary, stripSource, withSource } from './repo-conventions';
+import { conventionalCommitsSource, describeAgentPolicy, findAgentPolicy, readReadmeSummary, stripSource, withSource } from './repo-conventions';
 import { findWranglerConfig, wranglerEnablesNode } from './stack-evidence';
 import { cleanRepoText, isNpmName, isPlainRepoPath, isWorkspaceRange } from './repo-text';
 import {
@@ -417,18 +417,19 @@ function buildCoreOps(
 
   // Build CONTEXT items from signals
   const contextItems: string[] = [
-    `project: ${projectName}${description ? ' — ' + description : ''}`,
+    `project: ${projectName}`,
   ];
+  // The repository's own words carry a label, so they read as a quotation and not as a line of Charter's.
+  if (description) contextItems.push(`description: ${description}`);
   // The README's first sentence, unless it only repeats the package description.
   const said = (text: string) => normalizeValue(text).toLowerCase().replace(/[.!]+$/, '');
-  // Labelled as the README's words, so they read as a quotation and not as a line of Charter's.
   if (readmeSummary && !(description && said(readmeSummary).includes(said(description)))) contextItems.push(`readme: ${readmeSummary}`);
   if (detection.runtime.length > 0) contextItems.push(`runtime: ${detection.runtime.join(', ')}`);
   if (detection.frameworks.length > 0) contextItems.push(`stack: ${detection.frameworks.join(', ')}`);
   if (detection.monorepo) contextItems.push('monorepo: true');
-  // The repository's own rules for AI-assisted work: pointed at, not interpreted.
+  // Where the repository speaks about AI: pointed at, not interpreted.
   const agentPolicy = findAgentPolicy();
-  if (agentPolicy) contextItems.push(`agent policy: ${agentPolicy.file} — this repository's own rules for AI-assisted contributions; read it before changing anything`);
+  if (agentPolicy) contextItems.push(`AI: ${describeAgentPolicy(agentPolicy)}`);
 
   const contextSection = doc.sections.find(s => s.key === 'CONTEXT');
   if (!contextSection) {
@@ -500,7 +501,7 @@ function buildCoreOps(
 
   // Only for a repo that deploys a Worker (a wrangler config), and not one that
   // turns Node.js APIs on: for a multi-runtime library the rule is false.
-  const wranglerConfig = detection.signals.hasCloudflare ? findWranglerConfig(contexts) : undefined;
+  const wranglerConfig = detection.signals.hasCloudflare ? findWranglerConfig(contexts, true) : undefined;
   if (wranglerConfig && isPlainRepoPath(wranglerConfig) && !wranglerEnablesNode(wranglerConfig)) {
     addConstraint(
       'No Node.js-specific APIs in Worker handlers; use CF-native APIs (fetch, KV, D1, R2)',
@@ -577,12 +578,12 @@ function firstWorkspaceDependency(contexts: PackageContext[]): { spec: string; s
   for (const ctx of contexts) {
     for (const deps of [ctx.dependencies, ctx.devDependencies, ctx.peerDependencies]) {
       for (const [name, version] of Object.entries(deps ?? {})) {
-        // A package.json is untrusted text. Only an npm-grammar name, a plain
-        // `workspace:` range and an ordinary path are ever quoted in a rule.
+        // A package.json is untrusted text. Only a plain `workspace:` range and an
+        // ordinary path are quoted in the rule; the dependency's name is not.
         if (!isNpmName(name) || !isWorkspaceRange(version) || !isPlainRepoPath(ctx.source)) continue;
         // `workspace:^1.2.0` and `workspace:^` are the same convention.
         const spec = /^workspace:[*^~]/.test(version) ? version.slice(0, 'workspace:'.length + 1) : 'workspace:';
-        return { spec, source: `${ctx.source} "${name}": "${version}"` };
+        return { spec, source: ctx.source };
       }
     }
   }

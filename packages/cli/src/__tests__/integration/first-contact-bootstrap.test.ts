@@ -87,7 +87,7 @@ let lib: string; let py: string; let go: string;
 let libOut: string; let goOut: string;
 
 beforeAll(() => {
-  lib = fixture({ 'package.json': LIB_PKG, 'readme.md': LIB_README, 'source/index.ts': 'export const x = 1;\n', 'tsconfig.json': '{ "compilerOptions": { "module": "es2022", "moduleResolution": "bundler" } }\n' }, OLD_STYLE);
+  lib = fixture({ 'package.json': LIB_PKG, 'readme.md': LIB_README, 'source/index.ts': 'export const x = 1;\n', 'CONTRIBUTING.md': '# Contributing\n\nPlease avoid Conventional Commits here.\n', 'tsconfig.json': '{ "compilerOptions": { "module": "es2022", "moduleResolution": "bundler" } }\n' }, OLD_STYLE);
   py = fixture({ 'pyproject.toml': '[project]\nname = "clicky"\n', 'README.md': '<div align="center"><img src="https://example.invalid/logo.png" alt="logo"></div>\n\n# clicky\n\nclicky is a Python package for creating command line interfaces.\n', 'src/clicky/__init__.py': '' }, OLD_STYLE);
   go = fixture({ 'go.mod': 'module example.invalid/snake\n\ngo 1.22\n', 'README.md': '# snake\n', 'AI_POLICY.md': '# AI policy\n\nNo autonomous agents.\n', 'main.go': 'package main\n' }, CONVENTIONAL);
   const results = [lib, py, go].map(bootstrap);
@@ -164,7 +164,7 @@ describe('bootstrap --yes on a repository with no .ai/ (built CLI)', () => {
 
   it('CONTEXT holds the README sentence or the description, never markup', () => {
     for (const dir of [lib, py, go]) expect(read(dir, '.ai/core.adf')).not.toMatch(/<\/?(div|br|img|a|p)\b/);
-    expect(read(lib, '.ai/core.adf')).toContain('  - project: tiny-fetch — Tiny HTTP client based on the Fetch API\n  - readme: tiny-fetch targets modern browsers, Node.js, Bun, and Deno.\n');
+    expect(read(lib, '.ai/core.adf')).toContain('  - project: tiny-fetch\n  - description: Tiny HTTP client based on the Fetch API\n  - readme: tiny-fetch targets modern browsers, Node.js, Bun, and Deno.\n');
     expect(read(py, '.ai/core.adf')).toContain('  - readme: clicky is a Python package for creating command line interfaces.\n');
     // "# snake" alone is no sentence: nothing is written for it.
     expect(read(go, '.ai/core.adf')).toMatch(/CONTEXT:\n {2}- project: \S+\n {2}- runtime: go\n/);
@@ -183,8 +183,11 @@ describe('bootstrap --yes on a repository with no .ai/ (built CLI)', () => {
   });
 
   it("names the repository's own AI policy, file and line, and points at it from core.adf", () => {
-    expect(goOut).toContain('This repository has its own policy on AI-assisted contributions: AI_POLICY.md:1.');
-    expect(read(go, '.ai/core.adf')).toContain('  - agent policy: AI_POLICY.md');
-    expect(libOut).not.toContain('policy on AI-assisted contributions');
+    expect(goOut).toContain('AI_POLICY.md is named as an AI policy; read it before contributing. Charter points at it from .ai/core.adf and does not interpret it.');
+    expect(read(go, '.ai/core.adf')).toContain('  - AI: AI_POLICY.md is named as an AI policy; read it before contributing\n');
+    expect(libOut).not.toContain('AI policy');
+    // Prose about commits is reported with file and line, and makes no rule.
+    expect(libOut).toContain('CONTRIBUTING.md:3 mentions Conventional Commits. Charter does not interpret prose and wrote no commit rule');
+    expect(constraints(lib)).toEqual([]);
   });
 });

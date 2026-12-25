@@ -501,4 +501,14 @@ describe('buildMigrationPlan — numbered steps stay together', () => {
     expect(plan.migrateItems.map(i => i.classification.targetSection)).toEqual(['CONSTRAINTS', 'CONSTRAINTS', 'CONSTRAINTS']);
     expect(plan.migrateItems.every(i => i.classification.weight === 'load-bearing')).toBe(true);
   });
+
+  it('two lists that both start at 1, with prose or a bullet between them, stay two lists', () => {
+    for (const between of ['Some prose in between.', '- an unrelated bullet']) {
+      const [section] = parseMarkdownSections(`## Two\n\n1. Prefer small PRs.\n\n${between}\n\n1. NEVER force-push to main.\n`);
+      const plan = buildMigrationPlan([section]);
+      const first = plan.migrateItems.find(i => i.element.content.startsWith('Prefer'))!;
+      expect(first.classification.weight, between).not.toBe('load-bearing');
+      expect(first.classification.reason, between).not.toContain('kept with its numbered list');
+    }
+  });
 });
