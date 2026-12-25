@@ -1,0 +1,4 @@
+{
+  "description": "Text above the first section in a document with no version line. The text is not a version line, so version is null, and its lines are not in the AST. unread.json lists the 1-based lines that a tool MUST warn about.",
+  "spec": "§1.1, §1.2"
+}
