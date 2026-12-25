@@ -29,8 +29,7 @@ import { resolvePathTokenRoot } from './adf-path-tokens';
 import { rankFileTests } from './adf-preflight-parts';
 import { sourceFamily } from './first-test';
 import { displayName, quoteArg, shownPath } from './shell-quote';
-import { UNKNOWN_RUNNER_NOTE } from './test-command';
-import { NO_COMMAND } from './test-rank';
+import { noCommandReason } from './test-files';
 
 export interface GateRepairInput {
   /** The gate's constraints; only the failing ones are used. */
@@ -274,8 +273,7 @@ function addFirstTests(items: GateRepairItem[], cwd: string, root: string): void
       if (ranked.unknown !== null || !top) measured[i].firstTestUnknown = ranked.unknown ?? 'no test evidence';
       else {
         const test: GateRepairTest = { file: top.file, command: runnable && !top.commandDir ? top.command : null, reason: top.reason };
-        // A runner the repository does not name is this block's own "use this repo's own test command".
-        if (top.commandNote && top.commandNote !== UNKNOWN_RUNNER_NOTE) test.commandNote = top.commandNote;
+        if (top.commandNote) test.commandNote = top.commandNote;
         else if (!top.commandNote && top.commandDir) test.commandDir = top.commandDir;
         if (top.weak) test.weak = true;
         measured[i].firstTest = test;
@@ -318,8 +316,8 @@ function firstTestLine(item: GateRepairItem, cwd: string, root: string): string 
   if (test.command) return `${test.command} (${test.reason}${from})`;
   // Its runner is installed in a package below the root: say where, since no command from the root runs it.
   if (test.commandDir) return `${quoteArg(test.file).text} (${test.reason}${from}; run it from ${shownPath(test.commandDir)}${sourceFamily(test.file) === 'js' ? ', whose package.json has its test runner' : ''})`;
-  // A name no command can hold is shown as an inert ASCII JSON string, and not as something to run.
-  if (test.commandNote) return `no command; the first test is ${displayName(test.file)} (${test.reason}${from}; ${NO_COMMAND})`;
+  // No command (a name none can hold, or an unknown runner): the name is shown as an inert ASCII JSON string, with the reason.
+  if (test.commandNote) return `no command; the first test is ${displayName(test.file)} (${test.reason}${from}; ${noCommandReason(test.commandNote)})`;
   // Quoted as the command would quote it, so the name can be pasted into one.
   return `${quoteArg(test.file).text} (${test.reason}${from}; use this repo's own test command)`;
 }

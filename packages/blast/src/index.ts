@@ -51,7 +51,7 @@ export interface BlastRadiusResult {
 }
 
 export interface BuildGraphOptions {
-  /** glob-like extensions to include (default: ts, tsx, js, jsx, mjs, cjs) */
+  /** glob-like extensions to include (default: ts, tsx, js, jsx, mjs, cjs, mts, cts) */
   extensions?: string[];
   /** directory names to skip (default: node_modules, dist, build, .git, .next) */
   ignoreDirs?: string[];

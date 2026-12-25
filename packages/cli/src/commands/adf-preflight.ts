@@ -17,8 +17,8 @@ import { computeFileCeilings, displayFrom } from './adf-ceilings';
 import type { FileCeiling } from './adf-ceilings';
 import { sectionIndex } from './adf-manifest-register';
 import { locate, readModuleText, sectionItems } from './adf-rule-source';
-import { aiParentDir, fileRoutingKeywords, relativizeFilePath, resolvePathTokenRoot } from './adf-path-tokens';
-import { readPathRulesWithin } from './adf-path-rules';
+import { aiParentDir, canonicalRepoFile, fileRoutingKeywords, relativizeFilePath, resolvePathTokenRoot } from './adf-path-tokens';
+import { readPathRulesWithin, rulesIn } from './adf-path-rules';
 import type { PathRule } from './adf-path-rules';
 import { alsoChangesBlock, computePreflightParts, formatPreflightParts, knownRunFirstLines, preflightNextActions } from './adf-preflight-parts';
 import type { PreflightParts } from './adf-preflight-parts';
@@ -100,7 +100,8 @@ export interface ModuleRules {
 
 /**
  * Load-bearing rules of the resolved ON_DEMAND modules. DEFAULT_LOAD modules
- * apply to every file, so they are not what binds a particular one.
+ * apply to every file, so they are not what binds a particular one. A rule
+ * on a section's header line comes before the section's items.
  *
  * A module the parser rejects, or one that is missing or can't be read, goes
  * to `unreadable` with the reason instead of failing the command: `adf
@@ -143,6 +144,11 @@ export function readBindingRules(
       const occurrence = seen.get(section.key) ?? 0;
       seen.set(section.key, occurrence + 1);
       if (section.weight !== 'load-bearing') continue;
+      // The text on the header line, above a list, is a rule too (`CONSTRAINTS [load-bearing]: Keep exit codes`).
+      if (section.inline) {
+        const header = index.filter(s => s.key === section.key)[occurrence]?.line;
+        out.rules.push({ module: mod, section: section.key, rule: section.inline, file, line: header === undefined ? 0 : header + 1 });
+      }
       const items = sectionItems(section);
       const at = locate(lines, section.key, items, occurrence, index);
       items.forEach((rule, i) => out.rules.push({ module: mod, section: section.key, rule, file, line: at[i] }));
@@ -178,11 +184,19 @@ export function buildPreflight(
   // One `git ls-files` for the contract tests and for the rules that name a file.
   const repoFiles = listRepoFiles(root);
   const parts = computePreflightParts(root, files, labels, cwd, project, repoFiles);
-  const named = readPathRulesWithin(path.resolve(cwd, aiDir), manifest, files.map((f, i) => {
-    const rel = relativizeFilePath(f, root, cwd, project);
-    const fromProject = rel === null ? '' : path.relative(project, path.join(root, rel)).split(path.sep).join('/');
-    const projectRel = fromProject === '' || fromProject === rel || fromProject.startsWith('..') || path.isAbsolute(fromProject) ? null : fromProject;
-    return { rel, projectRel, label: labels[i] };
+  const named = readPathRulesWithin(path.resolve(cwd, aiDir), manifest, files.flatMap((f, i) => {
+    const asked = relativizeFilePath(f, root, cwd, project);
+    // Where the disk ignores case, `src/A.ts` opens `src/a.ts`: the rules are read for the name on disk
+    // too, which is how the contract, the tests and the ceilings find the file. Only the case may differ.
+    // The name as asked stays: after a case-only rename it is the one git and the rules still have.
+    const real = canonicalRepoFile(f, root, cwd, project);
+    const onDisk = real === null ? null : path.relative(root, real).split(path.sep).join('/');
+    const spellings = asked !== null && onDisk !== null && onDisk !== asked && onDisk.toLowerCase() === asked.toLowerCase() ? [asked, onDisk] : [asked];
+    return spellings.map((rel) => {
+      const fromProject = rel === null ? '' : path.relative(project, path.join(root, rel)).split(path.sep).join('/');
+      const projectRel = fromProject === '' || fromProject === rel || fromProject.startsWith('..') || path.isAbsolute(fromProject) ? null : fromProject;
+      return { rel, projectRel, label: labels[i] };
+    });
   }), root, repoFiles);
   const pathRules = named.rules;
   // Modules the files' own path keywords trigger; the rest came from the task.
@@ -201,6 +215,12 @@ export function buildPreflight(
     pathRules,
     ...(named.unchecked.length > 0 ? { pathRulesUnchecked: named.unchecked } : {}),
   };
+}
+
+/** What the text answer says about the globs the work limit left unchecked. */
+function uncheckedWhy(unchecked: string[]): string {
+  const n = unchecked.length;
+  return `${n} glob${n === 1 ? '' : 's'} in .ai/ rules match${n === 1 ? 'es' : ''} but ${n === 1 ? 'was' : 'were'} not checked to the end (first: ${unchecked[0]}), because Charter reached its limit for glob matching`;
 }
 
 /** Said when the glob work limit left globs that match the files unchecked. */
@@ -256,22 +276,28 @@ const PAD = '           ';
 /**
  * One line per load-bearing rule of `mod`, or one line saying why there is
  * none. A rule in `shown` (`shownKey`) is already printed, word for word, as
- * a rule that names the file, and is left out. Only the same text at the same
- * place counts: a path rule on a section's header line, or in a section the
- * parser keeps as one block, shares its line with other rules, and none of
- * those may go missing.
+ * a rule that names the file, and is left out. Only the same text in the same
+ * section counts. A section the parser keeps as one block of text (a wrapped
+ * item, `path: note` rows) is one entry here and, when `rulesIn` can take it
+ * apart, several rules: the ones already printed are left out and each of
+ * the others gets its own line, so that none goes missing. A block with none
+ * printed, and one that cannot be taken apart, stays as it is.
  */
 function moduleLines(mod: string, p: Preflight, suffix: string, shown: ReadonlySet<string> = new Set()): string[] {
   const bad = p.unreadable.find(u => u.module === mod);
   if (bad) return [`${mod} (unreadable: ${bad.reason})  (${bad.file})${suffix}`];
   const modRules = p.rules.filter(r => r.module === mod);
   if (modRules.length === 0) return [`${mod} (no load-bearing rules)${suffix}`];
-  return modRules.filter(r => !shown.has(shownKey(r))).map(r => `${mod} → "${r.rule}"  (${r.file}:${r.line})${suffix}`);
+  return modRules.flatMap((r) => {
+    const each = rulesIn(r.rule).map(item => item.text);
+    const left = each.filter(rule => !shown.has(shownKey({ ...r, rule })));
+    return (left.length === each.length ? [r.rule] : left).map(rule => `${mod} → "${rule}"  (${r.file}:${r.line})${suffix}`);
+  });
 }
 
-/** Where a rule is and what it says, with runs of white space as one space. */
-function shownKey(r: { file: string; line: number; rule: string }): string {
-  return `${r.file}:${r.line}:${r.rule.trim().replace(/\s+/g, ' ')}`;
+/** The section a rule is in and what it says, with runs of white space as one space. */
+function shownKey(r: { file: string; section: string; rule: string }): string {
+  return `${r.file}:${r.section}:${r.rule.trim().replace(/\s+/g, ' ')}`;
 }
 
 /**
@@ -313,9 +339,8 @@ export function formatPreflight(
     const runFirst = [...labelled('Run first: ', knownRunFirstLines(p)), ...alsoChangesBlock(p)];
     // Not "Nothing binds": a glob that matches the file was left unchecked, so that is not known.
     if (p.pathRulesUnchecked?.length) {
-      const n = p.pathRulesUnchecked.length;
       return [
-        `Unknown whether a rule binds ${list}: ${n} glob${n === 1 ? '' : 's'} in .ai/ rules match${n === 1 ? 'es' : ''} but ${n === 1 ? 'was' : 'were'} not checked to the end (first: ${p.pathRulesUnchecked[0]}), because Charter reached its limit for glob matching. No other rule, on-demand module or ceiling applies.`,
+        `Unknown whether a rule binds ${list}: ${uncheckedWhy(p.pathRulesUnchecked)}. No other rule, on-demand module or ceiling applies.`,
         ...forTask, ...runFirst,
       ];
     }
@@ -331,14 +356,18 @@ export function formatPreflight(
   const many = files.length > 1;
   // Rules that name the file come first: they are about this file, not its kind.
   const named = pathRuleLines(p, files.length);
-  const shown = new Set(p.pathRules.map(shownKey));
   const binds = named.concat(onDemandModules(manifest, resolvedModules).filter(m => !p.taskModules.includes(m)).flatMap((mod) => {
     const owners = attribution?.get(mod);
     // No suffix when the module applies to every file: the list would be noise.
     const forWhom = !many || !owners || owners.length === 0 || owners.length === files.length ? '' : ` for ${owners.join(', ')}`;
+    // The module's copy of a rule is left out only when the rule that names a file is printed for every file the module is for.
+    const forFiles = owners && owners.length > 0 ? owners : files;
+    const shown = new Set(p.pathRules.filter(r => forFiles.every(f => r.for.includes(f))).map(shownKey));
     return moduleLines(mod, p, forWhom, shown);
   }));
   if (binds.length === 0) binds.push('no on-demand module (default modules only)');
+  // Other rules bind, and more may: the globs left unchecked are said here too, not only in the JSON.
+  if (p.pathRulesUnchecked?.length) binds.push(`unknown whether more rules bind: ${uncheckedWhy(p.pathRulesUnchecked)}`);
   out.push(...labelled('Binds:     ', binds), ...forTask);
 
   const head = p.ceilings.length === 0

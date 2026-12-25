@@ -20,8 +20,9 @@ import { fileEvidence } from './first-test-answer';
 import { readGitFingerprint } from './git-fingerprint';
 import { buildGraph, createFileProbe } from '@stackbilt/blast';
 import { displayName, shownPath } from './shell-quote';
-import { createTestCommands, UNKNOWN_RUNNER, UNKNOWN_RUNNER_NOTE } from './test-command';
-import { isGraphSource, NO_COMMAND, rankFirstTests } from './test-rank';
+import { noCommandReason } from './test-files';
+import { createTestCommands } from './test-command';
+import { isGraphSource, rankFirstTests } from './test-rank';
 import type { FirstTestCandidate } from './test-rank';
 
 export interface PreflightContract {
@@ -190,19 +191,15 @@ function contractLines(contract: PreflightContract, labels: string[]): string[] 
 }
 
 /**
- * What to run: the command, or, when the file name can go in no command,
+ * What to run: the command, or, when there is none (the file name can go in
+ * no command, or the runner is unknown),
  * `no command; the first test is "<inert ASCII JSON name>"` with the reason
  * to follow the evidence.
  */
 function runTarget(c: FirstTestCandidate, what = 'the first test is'): { text: string; note: string } {
   return c.command !== null
     ? { text: c.command, note: '' }
-    : { text: `no command; ${what} ${displayName(c.file)}`, note: `; ${noCommandWhy(c)}` };
-}
-
-/** Why a candidate has no command: its file name, or a runner the repository does not name. */
-function noCommandWhy(c: FirstTestCandidate): string {
-  return c.commandNote === UNKNOWN_RUNNER_NOTE ? UNKNOWN_RUNNER : NO_COMMAND;
+    : { text: `no command; ${what} ${displayName(c.file)}`, note: `; ${noCommandReason(c.commandNote)}` };
 }
 
 /**
@@ -358,7 +355,7 @@ export function preflightNextActions(
     const from = top.commandDir ? `, from ${shownPath(top.commandDir)}` : '';
     out.push(top.command !== null
       ? `Run ${top.command} first${from}${label}: ${top.reason}`
-      : `The first test${label} is ${displayName(top.file)}, with no command shown because ${noCommandWhy(top)}: ${top.reason}`);
+      : `The first test${label} is ${displayName(top.file)}, with no command shown because ${noCommandReason(top.commandNote)}: ${top.reason}`);
   }
   for (const h of parts.history ?? []) {
     // What history shows, not an order: the companion may not need a change this time.

@@ -102,7 +102,7 @@ describe('adf evidence repair block (built CLI)', () => {
       '  Measured:    app_loc 6/5 [lines]',
       '  Declared in: .ai/core.adf',
       '  Repair:      remove 1 line or extract it to another module (this file must end up 1 line shorter, counting any import you add)',
-      "  Run first:   src/app.test.ts (has the same name as app.ts; use this repo's own test command)",
+      '  Run first:   no command; the first test is "src/app.test.ts" (has the same name as app.ts; no runner is named in the repository)',
       '',
       "  Ceiling:     Changing a ceiling is the owner's decision, not a repair. Do not raise it to pass this gate.",
     ]);
@@ -487,7 +487,8 @@ describe('adf evidence repair block (built CLI)', () => {
   it('gives a test command only where the repo shows it runs vitest with pnpm', TIMEOUT, () => {
     const files = { 'src/app.ts': 'export const a = 1;\n' + body(5), 'src/app.test.ts': "import { a } from './app';\na;\n" };
     const other = json(repo(files), '--auto-measure').gateRepair?.items[0];
-    expect(other?.firstTest).toEqual({ file: 'src/app.test.ts', command: null, reason: 'has the same name as app.ts; references a (2)' });
+    // No runner is named: the note says so, as on the preflight's test (one reason everywhere).
+    expect(other?.firstTest).toEqual({ file: 'src/app.test.ts', command: null, reason: 'has the same name as app.ts; references a (2)', commandNote: 'Not shown as a command: nothing in the repository names the test runner for this file.' });
     const pnpm = json(repo({ ...files, 'pnpm-lock.yaml': '', 'package.json': '{"devDependencies":{"vitest":"^4"}}' }), '--auto-measure').gateRepair?.items[0];
     expect(pnpm?.firstTest?.command).toBe('pnpm exec vitest run src/app.test.ts');
     // A test whose runner is installed in a package below the root: no command from the root, and where to run it.
@@ -517,6 +518,18 @@ describe('adf evidence repair block (built CLI)', () => {
     });
     // Nor where the repo gives no command anyway: the name is not offered for pasting into one.
     expect(evidence(repo(files), '--auto-measure', '--ci').stdout).toContain(line);
+  });
+
+  it('says that the runner is unknown, not that the file name is odd, for a test known only by its folder', TIMEOUT, () => {
+    const why = 'no package.json between this test and the repo root depends on vitest, jest, ava or mocha, so the runner is unknown';
+    const dir = repo({
+      'src/app.ts': 'export const a = 1;\n' + body(5), 'test/units.ts': "import test from 'node:test';\nimport { a } from '../src/app.js';\ntest('a', () => { a; });\n",
+      'pnpm-lock.yaml': '', 'package.json': '{}',
+    });
+    const out = evidence(dir, '--auto-measure', '--ci').stdout;
+    expect(out).toContain(`\n  Run first:   no command; the first test is "test/units.ts" (references a (3); ${why})\n`);
+    expect(out).not.toContain('read specially');
+    expect(json(dir, '--auto-measure', '--ci').gateRepair?.items[0].firstTest?.commandNote).toBe(`Not shown as a command: ${why}.`);
   });
 
   it('keeps a test name with a space one argument, in quotes bash, PowerShell and cmd read alike', TIMEOUT, () => {

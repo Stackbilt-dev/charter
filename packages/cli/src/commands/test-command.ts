@@ -19,12 +19,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { sourceFamily } from './first-test';
 import { quoteArg } from './shell-quote';
-import { createRunnerLookup, firstTestCommand, NO_COMMAND_NOTE } from './test-files';
+import { createRunnerLookup, firstTestCommand, NO_COMMAND_NOTE, UNKNOWN_RUNNER_NOTE } from './test-files';
 
-/** `commandNote` when the repository does not say how its tests run. */
-export const UNKNOWN_RUNNER_NOTE = 'Not shown as a command: nothing in the repository names the test runner for this file.';
-/** The same, as text answers say it after the reason. */
-export const UNKNOWN_RUNNER = 'no runner is named in the repository';
+// `commandNote` when the repository does not say how its tests run, and the same as text answers say it.
+export { UNKNOWN_RUNNER, UNKNOWN_RUNNER_NOTE } from './test-files';
 
 export interface TestCommand {
   command: string | null;
