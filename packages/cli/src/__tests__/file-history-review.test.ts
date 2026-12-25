@@ -95,10 +95,12 @@ describe('a test known by its name, in a helper or data folder', () => {
     for (const outside of ['node_modules/pkg/a.test.ts', 'vendor/x_test.go', 'vendor/github.com/z/client/client_test.go', 'pkg/testdata/client_test.go', 'vendor/lib/tests/a.py']) {
       expect(isTestPath(outside), outside).toBe(false);
     }
-    // Except for a file that is itself under that folder: a project whose own source is there.
+    // Except for a file that is itself under a folder of that name: a project whose own source is there.
     expect(isTestPath('vendor/x_test.go', 'vendor/x.go')).toBe(true);
     expect(isTestPath('vendor/x_test.go', 'vendors/x.go')).toBe(false);
-    expect(isTestPath('third/vendor/x_test.go', 'vendor/x.go')).toBe(false);
+    // A folder of the same name elsewhere can be the mirrored test tree; a folder of another name is not.
+    expect(isTestPath('test/vendor/x_test.go', 'src/vendor/x.go')).toBe(true);
+    expect(isTestPath('vendor/testdata/x_test.go', 'vendor/x.go')).toBe(false);
   });
 
   it('is the first test of the file beside it (built CLI, four languages)', () => {
@@ -200,7 +202,7 @@ describe('a test with the file\'s name in another package', () => {
     for (let i = 0; i < 3; i++) commit(root, ['packages/a/src/merge.ts', 'packages/a/src/x.test.ts']);
     const a = answer(root, 'packages/a/src/merge.ts');
     expect(a.tests.map(t => [t.file, t.tier, t.weak === true])).toEqual([['packages/a/src/x.test.ts', 'history', false], ['packages/b/test/merge.test.ts', 'name', true]]);
-    expect(a.tests[1].reason).toBe('has the same name as merge.ts, in another package, and does not import it');
+    expect(a.tests[1].reason).toBe('has the same name as merge.ts, in another package, and Charter found no import of it');
     expect(a.nextActions.join('\n')).toContain('packages/a/src/x.test.ts');
     expect(a.nextActions.join('\n')).not.toContain('packages/b');
   });
@@ -358,6 +360,26 @@ describe('vendored code and test input', () => {
   });
 });
 
+describe('a project\'s own folder named vendor', () => {
+  it('finds its tests in a mirrored tree, in any language (built CLI)', () => {
+    const root = repo();
+    const pairs = [
+      ['src/vendor/pricing.ts', 'test/vendor/pricing.test.ts'],
+      ['src/main/java/com/shop/vendor/VendorService.java', 'src/test/java/com/shop/vendor/VendorServiceTest.java'],
+      ['app/models/vendor/invoice.rb', 'spec/models/vendor/invoice_spec.rb'],
+      ['app/vendor/orders.py', 'tests/vendor/test_orders.py'],
+    ];
+    write(root, 'src/vendor/pricing.ts', 'export const price = (): number => 1;\n');
+    write(root, 'test/vendor/pricing.test.ts', "import { price } from '../../src/vendor/pricing';\nprice();\n");
+    commit(root, pairs.slice(1).flat());
+    for (const [file, test] of pairs) {
+      const [first] = answer(root, file).tests;
+      expect(first, file).toMatchObject({ file: test });
+      expect(first.weak, file).toBeUndefined();
+    }
+  }, 30_000);
+});
+
 describe('a test with the file\'s name that does not import it', () => {
   it('is weak in a fixture or mock folder (combineFirstTests)', () => {
     expect(inFixtureFolder('src/client.ts', 'fixtures/app/client.test.ts')).toBe(true);
@@ -387,7 +409,43 @@ describe('a test with the file\'s name that does not import it', () => {
     const none = combineFirstTests({ ...input, importTests: [] });
     expect(none[0]).toMatchObject({ file: 'b/test/parser.test.ts', evidence: 'name' });
     expect(none[0].weak).toBeUndefined();
+    // Nor is one that reaches the file through another module: a command's own test that calls the entry point.
+    const own = combineFirstTests({ ...input, importTests: ['a/test/all.test.ts'], reachTests: ['b/test/parser.test.ts'] });
+    expect(own[0]).toMatchObject({ file: 'b/test/parser.test.ts', evidence: 'name' });
+    expect(own[0].weak).toBeUndefined();
   });
+
+  it('keeps its place when it enters through another module, also beyond the listed ones (built CLI)', () => {
+    const root = repo();
+    write(root, 'package.json', JSON.stringify({ name: 'x', devDependencies: { vitest: '^3.0.0' } }));
+    write(root, 'src/populate.ts', 'export function populate(): number { return 1; }\n');
+    write(root, 'src/main.ts', "import { populate } from './populate';\nexport const main = (): number => populate();\n");
+    write(root, 'test/merge.test.ts', "import { populate } from '../src/populate';\npopulate();\n");
+    for (const n of ['a', 'b', 'c', 'd', 'populate']) write(root, `test/${n}.test.ts`, "import { main } from '../src/main';\nmain();\n");
+    commit(root, []);
+    const a = answer(root, 'src/populate.ts');
+    expect(a.tests[0]).toMatchObject({ file: 'test/populate.test.ts' });
+    expect(a.tests[0].weak).toBeUndefined();
+    expect(a.tests[0].reason).toMatch(/^has the same name as populate\.ts(;|$)/);
+  });
+
+  it('is never said not to import the file where Charter has not looked, or where it imports types (built CLI)', () => {
+    const root = repo();
+    write(root, 'core/pom.xml', '<project/>\n');
+    write(root, 'core-tests/pom.xml', '<project/>\n');
+    write(root, 'core/src/main/java/a/Foo.java', 'package a; public class Foo {}\n');
+    write(root, 'core-tests/src/test/java/b/FooTest.java', 'package b; import a.Foo; class FooTest {}\n');
+    write(root, 'src/client.py', 'def go(): pass\n');
+    write(root, 'tests/fixtures/test_client.py', 'from src.client import go\n');
+    write(root, 'ts/parser.ts', 'export interface P { a: number }\nexport const parse = (): number => 1;\n');
+    write(root, 'ts/parser.test.ts', "import type { P } from './parser';\nconst p: P = { a: 1 };\n");
+    write(root, 'ts/all.test.ts', "import { parse } from './parser';\nparse();\n");
+    commit(root, []);
+    const reason = (file: string, test: string): string | undefined => answer(root, file).tests.find(t => t.file === test)?.reason;
+    expect(reason('core/src/main/java/a/Foo.java', 'core-tests/src/test/java/b/FooTest.java')).toMatch(/^has the same name as Foo\.java, in another package(;|$)/);
+    expect(reason('src/client.py', 'tests/fixtures/test_client.py')).toMatch(/^has the same name as client\.py, in a fixture or mock folder(;|$)/);
+    expect(reason('ts/parser.ts', 'ts/parser.test.ts')).toMatch(/^has the same name as parser\.ts, but imports only types from it(;|$)/);
+  }, 30_000);
 
   it('is listed after the test that calls the file, with both reasons (built CLI, no package.json per package)', () => {
     const root = repo();
@@ -402,8 +460,8 @@ describe('a test with the file\'s name that does not import it', () => {
     expect(a.tests.map(t => [t.file, t.tier, t.weak === true])).toEqual([
       ['packages/a/test/all.test.ts', 'symbol', false], ['fixtures/app/parser.test.ts', 'history', true], ['packages/b/test/parser.test.ts', 'history', true],
     ]);
-    expect(a.tests[1].reason).toBe('has the same name as parser.ts, in a fixture or mock folder, and does not import it; changed together in its only commit');
-    expect(a.tests[2].reason).toBe('has the same name as parser.ts, but does not import it; changed together in its only commit');
+    expect(a.tests[1].reason).toBe('has the same name as parser.ts, in a fixture or mock folder, and Charter found no import of it; changed together in its only commit');
+    expect(a.tests[2].reason).toBe('has the same name as parser.ts, but Charter found no import of it; changed together in its only commit');
     expect(a.nextActions.filter(l => l.includes('first'))).toEqual(['Run pnpm exec vitest run packages/a/test/all.test.ts first: changed together in its only commit; calls parseThing (3)']);
   });
 });

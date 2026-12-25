@@ -27,7 +27,7 @@ export type TestEvidence = 'name' | 'history' | 'import';
  * on eight repositories (ky, hono, fastify, httpx, cobra, clap, commons-lang,
  * jekyll), so their scores there are not a test. The measurement on nine
  * other repositories is in docs/cli-reference.md: run once before the review
- * of #560, and repeated once after each of its two rounds of fixes, which
+ * of #560, and repeated once after each of its three rounds of fixes, which
  * were not tuned on the results.
  */
 export const DEFAULT_ORDER: readonly TestEvidence[] = ['name', 'history', 'import'];
@@ -94,8 +94,8 @@ const NAME_PATTERNS: Record<string, RegExp> = {
  * helper or fixture folder. A test known by its name is one in any folder
  * (`src/helper/accepts/accepts.test.ts`, `pkg/util/strings_test.go`).
  * Nothing under `node_modules`, `vendor` or `testdata` is a test, however it
- * is known: except for a file `asked` about that is under that same folder
- * (a project whose own source is there), which finds the tests beside it.
+ * is known: except for a file `asked` about that is under a folder of that
+ * name too (a project whose own source is there), see `outsideProject`.
  * No file is read.
  */
 export function isTestPath(rel: string, asked?: string): boolean {
@@ -119,11 +119,12 @@ function folderThrough(dirs: readonly string[], set: ReadonlySet<string>): strin
 /**
  * True when `file` is under `node_modules`, `vendor` or `testdata`: other
  * people's code or test input, never the project's test. Except when the
- * file `asked` about is under that same folder.
+ * file `asked` about is under a folder of that name too: its tests may stand
+ * in a mirrored tree (`src/vendor/pricing.ts`, `test/vendor/pricing.test.ts`).
  */
 export function outsideProject(file: string, asked?: string): boolean {
-  const folder = folderThrough(file.split('/').slice(0, -1), OUTSIDE_DIRS);
-  return folder !== null && !(asked !== undefined && asked.startsWith(folder));
+  const own = new Set((asked ?? '').split('/').slice(0, -1));
+  return file.split('/').slice(0, -1).some(s => OUTSIDE_DIRS.has(s) && !own.has(s));
 }
 
 /** True when `test` is under a fixture or mock folder that `rel` is not under. */
@@ -155,7 +156,7 @@ const testLists = new WeakMap<readonly string[], string[]>();
 /**
  * The test files of a file list (computed once per list). `asked`: the file
  * the answer is for; when it is under `vendor`, `testdata` or `node_modules`
- * itself, the tests under that folder count too.
+ * itself, the tests under folders of that name count too.
  */
 export function testPaths(repoFiles: readonly string[], asked?: string): string[] {
   if (asked !== undefined && folderThrough(asked.split('/').slice(0, -1), OUTSIDE_DIRS) !== null) return repoFiles.filter(f => isTestPath(f, asked));
@@ -282,13 +283,14 @@ export interface RankedTest {
   of?: number;
   /**
    * Weak evidence, listed after the rest: thin history alone (`thinHistory`),
-   * or the file's name on a test that does not import it (`nameOnly`).
+   * or the file's name alone (`nameOnly`).
    */
   weak?: true;
   /**
-   * Why the file's name is weak evidence for this test, which does not import
-   * the file: it is in another package, in a fixture or mock folder, or
-   * (`unused`) another test does use the file's symbols.
+   * Why the file's name is weak evidence for this test, which is not in the
+   * import ranking: it is in another package, in a fixture or mock folder, or
+   * (`unused`) another test uses the file's symbols and this one does not
+   * reach the file through any import.
    */
   nameOnly?: 'package' | 'fixture' | 'unused';
 }
@@ -312,6 +314,11 @@ export interface CombineInput {
    */
   tieBreak?: readonly string[];
   /**
+   * Tests that reach the file through other modules (a command's own test that
+   * calls the command's entry point): never `unused`.
+   */
+  reachTests?: readonly string[];
+  /**
    * Among the tests that changed with the file, list those that also use its
    * symbols first. Off by default: in the replay it helped in two
    * repositories and cost more in a third.
@@ -323,8 +330,9 @@ export interface CombineInput {
  * One ranking from the three kinds of evidence, in `order`. A test found by
  * several is listed once, where the strongest of them puts it. Weak evidence
  * comes after all of `order`: first the tests that only thin history names,
- * then the same-name tests that do not import the file and are in another
- * package or a fixture folder, or stand beside a test that uses its symbols.
+ * then the same-name tests that the import ranking does not have and that are
+ * in another package or a fixture folder, or stand beside a test that uses
+ * the file's symbols.
  */
 export function combineFirstTests(input: CombineInput): RankedTest[] {
   const order = input.order ?? DEFAULT_ORDER;
@@ -333,13 +341,14 @@ export function combineFirstTests(input: CombineInput): RankedTest[] {
   const packages = packageDirs(input.repoFiles);
   const tieBreak = input.tieBreak ?? input.importTests;
   const imports = new Set([...input.importTests, ...tieBreak]);
+  const reach = new Set(input.reachTests ?? []);
   const named = order.includes('name') ? nameTests(input.rel, tests, pairs, packages) : [];
   // A name alone is weak where the test is likely another file's: and where the import graph shows a
-  // test that uses this file, a same-name test that does not even import it.
+  // test that uses this file, a same-name test that does not even reach it.
   const nameOnly = (f: string): RankedTest['nameOnly'] => imports.has(f) ? undefined
     : inOtherPackage(input.rel, f, packages) ? 'package'
       : inFixtureFolder(input.rel, f) ? 'fixture'
-        : input.importTests.length > 0 ? 'unused' : undefined;
+        : input.importTests.length > 0 && !reach.has(f) ? 'unused' : undefined;
   const far = new Map<string, NonNullable<RankedTest['nameOnly']>>();
   for (const f of named) {
     const why = nameOnly(f);

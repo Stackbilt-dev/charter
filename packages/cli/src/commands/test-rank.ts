@@ -68,7 +68,8 @@ export interface FirstTestCandidate {
   /**
    * true when the only evidence is weak: thin history (the test changed with
    * the file in fewer than 3 commits, or in under a tenth of its commits,
-   * sweeps not counted), or the file's name on a test that does not import it
+   * sweeps not counted), or only the file's name on a test in another package
+   * or a fixture folder, or beside a test that does use the file
    * (`RankedTest.nameOnly`). Listed after the other tests, said to be weak
    * (`weak evidence:`, which is said of these tests only), and not made a
    * next action.
@@ -84,6 +85,8 @@ export interface FirstTestRanking {
   /** exported symbols the ranking searched for */
   symbols: string[];
   candidates: FirstTestCandidate[];
+  /** every test that runs code reaching a seed through its imports (not by types only), also those beyond the cap */
+  reaches: string[];
   /** transitive candidates beyond the cap, collapsed */
   collapsed: { count: number; maxDepth: number; note: string } | null;
   /** set when direct evidence ran out; null when there is a direct answer */
@@ -245,12 +248,12 @@ export function rankFirstTests(root: string, files: string[], opts: RankFirstTes
   const seedsRel = seeds.map((s) => toRel(absRoot, s));
 
   if (seeds.length === 0) {
-    return { seeds: files, symbols: [], candidates: [], collapsed: null, unknown: 'seed file not found' };
+    return { seeds: files, symbols: [], candidates: [], reaches: [], collapsed: null, unknown: 'seed file not found' };
   }
   // A seed the import graph cannot contain (YAML, Markdown, ...) has no
   // import evidence; say so without paying for the repo scan.
   if (!seeds.some(isGraphSource)) {
-    return { seeds: seedsRel, symbols: [], candidates: [], collapsed: null, unknown: 'not a source file the import graph covers' };
+    return { seeds: seedsRel, symbols: [], candidates: [], reaches: [], collapsed: null, unknown: 'not a source file the import graph covers' };
   }
   // One listing per folder answers every "does this import resolve?" below.
   const probe = opts.probe ?? createFileProbe();
@@ -450,5 +453,6 @@ export function rankFirstTests(root: string, files: string[], opts: RankFirstTes
       ? `no test references or imports ${seedLabel} directly; only transitive candidates`
       : `no test references or imports ${seedLabel}; evidence ran out`;
 
-  return { seeds: seedsRel, symbols, candidates, collapsed, unknown };
+  const reaches = scored.filter((s) => s.tier !== 'seed' && !s.typeOnly).map(relOf);
+  return { seeds: seedsRel, symbols, candidates, reaches, collapsed, unknown };
 }

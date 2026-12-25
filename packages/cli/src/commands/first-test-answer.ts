@@ -59,11 +59,22 @@ export function fileEvidence(
   const ranked = combineFirstTests({
     rel, repoFiles, commits: log.commits, importTests: direct.filter(c => c.tier === 'symbol').map(c => c.file),
     tieBreak: direct.filter(c => c.tier !== 'seed' && c.typeOnly !== true).map(c => c.file),
+    reachTests: ranking.reaches,
   });
   const has = (file: string): boolean => out.some(c => c.file === file);
+  // Only JS and TypeScript have an import graph: for another file nothing is said about imports.
+  const looked = ranking.unknown !== NOT_GRAPH && fs.existsSync(input);
+  const reached = new Set(ranking.reaches);
+  const nameOnly = (r: RankedTest): string => {
+    if (!r.nameOnly) return '';
+    const imports = !looked ? '' : byFile.get(r.file)?.typeOnly ? 'imports only types from it'
+      : reached.has(r.file) ? 'reaches it only through other modules' : 'Charter found no import of it';
+    const place = NAME_ONLY[r.nameOnly];
+    return place + (imports && `${place ? ', and' : ', but'} ${imports}`);
+  };
   const reasonOf = (r: RankedTest): string => {
     const says: Record<TestEvidence, string> = {
-      name: `has the same name as ${name}${r.nameOnly ? NAME_ONLY[r.nameOnly] : ''}`,
+      name: `has the same name as ${name}${nameOnly(r)}`,
       history: r.together !== undefined && r.of !== undefined ? togetherText({ together: r.together, of: r.of }) : 'changed together',
       import: byFile.get(r.file)?.reason ?? '',
     };
@@ -110,11 +121,11 @@ export function fileEvidence(
   return { tests: ordered.map((c, i) => ({ ...c, rank: i + 1 })), unknown: null, history };
 }
 
-/** Why a test's name alone is weak evidence (`RankedTest.nameOnly`), after "has the same name as <file>". */
+/** Where a test stands whose name alone is weak evidence (`RankedTest.nameOnly`), after "has the same name as <file>". */
 const NAME_ONLY: Record<NonNullable<RankedTest['nameOnly']>, string> = {
-  package: ', in another package, and does not import it',
-  fixture: ', in a fixture or mock folder, and does not import it',
-  unused: ', but does not import it',
+  package: ', in another package',
+  fixture: ', in a fixture or mock folder',
+  unused: '',
 };
 
 /** test-rank.ts's answer for a file the import graph cannot hold. */
