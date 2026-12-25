@@ -46,7 +46,7 @@
   "devDependencies": {
     "@stackbilt/cli": "workspace:*",
     "@types/node": "^26.6.11",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "~5.8.2",
     "vite": "7.3.8",
     "vitest": "^5.1.2",
