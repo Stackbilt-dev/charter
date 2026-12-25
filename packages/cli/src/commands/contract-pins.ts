@@ -80,7 +80,8 @@ export function isContractTestPath(relPath: string): boolean {
   return /contract/i.test(posix);
 }
 
-function listRepoFiles(root: string): string[] {
+/** Repo-relative paths (`/` separators) of the files git tracks or would track; a bounded walk outside a git work tree. */
+export function listRepoFiles(root: string): string[] {
   try {
     const out = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
       cwd: root,
@@ -119,8 +120,8 @@ function walk(root: string): string[] {
 }
 
 /** Repo-relative contract test files under the `*contract*` convention, sorted. */
-export function findContractTests(root: string): string[] {
-  return listRepoFiles(root).filter(isContractTestPath).map(toPosix).sort();
+export function findContractTests(root: string, repoFiles: readonly string[] = listRepoFiles(root)): string[] {
+  return repoFiles.filter(isContractTestPath).map(toPosix).sort();
 }
 
 interface ImportRef {
@@ -256,11 +257,12 @@ function loadContractTests(root: string, rels: string[]): ContractTest[] {
 
 /**
  * For each file, is its behaviour pinned by a contract test? `files` may be
- * absolute or relative to `root`. Order of results matches `files`.
+ * absolute or relative to `root`. Order of results matches `files`. Pass
+ * `repoFiles` (from `listRepoFiles`) to reuse a list the caller already has.
  */
-export function detectContractPins(root: string, files: string[]): ContractPin[] {
+export function detectContractPins(root: string, files: string[], repoFiles?: readonly string[]): ContractPin[] {
   const absRoot = path.resolve(root);
-  const contractTests = loadContractTests(absRoot, findContractTests(absRoot));
+  const contractTests = loadContractTests(absRoot, findContractTests(absRoot, repoFiles));
   const hasConvention = contractTests.length > 0;
 
   return files.map(file => {

@@ -276,3 +276,141 @@ describe('rankFirstTests (this repo)', () => {
     expectTierOrder(r.candidates);
   });
 });
+
+describe('tests named by their folder, and imports that name the compiled file', () => {
+  let root: string;
+  const write = (rel: string, content: string) => {
+    const abs = path.join(root, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content);
+  };
+  const rank = (seed: string) => rankFirstTests(root, [seed]);
+
+  beforeAll(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-test-rank-folder-'));
+    write('package.json', JSON.stringify({ name: 'fx', devDependencies: { ava: '^6.0.0' } }));
+    write('source/utils/merge.ts', 'export const validateAndMerge = (a: object) => a;\n');
+    write('source/view.tsx', 'export const View = () => null;\n');
+    write('source/esm.mts', 'export const esm = 1;\n');
+    write('source/common.cts', 'export const common = 1;\n');
+    write('source/dir/index.ts', 'export const fromIndex = 1;\n');
+    // ava style: test/<name>.ts, importing the compiled file's name.
+    write('test/merge.ts', "import test from 'ava';\nimport {validateAndMerge} from '../source/utils/merge.js';\n\ntest('merges', t => {\n\tt.truthy(validateAndMerge({}));\n});\n");
+    write('test/retry.ts', "import test from 'ava';\nimport {validateAndMerge} from '../source/utils/merge.js';\n\ntest.serial('retries', t => {\n\tvalidateAndMerge({});\n\tvalidateAndMerge({});\n\tt.pass();\n});\n");
+    write('test/helpers/index.ts', "import {validateAndMerge} from '../../source/utils/merge.js';\nexport const helper = () => validateAndMerge({});\n");
+    write('test/_setup.ts', "import {validateAndMerge} from '../source/utils/merge.js';\ntest('not collected', () => validateAndMerge({}));\n");
+    write('test/not-a-test.ts', "import {validateAndMerge} from '../source/utils/merge.js';\nexport const value = validateAndMerge({});\n");
+    write('test/exts.ts', [
+      "import test from 'ava';",
+      "import {View} from '../source/view.jsx';",
+      "import {esm} from '../source/esm.mjs';",
+      "import {common} from '../source/common.cjs';",
+      "import {fromIndex} from '../source/dir/index.js';",
+      "test('all', t => { t.truthy(View() ?? esm + common + fromIndex); });",
+      '',
+    ].join('\n'));
+    // vitest in a package of its own, and a package with no known runner.
+    write('pkg/package.json', JSON.stringify({ name: 'pkg', devDependencies: { vitest: '^3.0.0' } }));
+    write('pkg/src/thing.ts', 'export const thing = 1;\n');
+    write('pkg/src/thing.test.ts', "import { thing } from './thing';\nit('works', () => { thing; });\n");
+  });
+
+  afterAll(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('finds test/merge.ts and test/retry.ts for source/utils/merge.ts, imported as ../source/utils/merge.js', () => {
+    const r = rank('source/utils/merge.ts');
+    expect(r.unknown).toBeNull();
+    expect(r.candidates.map(c => [c.file, c.tier])).toEqual([['test/retry.ts', 'symbol'], ['test/merge.ts', 'symbol']]);
+    expect(r.candidates[0].reason).toBe('calls validateAndMerge (3)');
+  });
+
+  it('leaves out helpers, _-prefixed files and files under test/ that declare no test', () => {
+    const files = rank('source/utils/merge.ts').candidates.map(c => c.file);
+    expect(files).not.toContain('test/helpers/index.ts');
+    expect(files).not.toContain('test/_setup.ts');
+    expect(files).not.toContain('test/not-a-test.ts');
+  });
+
+  it.each([
+    ['source/view.tsx', '.jsx'],
+    ['source/esm.mts', '.mjs'],
+    ['source/common.cts', '.cjs'],
+    ['source/dir/index.ts', 'index.js'],
+  ])('finds the test for %s, imported with %s', (seed) => {
+    const r = rank(seed);
+    expect(r.unknown, seed).toBeNull();
+    expect(r.candidates[0]).toMatchObject({ file: 'test/exts.ts', tier: 'symbol' });
+  });
+
+  it('prints the command of the runner the nearest package.json names', () => {
+    expect(rank('source/utils/merge.ts').candidates[0].command).toBe('npx ava test/retry.ts');
+    expect(rank('pkg/src/thing.ts').candidates[0].command).toBe('pnpm exec vitest run pkg/src/thing.test.ts');
+    fs.writeFileSync(path.join(root, 'pnpm-lock.yaml'), '');
+    try {
+      expect(rank('source/utils/merge.ts').candidates[0].command).toBe('pnpm exec ava test/retry.ts');
+    } finally {
+      fs.rmSync(path.join(root, 'pnpm-lock.yaml'));
+    }
+  });
+
+  it('gives a folder-named test no command when no package.json names a runner, and says why', () => {
+    const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-test-rank-bare-'));
+    try {
+      fs.mkdirSync(path.join(bare, 'test'));
+      fs.writeFileSync(path.join(bare, 'lib.ts'), 'export const lib = 1;\n');
+      fs.writeFileSync(path.join(bare, 'test', 'lib.ts'), "import { lib } from '../lib.js';\ntest('lib', () => { lib; });\n");
+      fs.writeFileSync(path.join(bare, 'lib.test.ts'), "import { lib } from './lib';\ntest('lib', () => { lib; lib; });\n");
+      const r = rankFirstTests(bare, ['lib.ts']);
+      const byFile = Object.fromEntries(r.candidates.map(c => [c.file, c]));
+      // A `*.test.ts` name keeps the command Charter has always printed.
+      expect(byFile['lib.test.ts'].command).toBe('pnpm exec vitest run lib.test.ts');
+      expect(byFile['test/lib.ts'].command).toBeNull();
+      expect(byFile['test/lib.ts'].commandNote).toMatch(/runner is unknown/);
+    } finally {
+      fs.rmSync(bare, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('weak direct evidence (import tier)', () => {
+  let root: string;
+  const write = (rel: string, content: string) => {
+    const abs = path.join(root, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content);
+  };
+
+  beforeAll(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-test-rank-weak-'));
+    write('src/App.tsx', 'class App {}\nexport const createTestHook = () => {};\nexport default App;\n');
+    write('src/a-types.test.ts', "import type App from './App';\nlet app: App;\nit('x', () => { app; });\n");
+    write('src/inline-types.test.ts', "import { type createTestHook } from './App';\nlet hook: typeof createTestHook;\nit('x', () => { hook; });\n");
+    write('src/z-side-effect.test.ts', "import './App';\nit('x', () => {});\n");
+    write('src/Plain.tsx', 'export default function Plain() { return null; }\n');
+    write('src/plain.test.tsx', "import Plain from './Plain';\nit('renders', () => { Plain(); Plain(); });\n");
+    write('src/unused-default.test.tsx', "import Plain from './Plain';\nit('renders nothing', () => {});\n");
+  });
+
+  afterAll(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('ranks a test that runs the file above tests that import only its types, and says which is which', () => {
+    const r = rankFirstTests(root, ['src/App.tsx']);
+    expect(r.candidates.map(c => [c.file, c.tier, c.typeOnly ?? false])).toEqual([
+      ['src/z-side-effect.test.ts', 'import', false],
+      ['src/a-types.test.ts', 'import', true],
+      ['src/inline-types.test.ts', 'import', true],
+    ]);
+    expect(r.candidates[0].reason).toBe('imports App.tsx directly but none of its exported symbols');
+    expect(r.candidates[1].reason).toBe('imports only types from App.tsx, so it may not run its code');
+  });
+
+  it('counts uses of a default import as symbol evidence, but not the import statement alone', () => {
+    const r = rankFirstTests(root, ['src/Plain.tsx']);
+    expect(r.candidates[0]).toMatchObject({ file: 'src/plain.test.tsx', tier: 'symbol', reason: 'calls default (2)' });
+    expect(r.candidates[1]).toMatchObject({ file: 'src/unused-default.test.tsx', tier: 'import' });
+  });
+});

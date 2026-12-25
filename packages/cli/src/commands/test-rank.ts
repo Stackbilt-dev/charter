@@ -10,9 +10,12 @@
  * Ranking, strongest evidence first:
  *   1. symbol     - the test imports one of the seed's exported symbols, by
  *                   name, from a module that reaches the seed (or from the
- *                   seed's own package name). Ordered by reference count.
+ *                   seed's own package name), in an import that is not
+ *                   type-only. Ordered by reference count.
  *   2. import     - the test imports the seed directly but none of its
- *                   exported symbols by name.
+ *                   exported symbols by name. Weak evidence, and said so;
+ *                   weakest when the import is type-only (`typeOnly`), which
+ *                   runs none of the seed's code.
  *   3. transitive - the test reaches the seed only through other modules.
  *                   Capped; the rest are collapsed into a count.
  * When there is no direct evidence (tiers 1-2), `unknown` says so instead of
@@ -24,10 +27,15 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { buildGraph, resolveSpecifier, DEFAULT_MAX_DEPTH } from '@stackbilt/blast';
-import type { DependencyGraph } from '@stackbilt/blast';
+import { buildGraph, createFileProbe, resolveSpecifier, DEFAULT_MAX_DEPTH } from '@stackbilt/blast';
+import type { DependencyGraph, FileProbe } from '@stackbilt/blast';
 import { canonicalRepoFile } from './adf-path-tokens';
-import { quoteArg, shownPath } from './shell-quote';
+import { shownPath } from './shell-quote';
+import {
+  createRunnerLookup, firstTestCommand, isTestFile, isTestFolderFile, looksLikeTestSource, NO_COMMAND_NOTE, NO_RUNNER_NOTE,
+} from './test-files';
+
+export { firstTestCommand, isTestFile, NO_COMMAND } from './test-files';
 
 export type FirstTestTier = 'seed' | 'symbol' | 'import' | 'transitive';
 
@@ -50,6 +58,8 @@ export interface FirstTestCandidate {
   command: string | null;
   /** set only when `command` is null: why no command is given */
   commandNote?: string;
+  /** true (import tier only) when the test imports nothing but types from the seed, so it may not run its code */
+  typeOnly?: true;
 }
 
 export interface FirstTestRanking {
@@ -69,24 +79,19 @@ export interface RankFirstTestsOptions {
   symbols?: string[];
   /** reuse a prebuilt graph of `root` (skips the scan) */
   graph?: DependencyGraph;
+  /** the probe `graph` was built with, so its folder listings are reused */
+  probe?: FileProbe;
   /** max import distance for transitive candidates (default: blast's 3) */
   maxDepth?: number;
   /** transitive candidates listed before collapsing (default: 3) */
   transitiveCap?: number;
 }
 
-const EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
-// Matches what test runners collect (`*.test.ts`, `*.spec.js`, ...); a plain
-// helper or fixture inside `__tests__/` is not itself a runnable test.
-const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
+const EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts'];
 const DEFAULT_TRANSITIVE_CAP = 3;
 // Reach used to validate symbol evidence: a test importing the symbol from a
 // module this many hops above the seed still counts as calling the seed's code.
 const SYMBOL_REACH = 8;
-
-export function isTestFile(file: string): boolean {
-  return TEST_FILE.test(file);
-}
 
 /** True for a file the import graph can contain (by extension). */
 export function isGraphSource(file: string): boolean {
@@ -118,26 +123,39 @@ interface ImportBinding {
   /** exported name -> local name */
   named: Map<string, string>;
   namespace: string | null;
+  /** local name of the default import */
+  defaultLocal: string | null;
+  /** `import type ...`, or every name marked `type`: erased when compiled, so it runs nothing */
+  typeOnly: boolean;
 }
+
+const IMPORT_STATEMENT = /\bimport\s+(type\s+(?!from\b))?([\w$\s,{}*]*?)\s*from\s*['"]([^'"]+)['"]/g;
 
 function extractImportBindings(src: string): ImportBinding[] {
   const out: ImportBinding[] = [];
-  const re = /\bimport\s+(?:type\s+)?([\w$\s,{}*]*?)\s*from\s*['"]([^'"]+)['"]/g;
-  for (const m of src.matchAll(re)) {
-    const clause = m[1];
+  for (const m of src.matchAll(IMPORT_STATEMENT)) {
+    const clause = m[2];
     const named = new Map<string, string>();
     const braces = clause.match(/\{([^}]*)\}/);
+    let values = 0;
     if (braces) {
       for (const part of braces[1].split(',')) {
         const [imported, local] = part.trim().replace(/^type\s+/, '').split(/\s+as\s+/).map((s) => s.trim());
-        if (imported) named.set(imported, local || imported);
+        if (!imported) continue;
+        named.set(imported, local || imported);
+        if (!/^type\s/.test(part.trim())) values++;
       }
     }
     const ns = clause.match(/\*\s*as\s+([\w$]+)/);
-    out.push({ specifier: m[2], named, namespace: ns ? ns[1] : null });
+    const def = clause.match(/^\s*([\w$]+)\s*(?:,|$)/);
+    const typeOnly = Boolean(m[1]) || (values === 0 && named.size > 0 && !ns && !def);
+    out.push({ specifier: m[3], named, namespace: ns ? ns[1] : null, defaultLocal: def ? def[1] : null, typeOnly });
   }
   return out;
 }
+
+/** The name a seed's default export is counted under: it has none of its own. */
+const DEFAULT_EXPORT = 'default';
 
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -195,23 +213,6 @@ function toRel(root: string, file: string): string {
   return path.relative(root, file).split(path.sep).join('/');
 }
 
-/** Why a test has no command, as text answers say it after the reason. */
-export const NO_COMMAND = 'its file name has characters some shells or the test runner read specially';
-/** The same as a candidate's `commandNote`. */
-const NO_COMMAND_NOTE = 'Not shown as a command: the file name has characters some shells or the test runner read specially.';
-
-/**
- * The command that runs `relFile`, or null when no command can run it the
- * same way in bash, PowerShell and cmd (#448). A path of safe characters is
- * printed as is, and one with a space is double-quoted. Any other name (a
- * curly quote, `&`, `%`, `$`, a line break, ...) gets no command, and nor
- * does one starting with `-`, which vitest would read as an option.
- */
-export function firstTestCommand(relFile: string): string | null {
-  const q = quoteArg(relFile);
-  return q.posixOnly || relFile.startsWith('-') ? null : `pnpm exec vitest run ${q.text}`;
-}
-
 /**
  * Rank the test files to run first for a change to `files`.
  * `files` may be absolute or relative to `root`.
@@ -235,12 +236,18 @@ export function rankFirstTests(root: string, files: string[], opts: RankFirstTes
   if (!seeds.some(isGraphSource)) {
     return { seeds: seedsRel, symbols: [], candidates: [], collapsed: null, unknown: 'not a source file the import graph covers' };
   }
-  const graph = opts.graph ?? buildGraph(absRoot);
+  // One listing per folder answers every "does this import resolve?" below.
+  const probe = opts.probe ?? createFileProbe();
+  const graph = opts.graph ?? buildGraph(absRoot, { probe });
+  const resolve = (specifier: string, from: string): string | null => resolveSpecifier(specifier, from, absRoot, EXTENSIONS, {}, probe);
 
   const exported = new Set<string>();
+  let hasDefault = false;
   for (const seed of seeds) {
     try {
-      for (const s of extractExportedSymbols(fs.readFileSync(seed, 'utf8'))) exported.add(s);
+      const text = fs.readFileSync(seed, 'utf8');
+      for (const s of extractExportedSymbols(text)) exported.add(s);
+      if (/\bexport\s+default\b|\bas\s+default\b/.test(stripComments(text))) hasDefault = true;
     } catch {
       /* unreadable seed: no symbol evidence */
     }
@@ -254,7 +261,7 @@ export function rankFirstTests(root: string, files: string[], opts: RankFirstTes
   for (const seed of seeds) {
     const pkg = findPackage(seed, absRoot);
     if (!pkg) continue;
-    const entry = resolveSpecifier(pkg.dir, seed, absRoot, EXTENSIONS, {});
+    const entry = resolve(pkg.dir, seed);
     const d = entry ? depths.get(entry) : undefined;
     if (d !== undefined) pkgEntries.set(pkg.name, d);
   }
@@ -265,20 +272,31 @@ export function rankFirstTests(root: string, files: string[], opts: RankFirstTes
     return undefined;
   };
 
-  type Scored = { abs: string; tier: FirstTestTier; depth: number | null; total: number; refs: Record<string, number>; called: Set<string> };
+  type Scored = { abs: string; tier: FirstTestTier; depth: number | null; total: number; refs: Record<string, number>; called: Set<string>; typeOnly: boolean };
   const scored: Scored[] = [];
   for (const file of graph.imports.keys()) {
-    if (!isTestFile(file)) continue;
+    // A test by its name, or by its folder and its text (see test-files.ts).
+    const named = isTestFile(file);
+    if (!named && !isTestFolderFile(toRel(absRoot, file))) continue;
     const graphDepth = depths.get(file);
+    let src: string | null = null;
+    if (!named) {
+      if (graphDepth === undefined && pkgEntries.size === 0) continue;
+      try {
+        src = stripComments(fs.readFileSync(file, 'utf8'));
+      } catch {
+        continue;
+      }
+      if (!looksLikeTestSource(src)) continue;
+    }
     if (seeds.includes(file)) {
-      scored.push({ abs: file, tier: 'seed', depth: 0, total: 0, refs: {}, called: new Set() });
+      scored.push({ abs: file, tier: 'seed', depth: 0, total: 0, refs: {}, called: new Set(), typeOnly: false });
       continue;
     }
-    let src: string | null = null;
     let viaPackage: number | undefined;
     if (graphDepth === undefined && pkgEntries.size > 0) {
       try {
-        src = stripComments(fs.readFileSync(file, 'utf8'));
+        src ??= stripComments(fs.readFileSync(file, 'utf8'));
       } catch {
         continue;
       }
@@ -297,32 +315,60 @@ export function rankFirstTests(root: string, files: string[], opts: RankFirstTes
     const refs: Record<string, number> = {};
     const called = new Set<string>();
     let total = 0;
+    let body: string | undefined;
+    // References through imports that are not type-only: only these can run the seed's code.
+    let valueTotal = 0;
+    // Imports of a seed itself: by type only, or in a way that runs its code.
+    let typeImports = 0;
+    let valueImports = 0;
     for (const binding of extractImportBindings(src)) {
-      const resolved = resolveSpecifier(binding.specifier, file, absRoot, EXTENSIONS, {});
+      const resolved = resolve(binding.specifier, file);
+      const direct = resolved !== null && seeds.includes(resolved);
+      if (direct && binding.typeOnly) typeImports++;
+      else if (direct) valueImports++;
       let d = resolved ? depths.get(resolved) : undefined;
       if (d === undefined && !resolved) {
         d = bareDepth(binding.specifier);
         if (d !== undefined) viaPackage = Math.min(viaPackage ?? Infinity, d + 1);
       }
       if (d === undefined) continue;
+      const count = (sym: string, tokens: string[]): void => {
+        for (const token of tokens) {
+          const { count: n, called: isCall } = countRefs(src as string, token);
+          if (n === 0) continue;
+          refs[sym] = (refs[sym] ?? 0) + n;
+          total += n;
+          if (!binding.typeOnly) valueTotal += n;
+          if (isCall) called.add(sym);
+        }
+      };
       for (const sym of symbols) {
         const tokens: string[] = [];
         const local = binding.named.get(sym);
         if (local) tokens.push(local);
         if (binding.namespace) tokens.push(`${binding.namespace}.${sym}`);
-        for (const token of tokens) {
-          const { count, called: isCall } = countRefs(src, token);
-          if (count === 0) continue;
-          refs[sym] = (refs[sym] ?? 0) + count;
-          total += count;
-          if (isCall) called.add(sym);
+        count(sym, tokens);
+      }
+      // `import App from './App'`: the seed's default export, used under the test's own name for it.
+      // Counted outside the import statements, so a default import that nothing uses is no evidence.
+      if (direct && hasDefault && !opts.symbols && !binding.typeOnly && binding.defaultLocal) {
+        body ??= src.replace(IMPORT_STATEMENT, '');
+        const uses = countRefs(body, binding.defaultLocal);
+        if (uses.count > 0) {
+          refs[DEFAULT_EXPORT] = (refs[DEFAULT_EXPORT] ?? 0) + uses.count;
+          total += uses.count;
+          valueTotal += uses.count;
+          if (uses.called) called.add(DEFAULT_EXPORT);
         }
       }
     }
     const depth = graphDepth ?? viaPackage ?? null;
-    if (total > 0) scored.push({ abs: file, tier: 'symbol', depth, total, refs, called });
-    else if (depth === 1) scored.push({ abs: file, tier: 'import', depth, total, refs, called });
-    else if (depth !== null && depth <= maxDepth) scored.push({ abs: file, tier: 'transitive', depth, total, refs, called });
+    const typeOnly = typeImports > 0 && valueImports === 0;
+    // Names imported with `import type` are erased when compiled: a test that uses nothing else of the
+    // seed is not symbol evidence that it runs the seed's code (#467).
+    if (valueTotal > 0) scored.push({ abs: file, tier: 'symbol', depth, total, refs, called, typeOnly: false });
+    else if (depth === 1) scored.push({ abs: file, tier: 'import', depth, total: 0, refs: {}, called, typeOnly });
+    else if (depth !== null && depth <= maxDepth) scored.push({ abs: file, tier: 'transitive', depth, total: 0, refs: {}, called, typeOnly: false });
   }
 
   const tierOrder: Record<FirstTestTier, number> = { seed: 0, symbol: 1, import: 2, transitive: 3 };
@@ -331,6 +377,7 @@ export function rankFirstTests(root: string, files: string[], opts: RankFirstTes
     (a, b) =>
       tierOrder[a.tier] - tierOrder[b.tier] ||
       b.total - a.total ||
+      Number(a.typeOnly) - Number(b.typeOnly) ||
       (a.depth ?? Infinity) - (b.depth ?? Infinity) ||
       (relOf(a) < relOf(b) ? -1 : relOf(a) > relOf(b) ? 1 : 0),
   );
@@ -341,6 +388,7 @@ export function rankFirstTests(root: string, files: string[], opts: RankFirstTes
   // Shown, not raw: a file name with shell syntax or a bidi override must not land after a command.
   const seedLabel = seedsRel.length === 1 ? shownPath(path.posix.basename(seedsRel[0])) : 'the seed files';
 
+  const runners = createRunnerLookup(absRoot);
   const candidates = shown.map((s, i): FirstTestCandidate => {
     const file = relOf(s);
     let reason: string;
@@ -350,11 +398,17 @@ export function rankFirstTests(root: string, files: string[], opts: RankFirstTes
         .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
         .map(([sym, n]) => `${shownPath(sym)} (${n})`);
       reason = `${s.called.size > 0 ? 'calls' : 'references'} ${parts.join(', ')}`;
-    } else if (s.tier === 'import') reason = `imports ${seedLabel} directly but none of its exported symbols`;
+    } else if (s.tier === 'import' && s.typeOnly) reason = `imports only types from ${seedLabel}, so it may not run its code`;
+    else if (s.tier === 'import') reason = `imports ${seedLabel} directly but none of its exported symbols`;
     else reason = `reaches ${seedLabel} only transitively (depth ${s.depth})`;
-    const c: FirstTestCandidate = { file, rank: i + 1, tier: s.tier, reason, depth: s.depth, command: firstTestCommand(file) };
+    const runner = runners.runnerFor(file);
+    // A test known only by its folder is not a vitest test by default: no runner, no command.
+    const runnable = runner !== null || isTestFile(file);
+    const command = runnable ? firstTestCommand(file, runner ?? 'vitest', runners.pnpm) : null;
+    const c: FirstTestCandidate = { file, rank: i + 1, tier: s.tier, reason, depth: s.depth, command };
     if (s.tier === 'symbol') c.refs = s.refs;
-    if (c.command === null) c.commandNote = NO_COMMAND_NOTE;
+    if (s.typeOnly) c.typeOnly = true;
+    if (command === null) c.commandNote = runnable ? NO_COMMAND_NOTE : NO_RUNNER_NOTE;
     return c;
   });
 

@@ -159,7 +159,8 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
  * modules that are missing, unreadable or could not be parsed (`unreadable`), `binds` (false means
  * Charter has nothing file-specific to add), then `contract` (#445), `tests`
  * and `testsUnknown` (#444), `fresh` (#440), `nextActions` and `taskModules`
- * (#460: modules only `--keywords` loaded, which never set `binds`).
+ * (#460: modules only `--keywords` loaded, which never set `binds`), and
+ * `pathRules` (rules, in any module, whose text names one of the files).
  * Additive: present only with --files; the existing keys keep their order.
  */
 function filesFields(
@@ -172,6 +173,6 @@ function filesFields(
 ): Partial<Preflight> & { binds?: boolean } {
   if (files.length === 0) return {};
   const { preflight, binds } = preflightAnswer(aiDir, manifest, resolvedModules, files, cwd, root);
-  const { rules, ceilings, unreadable, contract, tests, testsUnknown, fresh, nextActions, taskModules } = preflight;
-  return { ceilings, rules, unreadable, binds, contract, tests, testsUnknown, fresh, nextActions, taskModules };
+  const { rules, ceilings, unreadable, contract, tests, testsUnknown, fresh, nextActions, taskModules, pathRules } = preflight;
+  return { ceilings, rules, unreadable, binds, contract, tests, testsUnknown, fresh, nextActions, taskModules, pathRules };
 }

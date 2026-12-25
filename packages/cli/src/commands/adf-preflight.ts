@@ -10,16 +10,21 @@
  * Shared by the CLI and MCP `getProjectContext` so both give the same answer.
  */
 
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseAdf, resolveModules } from '@stackbilt/adf';
 import type { Manifest, AdfSection } from '@stackbilt/adf';
 import { computeFileCeilings, displayFrom } from './adf-ceilings';
 import type { FileCeiling } from './adf-ceilings';
 import { sectionIndex } from './adf-manifest-register';
+import { locate, readModuleText, sectionItems } from './adf-rule-source';
 import { aiParentDir, fileRoutingKeywords, relativizeFilePath, resolvePathTokenRoot } from './adf-path-tokens';
-import { computePreflightParts, formatPreflightParts, preflightNextActions } from './adf-preflight-parts';
+import { readPathRules } from './adf-path-rules';
+import type { PathRule } from './adf-path-rules';
+import { computePreflightParts, formatPreflightParts, knownRunFirstLines, preflightNextActions } from './adf-preflight-parts';
 import type { PreflightParts } from './adf-preflight-parts';
+import { listRepoFiles } from './contract-pins';
+
+export { locate, readFailureReason } from './adf-rule-source';
 
 export interface BindingRule {
   module: string;
@@ -52,6 +57,12 @@ export interface Preflight extends PreflightParts {
    * `rules`, but they never make a file bind.
    */
   taskModules: string[];
+  /**
+   * Rules, in any module the manifest lists (default ones included), whose
+   * text names one of the files by its path, a folder above it or a glob
+   * (adf-path-rules.ts). Any of them makes the file bind.
+   */
+  pathRules: PathRule[];
 }
 
 /** Split a comma-separated --files value. */
@@ -70,39 +81,9 @@ export function fileLabels(
   root: string = resolvePathTokenRoot(aiDir, cwd),
 ): string[] {
   const project = aiParentDir(aiDir, cwd);
-  return files.map(f => relativizeFilePath(f, root, cwd, project) ?? f);
-}
-
-function sectionItems(section: AdfSection): string[] {
-  const c = section.content;
-  if (c.type === 'list') return c.items;
-  if (c.type === 'map') return c.entries.map(e => `${e.key}: ${e.value}`);
-  if (c.type === 'text') return c.value ? [c.value] : [];
-  // Metric entries are reported through `ceilings`, measured live.
-  return [];
-}
-
-/**
- * 1-based line of each item in the `occurrence`-th section headed `key`;
- * an item not found falls back to the header line, or to 0 if there is no such
- * section. A section's body runs until the next header, so column-0 list items
- * (`- item`, which the parser accepts) stay inside their section. For several
- * sections of one file, pass its `index` so that the file is scanned once.
- */
-export function locate(lines: string[], key: string, items: string[], occurrence = 0, index = sectionIndex(lines)): number[] {
-  const header = index.filter(s => s.key === key)[occurrence]?.line;
-  if (header === undefined) return items.map(() => 0);
-  const end = index.find(s => s.line > header)?.line ?? lines.length;
-  let cursor = header + 1;
-  return items.map((item) => {
-    for (let i = cursor; i < end; i++) {
-      if (lines[i].includes(item)) {
-        cursor = i + 1;
-        return i + 1;
-      }
-    }
-    return header + 1;
-  });
+  // A path outside the repo is shown as given, with `/` on Windows like every other path in the answer.
+  const asGiven = (f: string): string => process.platform === 'win32' ? f.replace(/\\/g, '/') : f;
+  return files.map(f => relativizeFilePath(f, root, cwd, project) ?? asGiven(f));
 }
 
 export interface ModuleRules {
@@ -163,34 +144,6 @@ export function readBindingRules(
   return out;
 }
 
-/**
- * Why a module read failed, without the absolute path Node puts in its error
- * messages (the answer stays the same on every machine).
- */
-export function readFailureReason(err: unknown): string {
-  const code = (err as NodeJS.ErrnoException | undefined)?.code;
-  if (code === 'ENOENT' || code === 'ENOTDIR') return 'not found';
-  if (code === 'EACCES' || code === 'EPERM') return `permission denied (${code})`;
-  if (code === 'EISDIR') return 'not a file';
-  return code ? `read failed (${code})` : 'read failed';
-}
-
-/** The module's text, or why it can't be read: `not found`, `not a file`, `permission denied`, or the error code. */
-function readModuleText(modPath: string): string | { reason: string } {
-  let stat: fs.Stats;
-  try {
-    stat = fs.statSync(modPath);
-  } catch (err) {
-    return { reason: readFailureReason(err) };
-  }
-  if (!stat.isFile()) return { reason: 'not a file' };
-  try {
-    return fs.readFileSync(modPath, 'utf-8');
-  } catch (err) {
-    return { reason: readFailureReason(err) };
-  }
-}
-
 /** Rules only (kept for existing callers); see `readBindingRules` for unreadable modules. */
 export function collectBindingRules(
   aiDir: string,
@@ -213,7 +166,17 @@ export function buildPreflight(
   // ceilings and labels all resolve files against this one root.
   const { rules, unreadable } = readBindingRules(path.resolve(cwd, aiDir), manifest, resolvedModules, root);
   const ceilings = computeFileCeilings(aiDir, manifest, files, { cwd, root });
-  const parts = computePreflightParts(root, files, fileLabels(aiDir, files, cwd, root), cwd, aiParentDir(aiDir, cwd));
+  const labels = fileLabels(aiDir, files, cwd, root);
+  const project = aiParentDir(aiDir, cwd);
+  // One `git ls-files` for the contract tests and for the rules that name a file.
+  const repoFiles = listRepoFiles(root);
+  const parts = computePreflightParts(root, files, labels, cwd, project, repoFiles);
+  const pathRules = readPathRules(path.resolve(cwd, aiDir), manifest, files.map((f, i) => {
+    const rel = relativizeFilePath(f, root, cwd, project);
+    const fromProject = rel === null ? '' : path.relative(project, path.join(root, rel)).split(path.sep).join('/');
+    const projectRel = fromProject === '' || fromProject === rel || fromProject.startsWith('..') || path.isAbsolute(fromProject) ? null : fromProject;
+    return { rel, projectRel, label: labels[i] };
+  }), root, repoFiles);
   // Modules the files' own path keywords trigger; the rest came from the task.
   const fromFiles = new Set(resolveModules(manifest, fileRoutingKeywords(files, aiDir, cwd, root)));
   const taskModules = onDemandModules(manifest, resolvedModules).filter(m => !fromFiles.has(m));
@@ -222,8 +185,9 @@ export function buildPreflight(
     ceilings,
     unreadable,
     ...parts,
-    nextActions: preflightNextActions(rules, ceilings, unreadable, parts, taskModules),
+    nextActions: preflightNextActions(rules, ceilings, unreadable, parts, taskModules, pathRules),
     taskModules,
+    pathRules,
   };
 }
 
@@ -259,24 +223,42 @@ export function moduleFileAttribution(
 }
 
 /**
- * True when a file's own path keywords resolve an on-demand module, a
- * ceiling tracks one of the files, or a contract test pins one of them. A
+ * True when a file's own path keywords resolve an on-demand module, a rule
+ * names one of the files by its path, a ceiling tracks one of them, or a
+ * contract test pins one of them. A
  * module only the task or `--keywords` resolves (`taskModules`) does not count.
  */
 export function preflightBinds(manifest: Manifest, resolvedModules: string[], p: Preflight): boolean {
-  return p.ceilings.length > 0 || p.contract.pinned === true ||
+  return p.ceilings.length > 0 || p.contract.pinned === true || p.pathRules.length > 0 ||
     onDemandModules(manifest, resolvedModules).some(m => !p.taskModules.includes(m));
 }
 
 const PAD = '           ';
 
-/** One line per load-bearing rule of `mod`, or one line saying why there is none. */
-function moduleLines(mod: string, p: Preflight, suffix: string): string[] {
+/**
+ * One line per load-bearing rule of `mod`, or one line saying why there is
+ * none. Rules in `shown` (`file:line`) are already printed as rules that name
+ * the file, and are left out.
+ */
+function moduleLines(mod: string, p: Preflight, suffix: string, shown: ReadonlySet<string> = new Set()): string[] {
   const bad = p.unreadable.find(u => u.module === mod);
   if (bad) return [`${mod} (unreadable: ${bad.reason})  (${bad.file})${suffix}`];
   const modRules = p.rules.filter(r => r.module === mod);
   if (modRules.length === 0) return [`${mod} (no load-bearing rules)${suffix}`];
-  return modRules.map(r => `${mod} → "${r.rule}"  (${r.file}:${r.line})${suffix}`);
+  return modRules.filter(r => !shown.has(`${r.file}:${r.line}`)).map(r => `${mod} → "${r.rule}"  (${r.file}:${r.line})${suffix}`);
+}
+
+/**
+ * One line per rule that names a file: the rule, where it is, and the path
+ * in it that matched. A rule outside a load-bearing section says so: it may
+ * describe the file more than it constrains it.
+ */
+function pathRuleLines(p: Preflight, fileCount: number): string[] {
+  return p.pathRules.map((r) => {
+    const forWhom = fileCount > 1 && r.for.length < fileCount ? ` for ${r.for.join(', ')}` : '';
+    const weight = r.weight === 'load-bearing' ? '' : `, ${r.weight ?? 'no weight'}`;
+    return `${r.module} → "${r.rule}"  (${r.file}:${r.line}, names ${r.names}${weight})${forWhom}`;
+  });
 }
 
 /** `label` on the first line, the padding on the rest. */
@@ -287,7 +269,9 @@ function labelled(label: string, lines: string[]): string[] {
 /**
  * Human-readable preflight block. One short line when nothing binds the
  * files and the task loads no module of its own; the task's modules follow
- * under `For task:` when it does.
+ * under `For task:` when it does. "Nothing binds" is about rules, ceilings
+ * and contract pins only: a first test that direct evidence names is still
+ * printed after it, as `Run first:`.
  */
 export function formatPreflight(
   manifest: Manifest,
@@ -300,22 +284,26 @@ export function formatPreflight(
   const forTask = labelled('For task:  ', taskLines);
   if (!preflightBinds(manifest, resolvedModules, p)) {
     const list = files.join(', ');
-    if (taskLines.length === 0) return [`Nothing binds ${list}: no on-demand module or ceiling applies. Default modules only.`];
+    const runFirst = labelled('Run first: ', knownRunFirstLines(p));
+    if (taskLines.length === 0) return [`Nothing binds ${list}: no on-demand module or ceiling applies. Default modules only.`, ...runFirst];
     // Nothing binds the files, but the task loads modules of its own (#460).
     const head = files.length > 1
       ? `Nothing binds ${list} themselves (no module their paths trigger, no ceiling, no contract pin). The task loads:`
       : `Nothing binds ${list} itself (no module its path triggers, no ceiling, no contract pin). The task loads:`;
-    return [head, ...forTask];
+    return [head, ...forTask, ...runFirst];
   }
   const out: string[] = [];
   // With several files, name the file(s) each module and ceiling applies to.
   const many = files.length > 1;
-  const binds = onDemandModules(manifest, resolvedModules).filter(m => !p.taskModules.includes(m)).flatMap((mod) => {
+  // Rules that name the file come first: they are about this file, not its kind.
+  const named = pathRuleLines(p, files.length);
+  const shown = new Set(p.pathRules.map(r => `${r.file}:${r.line}`));
+  const binds = named.concat(onDemandModules(manifest, resolvedModules).filter(m => !p.taskModules.includes(m)).flatMap((mod) => {
     const owners = attribution?.get(mod);
     // No suffix when the module applies to every file: the list would be noise.
     const forWhom = !many || !owners || owners.length === 0 || owners.length === files.length ? '' : ` for ${owners.join(', ')}`;
-    return moduleLines(mod, p, forWhom);
-  });
+    return moduleLines(mod, p, forWhom, shown);
+  }));
   if (binds.length === 0) binds.push('no on-demand module (default modules only)');
   out.push(...labelled('Binds:     ', binds), ...forTask);
 
