@@ -13,7 +13,8 @@ import { getFlag } from '../flags';
 import { getDefaultConfigJSON } from '../config';
 import { backupFile, dirLabel, tryEnsureBackupGitignore } from './adf-scaffold-merge';
 
-export type StackPreset = 'worker' | 'frontend' | 'backend' | 'fullstack' | 'docs' | 'rust-wasm';
+/** 'minimal' is the neutral preset: no stack modules and no blessed patterns, for a repo whose stack Charter did not find. */
+export type StackPreset = 'worker' | 'frontend' | 'backend' | 'fullstack' | 'docs' | 'rust-wasm' | 'minimal';
 
 const PATTERN_TEMPLATES: Record<StackPreset, unknown[]> = {
   worker: [
@@ -186,6 +187,8 @@ const PATTERN_TEMPLATES: Record<StackPreset, unknown[]> = {
       status: 'ACTIVE',
     },
   ],
+  // Neutral: Charter found no stack, so it blesses nothing. The team adds its own.
+  minimal: [],
   'rust-wasm': [
     {
       name: 'Compilation Pipeline',
@@ -532,7 +535,7 @@ export function initializeCharter(configDir: string, replace: boolean, initOptio
 }
 
 function isValidPreset(value: string | undefined): value is StackPreset {
-  return value === 'worker' || value === 'frontend' || value === 'backend' || value === 'fullstack' || value === 'docs' || value === 'rust-wasm';
+  return value === 'worker' || value === 'frontend' || value === 'backend' || value === 'fullstack' || value === 'docs' || value === 'rust-wasm' || value === 'minimal';
 }
 
 // ============================================================================
@@ -616,7 +619,7 @@ class GuidedLineReader {
  * closes would leave it waiting forever. Null when it can run.
  */
 function guidedRefusal(options: CLIOptions): { errorCode: string; message: string } | null {
-  const alternative = 'Nothing was written. Run `charter init --preset <worker|frontend|backend|fullstack|docs|rust-wasm>` instead ' +
+  const alternative = 'Nothing was written. Run `charter init --preset <worker|frontend|backend|fullstack|docs|rust-wasm|minimal>` instead ' +
     '(add --force to replace existing templates; each is backed up first).';
   if (options.format !== 'text') {
     return { errorCode: 'GUIDED_REQUIRES_TEXT', message: `charter init --guided asks questions and cannot run with --format ${options.format}. ${alternative}` };
@@ -757,6 +760,16 @@ All auth changes require:
     return initExitCode(result);
   } finally {
     rl.close();
+  }
+}
+
+/** True when .charter/patterns/blessed-stack.json is the minimal preset's file: no patterns, by design. */
+export function isMinimalPatternFile(configPath: string): boolean {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(configPath, 'patterns', 'blessed-stack.json'), 'utf-8')) as { preset?: unknown };
+    return parsed?.preset === 'minimal';
+  } catch {
+    return false;
   }
 }
 

@@ -5,7 +5,7 @@
 
 import { z } from 'zod';
 
-export const VALID_PRESETS = ['worker', 'frontend', 'backend', 'fullstack', 'docs', 'rust-wasm'] as const;
+export const VALID_PRESETS = ['worker', 'frontend', 'backend', 'fullstack', 'docs', 'rust-wasm', 'minimal'] as const;
 
 export const StackPresetSchema = z.enum(VALID_PRESETS);
 

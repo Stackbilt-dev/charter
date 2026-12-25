@@ -21,6 +21,16 @@ export interface MarkdownElement {
   content: string;
   /** For rule elements: detected strength */
   strength?: RuleStrength;
+  /**
+   * For rule elements that were a numbered list item: its number as written (3 for
+   * `3.`). `content` does not hold the number. The steps of one list count upward.
+   */
+  ordinal?: number;
+  /**
+   * For rule elements whose line is indented: the columns before its marker (a tab
+   * counts as four). A bullet indented deeper than a numbered step sits under it.
+   */
+  indent?: number;
   /** For code-block elements: language tag, plus anything else after the opening fence */
   language?: string;
   /**
@@ -330,6 +340,7 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
         type: 'rule',
         content: ruleText,
         strength: detectStrength(ruleText, config),
+        ...(indentOf(line) > 0 ? { indent: indentOf(line) } : {}),
       });
       afterRule(line);
       continue;
@@ -337,14 +348,16 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
 
     // Numbered list items: lines starting with `1. `, `2. `, etc.
     // Treated as individual rule elements to prevent prose accumulation (#87).
-    const numberedMatch = line.match(/^\s*\d+\.\s+(.*)$/s);
+    const numberedMatch = line.match(/^\s*(\d+)\.\s+(.*)$/s);
     if (numberedMatch) {
       flushTable();
-      const ruleText = numberedMatch[1];
+      const ruleText = numberedMatch[2];
       push({
         type: 'rule',
         content: ruleText,
         strength: detectStrength(ruleText, config),
+        ordinal: Number(numberedMatch[1]),
+        ...(indentOf(line) > 0 ? { indent: indentOf(line) } : {}),
       });
       afterRule(line);
       continue;

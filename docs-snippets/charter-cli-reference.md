@@ -88,7 +88,7 @@ npx charter setup --preset fullstack --ci github --yes
 Setup-specific options:
 
 - `--ci github` — generate the GitHub Actions governance workflow (`.github/workflows/charter-governance.yml`). An existing workflow is refreshed only when it is the current Charter template (a switch between the npm and pnpm forms is named); an older Charter template or a hand-edited workflow is kept with a warning, and `--force` replaces it after backing it up to `.charter/.backup/`
-- `--preset <worker|frontend|backend|fullstack|docs|rust-wasm>` — stack preset
+- `--preset <worker|frontend|backend|fullstack|docs|rust-wasm|minimal>` — stack preset (`minimal`: no stack modules and no patterns; what detection picks when it finds no framework)
 - `--detect-only` — preview detection results without writing files
 - `--no-dependency-sync` — skip rewriting `@stackbilt/cli` devDependency
 
@@ -296,7 +296,7 @@ Returns exit code `2` if no routes or schema tables are detected (surface is des
 | `--format json` | Machine-readable output with stable schemas |
 | `--ci` | Non-interactive, deterministic exit codes |
 | `--yes` | Accept all prompts (for automation) |
-| `--preset <name>` | Stack preset (`worker`, `frontend`, `backend`, `fullstack`, `docs`, `rust-wasm`) |
+| `--preset <name>` | Stack preset (`worker`, `frontend`, `backend`, `fullstack`, `docs`, `rust-wasm`, `minimal`) |
 | `--detect-only` | Setup mode: detect stack/preset and exit |
 | `--no-dependency-sync` | Setup mode: do not rewrite `@stackbilt/cli` devDependency |
 

@@ -126,7 +126,8 @@ function workerRepo(): string {
   return dir;
 }
 
-const CF_RULE = 'No Node.js-specific APIs in Worker handlers; use CF-native APIs (fetch, KV, D1, R2)';
+// Every constraint bootstrap writes names its source in the repository.
+const CF_RULE = 'No Node.js-specific APIs in Worker handlers; use CF-native APIs (fetch, KV, D1, R2) (source: wrangler.toml)';
 const read = (dir: string, rel: string): string => fs.readFileSync(path.join(dir, rel), 'utf-8');
 
 describe('populate never reformats or overwrites user content (built CLI)', () => {
@@ -172,7 +173,9 @@ describe('populate never reformats or overwrites user content (built CLI)', () =
   it('#371: bootstrap --format json reports a not-added constraint as a structured field, once', () => {
     const dir = workerRepo();
     expect(run(dir, ['--yes', '--preset', 'worker', '--skip-install', '--skip-doctor'], 'ignore').status).toBe(0);
-    const core = read(dir, '.ai/core.adf').replace('  - Never commit secrets or credentials\n', '');
+    // Bootstrap wrote CONSTRAINTS with the one sourced rule; the user adds a rule of their own.
+    const core = read(dir, '.ai/core.adf').replace(`  - ${CF_RULE}\n`, `  - ${CF_RULE}\n  - CUSTOM: all money math uses integer cents\n`);
+    expect(core).toContain('CUSTOM: all money math');
     fs.writeFileSync(path.join(dir, '.ai', 'core.adf'), core);
     // The stack gains plain-JS ESM after the section was edited.
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ ...JSON.parse(WORKER_PKG), type: 'module' }));
@@ -184,7 +187,7 @@ describe('populate never reformats or overwrites user content (built CLI)', () =
     const first = step();
     expect(first.details.notAdded).toEqual([{
       file: '.ai/core.adf', section: 'CONSTRAINTS', why: 'edited',
-      constraints: ['Use .js extensions for all ESM imports (never .ts in import paths)'],
+      constraints: ['Use .js extensions for all ESM imports (never .ts in import paths) (source: package.json "type": "module")'],
     }]);
     expect(first.warnings.join('\n')).toContain('CONSTRAINTS has been edited');
     const second = step();
@@ -296,7 +299,7 @@ describe('populate cleans generated values (built CLI, second review)', () => {
       const r = run(dir, ['--yes', '--format', 'json', '--preset', 'worker', '--skip-install', '--skip-doctor'], 'ignore');
       expect(r.status).toBe(0);
       const core = fs.readFileSync(path.join(dir, '.ai', 'core.adf'), 'utf-8');
-      expect(core).toContain(`  - project: demo-354 — ${description.replace(/\s+/g, ' ').trim()}\n`);
+      expect(core).toContain(`  - project: demo-354\n  - description: ${description.replace(/\s+/g, ' ').trim()}\n`);
       expect(core).toContain('No Node.js-specific APIs in Worker handlers');
       expect(core).not.toContain("Project context (run 'charter adf populate'");
       const populate = JSON.parse(r.stdout).steps.find((s: { name: string }) => s.name === 'populate');
@@ -318,7 +321,9 @@ describe('#371 round 3: the populate record under bootstrap (built CLI)', () => 
     const r = run(dir, ['--reset-adf', '--yes', ...BOOT], 'ignore');
     expect(r.status).toBe(0);
     expect(r.stdout).toMatch(/Dropped core\.adf from \.ai\/\.populate\.json \(backup: \.ai\/\.backup\/\.populate\.json\.\S+\)/);
-    expect(r.stdout).toContain(`  Added CONSTRAINTS item in .ai/core.adf: ${CF_RULE}`);
+    // The reset template has no CONSTRAINTS; populate writes the section again, and bootstrap names the rule and its source.
+    expect(r.stdout).toContain('  Filled CONSTRAINTS in .ai/core.adf');
+    expect(r.stdout).toContain(`  Rule found in this repository, written to .ai/core.adf: ${CF_RULE}`);
     expect(read(dir, '.ai/core.adf').split(CF_RULE).length - 1).toBe(1);
     const backup = fs.readdirSync(path.join(dir, '.ai', '.backup')).find(f => f.startsWith('.populate.json.'))!;
     expect(read(dir, `.ai/.backup/${backup}`)).toBe(recordBefore);
@@ -372,9 +377,10 @@ describe('#371 round 4: a read-only record never aborts bootstrap --reset-adf (b
       const populate = steps.find(s => s.name === 'populate')!;
       expect(populate.warnings.join('\n')).toContain('.ai/.populate.json cannot be written (');
       expect(read(dir, '.ai/.populate.json')).toBe(record);
-      // core.adf is the template again; the recorded rule stays out, as the warning says.
+      // core.adf is bootstrap's template again (no starter rules); the recorded rule stays out, as the warning says.
       expect(read(dir, '.ai/core.adf')).not.toContain(CF_RULE);
-      expect(read(dir, '.ai/core.adf')).toContain('Never commit secrets or credentials');
+      expect(read(dir, '.ai/core.adf')).not.toMatch(/^\S+ CONSTRAINTS \[load-bearing\]:/m);
+      expect(read(dir, '.ai/core.adf')).toContain('GUIDE [advisory]:');
     } finally {
       fs.chmodSync(recordFile, 0o644);
     }

@@ -45,9 +45,9 @@ Usage:
                                    Pre-digested repo brief for AI agents (routes, hotspots, governance)
   charter context-refresh [--sources git,github,repo-intel] [--output CONTEXT.md] [--ai-dir <dir>] [--once] [--ttl-minutes <n>] [--force]
                                    Live session snapshot to .ai/context.adf + .ai/context.snapshot.json
-  charter setup [--ci github] [--preset <worker|frontend|backend|fullstack|docs|rust-wasm>] [--detect-only] [--no-dependency-sync]
+  charter setup [--ci github] [--preset <worker|frontend|backend|fullstack|docs|rust-wasm|minimal>] [--detect-only] [--no-dependency-sync]
                                    Bootstrap .charter/ and optional CI workflow
-  charter init [--preset <worker|frontend|backend|fullstack|docs|rust-wasm>] [--guided] [--force]
+  charter init [--preset <worker|frontend|backend|fullstack|docs|rust-wasm|minimal>] [--guided] [--force]
                                    Scaffold .charter/ config directory (creates missing files, keeps existing ones)
                                    --force: replace existing templates, each backed up to .charter/.backup/ first
                                    --guided: ask about your stack (typed or piped answers; --preset seeds the default)
@@ -101,7 +101,7 @@ Options:
                      .charter/.backup/), and merge the preset template into .ai/*.adf (adds missing sections and
                      modules; never replaces; never overwrites .charter/). Use --reset-adf to replace .ai/.
                      init/setup: replace .charter/ templates, each backed up first. adf init: see 'charter adf --help'
-  --preset <name>    Stack preset: worker, frontend, backend, fullstack, docs, rust-wasm
+  --preset <name>    Stack preset: worker, frontend, backend, fullstack, docs, rust-wasm, minimal
   --detect-only      Setup only: print detected stack/preset and exit
   --no-dependency-sync
                      Setup only: do not rewrite devDependencies["@stackbilt/cli"]
