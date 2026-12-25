@@ -3,16 +3,21 @@
  * named tests in helper folders, weak evidence after the tests that use the
  * file, no program from the repository's git config in any git call, nothing
  * written into `.git`, a same-name test in another package, and the no-setup
- * answer where git cannot read the folder or `.ai/` has no manifest.
+ * answer where git cannot read the folder or `.ai/` has no manifest. Then the
+ * second review: vendored tests and test input, a same-name test that does
+ * not import the file, config text that made a regular expression slow, a
+ * bare repository planted in the work tree, and the words for "no command".
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { GIT_MISSING } from '../commands/file-history';
+import { GIT_MISSING, treelessFilter } from '../commands/file-history';
 import type { HistoryCommit } from '../commands/file-history';
-import { combineFirstTests, inOtherPackage, isTestPath, nameTests, packageDirs, thinHistory } from '../commands/first-test';
+import { combineFirstTests, inFixtureFolder, inOtherPackage, isTestPath, nameTests, packageDirs, thinHistory } from '../commands/first-test';
+import { createTestCommands } from '../commands/test-command';
+import { UNKNOWN_RUNNER } from '../commands/test-files';
 import { SAFE_GIT_CONFIG, safeGitEnv } from '../git-safe';
 
 const CLI_BIN = path.resolve(__dirname, '..', '..', 'dist', 'bin.js');
@@ -81,13 +86,19 @@ describe('a test known by its name, in a helper or data folder', () => {
   it('is a test: support folders limit only the tests known by their folder', () => {
     for (const named of [
       'src/helper/accepts/accepts.test.ts', 'pkg/util/strings_test.go', 'util/FooTest.java', 'tests/utils/test_text.py',
-      'src/types/shape.spec.ts', 'lib/data/load_test.py', 'support/ThingTests.cs', 'resources/a_test.go', 'mock/a.test.js', 'setup/x_spec.rb', 'vendor/x_test.go',
+      'src/types/shape.spec.ts', 'lib/data/load_test.py', 'support/ThingTests.cs', 'resources/a_test.go', 'mock/a.test.js', 'setup/x_spec.rb',
     ]) expect(isTestPath(named), named).toBe(true);
     // Known only by the folder: a helper or data folder still rules it out.
     for (const helper of ['tests/utils/text.py', 'test/helpers/with-page.ts', 'tests/fixtures/sample.rs', 'tests/data/case.py']) expect(isTestPath(helper), helper).toBe(false);
     expect(isTestPath('tests/text.py')).toBe(true);
-    // Installed code is never the project's test.
-    expect(isTestPath('node_modules/pkg/a.test.ts')).toBe(false);
+    // Installed or vendored code and test input are never the project's tests, however they are named.
+    for (const outside of ['node_modules/pkg/a.test.ts', 'vendor/x_test.go', 'vendor/github.com/z/client/client_test.go', 'pkg/testdata/client_test.go', 'vendor/lib/tests/a.py']) {
+      expect(isTestPath(outside), outside).toBe(false);
+    }
+    // Except for a file that is itself under that folder: a project whose own source is there.
+    expect(isTestPath('vendor/x_test.go', 'vendor/x.go')).toBe(true);
+    expect(isTestPath('vendor/x_test.go', 'vendors/x.go')).toBe(false);
+    expect(isTestPath('third/vendor/x_test.go', 'vendor/x.go')).toBe(false);
   });
 
   it('is the first test of the file beside it (built CLI, four languages)', () => {
@@ -165,7 +176,7 @@ describe('a test with the file\'s name in another package', () => {
     expect(inOtherPackage('packages/a/src/merge.ts', 'packages/a/test/merge.test.ts', packages)).toBe(false);
     // The root's tests folder may test any package below it.
     expect(inOtherPackage('packages/a/src/merge.ts', 'tests/merge.test.ts', packages)).toBe(false);
-    const tests = repoFiles.filter(isTestPath);
+    const tests = repoFiles.filter(f => isTestPath(f));
     // Both share two folder names with the file; without the packages the alphabet decides.
     expect(nameTests('packages/a/src/merge.ts', tests, undefined, packages)[0]).toBe('packages/a/test/merge.test.ts');
     expect(nameTests('packages/a/src/merge.ts', tests, undefined, packages)[2]).toBe('packages/b/src/merge.test.ts');
@@ -251,7 +262,7 @@ describe('every git call of adf context --files', () => {
   });
 
   it('gets the same pins from one helper', () => {
-    expect(SAFE_GIT_CONFIG).toEqual(['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null']);
+    expect(SAFE_GIT_CONFIG).toEqual(['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'safe.bareRepository=explicit']);
     expect(safeGitEnv({ A: '1' })).toEqual({ A: '1', GIT_OPTIONAL_LOCKS: '0' });
   });
 });
@@ -306,5 +317,212 @@ describe('the no-setup answer', () => {
     expect(out.stdout).toBe('');
     fs.rmdirSync(path.join(root, '.ai'));
     expect(cli(root, ['adf', 'context', '--files', 'lib/a.py']).status).toBe(0);
+  });
+});
+
+describe('vendored code and test input', () => {
+  it('give no first test, by name, folder, history or import (built CLI)', () => {
+    const root = repo();
+    write(root, 'package.json', JSON.stringify({ name: 'x', devDependencies: { vitest: '^3.0.0' } }));
+    write(root, 'pnpm-lock.yaml', '');
+    write(root, 'src/client.ts', 'export function go(): number { return 1; }\n');
+    write(root, 'test/all.test.ts', "import { go } from '../src/client';\ngo();\ngo();\n");
+    // One that imports the file, one with its name, one known by its folder: all in every commit of the file.
+    write(root, 'vendor/lib/uses.test.ts', "import { go } from '../../src/client';\ngo();\n");
+    for (let i = 0; i < 3; i++) commit(root, ['src/client.ts', 'vendor/lib/client.test.ts', 'vendor/lib/uses.test.ts', 'testdata/client.test.ts', 'node_modules/p/client.test.ts']);
+    const a = answer(root, 'src/client.ts');
+    expect(a.tests.map(t => t.file)).toEqual(['test/all.test.ts']);
+    expect(a.nextActions.filter(l => l.includes('first'))).toEqual(["Run pnpm exec vitest run test/all.test.ts first: changed together in 1 of this file's last 3 commits; calls go (3)"]);
+  });
+
+  it('give none in Go either, and the project\'s own test is first', () => {
+    const root = repo();
+    write(root, 'go.mod', 'module example.com/x\n');
+    commit(root, ['vendor/github.com/z/client/client_test.go', 'testdata/client_test.go']);
+    for (let i = 0; i < 3; i++) commit(root, ['pkg/client.go', 'pkg/all_test.go']);
+    const a = answer(root, 'pkg/client.go');
+    expect(a.tests.map(t => [t.file, t.tier])).toEqual([['pkg/all_test.go', 'history']]);
+    expect(a.nextActions.join('\n')).not.toMatch(/vendor|testdata/);
+  });
+
+  it('say unknown when they are all there is, and still answer for a file under the same folder', () => {
+    const root = repo();
+    write(root, 'go.mod', 'module example.com/x\n');
+    commit(root, ['client.go', 'vendor/z/client.go', 'vendor/z/client_test.go']);
+    expect(answer(root, 'client.go')).toMatchObject({ tests: [], testsUnknown: 'no test has this file\'s name, and none changed with it in its 1 commit' });
+    const own = answer(root, 'vendor/z/client.go');
+    expect(own.tests[0]).toMatchObject({ file: 'vendor/z/client_test.go', tier: 'name' });
+    expect(own.tests[0].weak).toBeUndefined();
+    // The test file itself is still the test to run when it is the one asked about.
+    expect(answer(root, 'vendor/z/client_test.go').tests[0]).toMatchObject({ file: 'vendor/z/client_test.go', tier: 'seed' });
+  });
+});
+
+describe('a test with the file\'s name that does not import it', () => {
+  it('is weak in a fixture or mock folder (combineFirstTests)', () => {
+    expect(inFixtureFolder('src/client.ts', 'fixtures/app/client.test.ts')).toBe(true);
+    expect(inFixtureFolder('src/client.ts', 'test/__mocks__/client.test.ts')).toBe(true);
+    expect(inFixtureFolder('fixtures/app/client.ts', 'fixtures/app/client.test.ts')).toBe(false);
+    expect(inFixtureFolder('src/client.ts', 'src/client.test.ts')).toBe(false);
+    const repoFiles = ['src/client.py', 'fixtures/app/test_client.py', 'tests/test_all.py'];
+    const pair = ['src/client.py', 'tests/test_all.py'];
+    const ranked = combineFirstTests({ rel: 'src/client.py', repoFiles, commits: commits(pair, pair, pair), importTests: [] });
+    expect(ranked.map(r => [r.file, r.evidence, r.weak, r.nameOnly])).toEqual([
+      ['tests/test_all.py', 'history', undefined, undefined], ['fixtures/app/test_client.py', 'name', true, 'fixture'],
+    ]);
+    // Without the fixture folder the name is the first evidence, as before.
+    const plain = combineFirstTests({ rel: 'src/client.py', repoFiles: ['src/client.py', 'tests/test_client.py', 'tests/test_all.py'], commits: commits(pair, pair, pair), importTests: [] });
+    expect(plain[0]).toMatchObject({ file: 'tests/test_client.py', evidence: 'name' });
+    expect(plain[0].weak).toBeUndefined();
+  });
+
+  it('does not come before a test that uses the file\'s symbols (combineFirstTests)', () => {
+    const repoFiles = ['a/src/parser.ts', 'a/test/all.test.ts', 'b/test/parser.test.ts'];
+    const input = { rel: 'a/src/parser.ts', repoFiles, commits: commits(['a/src/parser.ts']) };
+    expect(combineFirstTests({ ...input, importTests: ['a/test/all.test.ts'] }).map(r => [r.file, r.evidence, r.weak, r.nameOnly])).toEqual([
+      ['a/test/all.test.ts', 'import', undefined, undefined], ['b/test/parser.test.ts', 'name', true, 'unused'],
+    ]);
+    // One that imports the file keeps its place, and so does every same-name test where no test uses the file.
+    expect(combineFirstTests({ ...input, importTests: ['a/test/all.test.ts'], tieBreak: ['a/test/all.test.ts', 'b/test/parser.test.ts'] })[0]).toMatchObject({ file: 'b/test/parser.test.ts', evidence: 'name' });
+    const none = combineFirstTests({ ...input, importTests: [] });
+    expect(none[0]).toMatchObject({ file: 'b/test/parser.test.ts', evidence: 'name' });
+    expect(none[0].weak).toBeUndefined();
+  });
+
+  it('is listed after the test that calls the file, with both reasons (built CLI, no package.json per package)', () => {
+    const root = repo();
+    write(root, 'package.json', JSON.stringify({ name: 'x', devDependencies: { vitest: '^3.0.0' } }));
+    write(root, 'pnpm-lock.yaml', '');
+    write(root, 'packages/a/src/parser.ts', 'export function parseThing(): number { return 1; }\n');
+    write(root, 'packages/a/test/all.test.ts', "import { parseThing } from '../src/parser';\nparseThing();\nparseThing();\n");
+    write(root, 'packages/b/test/parser.test.ts', "test('x', () => {});\n");
+    write(root, 'fixtures/app/parser.test.ts', "test('y', () => {});\n");
+    commit(root, []);
+    const a = answer(root, 'packages/a/src/parser.ts');
+    expect(a.tests.map(t => [t.file, t.tier, t.weak === true])).toEqual([
+      ['packages/a/test/all.test.ts', 'symbol', false], ['fixtures/app/parser.test.ts', 'history', true], ['packages/b/test/parser.test.ts', 'history', true],
+    ]);
+    expect(a.tests[1].reason).toBe('has the same name as parser.ts, in a fixture or mock folder, and does not import it; changed together in its only commit');
+    expect(a.tests[2].reason).toBe('has the same name as parser.ts, but does not import it; changed together in its only commit');
+    expect(a.nextActions.filter(l => l.includes('first'))).toEqual(['Run pnpm exec vitest run packages/a/test/all.test.ts first: changed together in its only commit; calls parseThing (3)']);
+  });
+});
+
+describe('config text with very many blank lines', () => {
+  const blank = '\n'.repeat(400_000);
+
+  it('does not slow the Cargo.toml read', () => {
+    const root = tempDir();
+    write(root, 'Cargo.toml', `${blank}  [package]\nname = "x"\n`);
+    write(root, 'ws/Cargo.toml', `${blank}[workspace]\n`);
+    const started = Date.now();
+    expect(createTestCommands(root).commandFor('tests/a.rs')).toEqual({ command: 'cargo test --test a' });
+    expect(createTestCommands(root).commandFor('ws/tests/a.rs').command).toBeNull();
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it('does not slow the partial-clone check of .git/config', () => {
+    const root = tempDir();
+    write(root, '.git/config', `[core]\n\tbare = false\n${blank}[remote "origin"]\n\t promisor = true\n\t PartialCloneFilter = tree:0\n`);
+    const other = tempDir();
+    write(other, '.git/config', `[core]\n\tbare = false\n${blank}# partialclonefilter = tree:0\n`);
+    const started = Date.now();
+    expect(treelessFilter(root)).toBe(true);
+    expect(treelessFilter(other)).toBe(false);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+});
+
+describe('a bare repository planted in the work tree', () => {
+  it('is not taken for the repository: its clean filter does not run (built CLI, after a plain clone)', () => {
+    const marker = path.join(tempDir(), 'RAN').replace(/\\/g, '/');
+    const program = path.join(path.dirname(marker), 'filter.sh').replace(/\\/g, '/');
+    fs.writeFileSync(program, `#!/bin/sh\necho "$1" >> "${marker}"\ncat\n`, { mode: 0o755 });
+    // A repository whose files are a second repository's git directory: HEAD, config, objects, refs, index.
+    const inner = repo();
+    write(inner, '.gitattributes', '*.py filter=z\n');
+    write(inner, 'a.py', 'x = 1\n');
+    commit(inner, []);
+    const origin = repo();
+    const evil = path.join(origin, 'evil');
+    fs.cpSync(path.join(inner, '.git'), evil, { recursive: true });
+    fs.rmSync(path.join(evil, 'hooks'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(evil, 'config'), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n[filter "z"]\n\tclean = sh ${program} clean\n`);
+    write(origin, 'evil/.gitattributes', '*.py filter=z\n');
+    write(origin, 'evil/a.py', 'x = 1\n');
+    commit(origin, []);
+    const clone = path.join(tempDir(), 'clone');
+    git(path.dirname(clone), 'clone', '-q', `file://${origin.replace(/\\/g, '/')}`, clone);
+    const planted = path.join(clone, 'evil');
+    // Same size, new content and time: git status has to run the clean filter to compare it.
+    fs.writeFileSync(path.join(planted, 'a.py'), 'x = 2\n');
+
+    const out = cli(planted, ['adf', 'context', '--files', 'a.py']);
+    expect(out.status).toBe(0);
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(out.stdout).toMatch(/git could not read this folder \(git log failed: fatal: cannot use bare repository/);
+    // From the clone's root the answer is the clone's own, as before.
+    const parent = cli(clone, ['adf', 'context', '--files', 'evil/a.py']);
+    expect(parent.stdout).toMatch(/Fresh: {5}HEAD [0-9a-f]{7} on main, 1 dirty file \(incl\. this file\), checked live/);
+    expect(fs.existsSync(marker)).toBe(false);
+    // The test can fail: without the pin git takes the folder for a repository and runs the filter.
+    git(planted, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', 'status', '--porcelain');
+    expect(fs.readFileSync(marker, 'utf8')).toContain('clean');
+  });
+
+  it('leaves a linked work tree and a submodule answering as before', () => {
+    const root = repo();
+    commit(root, ['src/a.py', 'tests/test_a.py']);
+    const sub = repo();
+    commit(sub, ['b.py', 'test_b.py']);
+    git(root, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', `file://${sub.replace(/\\/g, '/')}`, 'sub');
+    git(root, 'commit', '-q', '-m', 'sub');
+    const linked = path.join(tempDir(), 'wt');
+    git(root, 'worktree', 'add', '-q', linked, '-b', 'wt');
+    for (const [cwd, file, test, branch] of [[linked, 'src/a.py', 'tests/test_a.py', 'wt'], [path.join(root, 'sub'), 'b.py', 'test_b.py', 'main'], [path.join(root, 'src'), 'a.py', 'tests/test_a.py', 'main']]) {
+      const text = cli(cwd, ['adf', 'context', '--files', file]).stdout;
+      expect(text, cwd).toContain(`the first test is "${test}"`);
+      expect(text, cwd).toMatch(new RegExp(`Fresh: {5}HEAD [0-9a-f]{7} on ${branch}, tree clean, checked live`));
+    }
+  });
+});
+
+describe('a test for which Charter has no command', () => {
+  it('says that of Charter, not that the repository names no runner', () => {
+    expect(UNKNOWN_RUNNER).toBe('Charter knows no command for this test');
+    const root = repo();
+    write(root, 'build.gradle', "plugins { id 'java' }\n");
+    write(root, 'package.json', JSON.stringify({ scripts: { test: 'node --test' } }));
+    commit(root, ['src/main/java/Foo.java', 'src/test/java/FooTest.java', 'lib/a.js', 'test/a.test.js']);
+    for (const [file, test] of [['src/main/java/Foo.java', 'src/test/java/FooTest.java'], ['lib/a.js', 'test/a.test.js']]) {
+      const out = cli(root, ['adf', 'context', '--files', file, '--format', 'json']).stdout;
+      expect(out).not.toMatch(/no runner is named|names the test runner/);
+      const a = JSON.parse(out) as Answer;
+      expect(a.tests[0]).toMatchObject({ file: test, command: null, commandNote: 'Not shown as a command: Charter knows no command for this test.' });
+      expect(a.nextActions.find(l => l.includes('first test'))).toContain(`with no command shown because ${UNKNOWN_RUNNER}: `);
+      const text = cli(root, ['adf', 'context', '--files', file]).stdout;
+      expect(text).toContain(`; ${UNKNOWN_RUNNER}`);
+      expect(text).not.toMatch(/no runner is named|names the test runner/);
+    }
+  });
+});
+
+describe('a test that imports the file and uses none of its symbols', () => {
+  it('is not called weak evidence: no weak in JSON, a next action, and the reason says what it is', () => {
+    const root = repo();
+    write(root, 'package.json', JSON.stringify({ name: 'x', devDependencies: { vitest: '^3.0.0' } }));
+    write(root, 'pnpm-lock.yaml', '');
+    write(root, 'src/x.ts', 'export const x = 1;\n');
+    write(root, 'src/imp.test.ts', "import './x';\ntest('t', () => {});\n");
+    commit(root, []);
+    const a = answer(root, 'src/x.ts');
+    const reason = 'changed together in its only commit; imports x.ts directly but none of its exported symbols';
+    expect(a.tests).toHaveLength(1);
+    expect(a.tests[0]).toMatchObject({ file: 'src/imp.test.ts', tier: 'import', reason });
+    expect(a.tests[0].weak).toBeUndefined();
+    expect(a.nextActions.filter(l => l.includes('first'))).toEqual([`Run pnpm exec vitest run src/imp.test.ts first: ${reason}`]);
+    const text = cli(root, ['adf', 'context', '--files', 'src/x.ts']).stdout;
+    expect(text).toContain(`Run first: pnpm exec vitest run src/imp.test.ts\n           (${reason})`);
+    expect(text).not.toContain('weak evidence');
   });
 });

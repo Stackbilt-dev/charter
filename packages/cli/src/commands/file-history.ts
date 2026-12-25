@@ -232,7 +232,7 @@ function commonGitDir(root: string): string | null {
     let gitDir = path.join(root, '.git');
     if (fs.statSync(gitDir).isFile()) {
       // A linked work tree or a submodule: `.git` is a file that names the real directory.
-      const named = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(gitDir, 'utf8'))?.[1].trim();
+      const named = /^gitdir:[ \t]*(.+)$/m.exec(fs.readFileSync(gitDir, 'utf8'))?.[1].trim();
       if (!named) return null;
       gitDir = path.resolve(root, named);
       try {
@@ -256,7 +256,8 @@ export function treelessFilter(root: string): boolean {
   const dir = commonGitDir(root);
   if (dir === null) return false;
   try {
-    return /^\s*partialclonefilter\s*=\s*"?tree:/mi.test(fs.readFileSync(path.join(dir, 'config'), 'utf8'));
+    // `[ \t]*`, not `\s*`: with the m flag `\s*` runs over blank lines from every line start (quadratic).
+    return /^[ \t]*partialclonefilter[ \t]*=[ \t]*"?tree:/mi.test(fs.readFileSync(path.join(dir, 'config'), 'utf8'));
   } catch {
     return false;
   }

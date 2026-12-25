@@ -412,7 +412,7 @@ describe('"Nothing binds" is about rules only', () => {
       'Nothing binds packages/app/src/util.ts: no on-demand module or ceiling applies. Default modules only.',
       // No command: this fixture has no package.json, so nothing names its test runner (#437).
       'Run first: no command; the first test is "packages/app/src/util.test.ts"',
-      '           (has the same name as util.ts; calls util (3); no runner is named in the repository)',
+      '           (has the same name as util.ts; calls util (3); Charter knows no command for this test)',
     ]);
     // The JSON is as before: the test was always there.
     const out = runJson(['--files', 'packages/app/src/util.ts']);

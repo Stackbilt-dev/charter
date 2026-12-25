@@ -152,9 +152,9 @@ export const NO_RUNNER = 'no package.json between this test and the repo root de
 export const NO_RUNNER_NOTE = `Not shown as a command: ${NO_RUNNER}.`;
 
 /** Why a test placed by its name or history has no command: the repository does not say how its tests run (test-command.ts). */
-export const UNKNOWN_RUNNER = 'no runner is named in the repository';
+export const UNKNOWN_RUNNER = 'Charter knows no command for this test';
 /** The same as a candidate's `commandNote`. */
-export const UNKNOWN_RUNNER_NOTE = 'Not shown as a command: nothing in the repository names the test runner for this file.';
+export const UNKNOWN_RUNNER_NOTE = `Not shown as a command: ${UNKNOWN_RUNNER}.`;
 
 /**
  * The reason a text answer gives for a missing command: the one its

@@ -87,6 +87,15 @@ function runJson(args: string[], options: CLIOptions = jsonOptions): Record<stri
   return JSON.parse(capture(() => adfContextCommand(options, args)).join('\n')) as Record<string, unknown>;
 }
 
+/**
+ * An answer about this repository without its `Also changes` lines. What the
+ * history of a file here shows is different in a shallow clone (`unknown`)
+ * and after any later commit, and it is not what these tests are about.
+ */
+function withoutHistory(lines: string[]): string[] {
+  return lines.filter(l => !/^(Also changes: | {14}\S)/.test(l));
+}
+
 /** Runs against the real repo, with telemetry written to a temp dir instead of the repo's .charter. */
 function useRepoRoot(): { json: CLIOptions; text: CLIOptions } {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'charter-preflight-cfg-'));
@@ -356,7 +365,7 @@ describe('adf context --files preflight (this repo)', () => {
 
   it('.github/workflows/ci.yml: nothing binds it', () => {
     const opts = useRepoRoot();
-    const logs = capture(() => adfContextCommand(opts.text, ['--files', '.github/workflows/ci.yml']));
+    const logs = withoutHistory(capture(() => adfContextCommand(opts.text, ['--files', '.github/workflows/ci.yml'])));
     expect(logs).toEqual(['Nothing binds .github/workflows/ci.yml: no on-demand module or ceiling applies. Default modules only.']);
     const out = runJson(['--files', '.github/workflows/ci.yml'], opts.json);
     expect(out.rules).toEqual([]);

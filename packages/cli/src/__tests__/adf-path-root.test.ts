@@ -67,7 +67,7 @@ describe('resolvePathTokenRoot memoization', () => {
     // Every one of them with the pins that keep the repository's git config from starting a program.
     expect(gitCalls).toHaveLength(13);
     for (const args of gitCalls) {
-      for (const pin of ['core.fsmonitor=false', 'core.hooksPath=/dev/null']) expect(args[args.indexOf(pin) - 1], args.join(' ')).toBe('-c');
+      for (const pin of ['core.fsmonitor=false', 'core.hooksPath=/dev/null', 'safe.bareRepository=explicit']) expect(args[args.indexOf(pin) - 1], args.join(' ')).toBe('-c');
     }
   });
 });

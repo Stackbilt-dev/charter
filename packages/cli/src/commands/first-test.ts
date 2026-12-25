@@ -27,8 +27,8 @@ export type TestEvidence = 'name' | 'history' | 'import';
  * on eight repositories (ky, hono, fastify, httpx, cobra, clap, commons-lang,
  * jekyll), so their scores there are not a test. The measurement on nine
  * other repositories is in docs/cli-reference.md: run once before the review
- * of #560, and repeated once after its fixes (weak evidence last, named tests
- * in helper folders, other packages), which were not tuned on the results.
+ * of #560, and repeated once after each of its two rounds of fixes, which
+ * were not tuned on the results.
  */
 export const DEFAULT_ORDER: readonly TestEvidence[] = ['name', 'history', 'import'];
 /**
@@ -52,6 +52,10 @@ const SUPPORT_DIRS = new Set([
   'helpers', 'helper', 'fixtures', 'fixture', '__fixtures__', 'mocks', 'mock', '__mocks__', 'utils', 'util',
   'support', 'snapshots', '__snapshots__', 'types', 'setup', 'node_modules', 'testdata', 'data', 'resources', 'vendor',
 ]);
+/** Folders of other people's code and of test input: nothing below one is the project's test. */
+const OUTSIDE_DIRS = new Set(['node_modules', 'vendor', 'testdata']);
+/** Folders of fixtures and mocks: a test below one is input to another test more often than a test of the file. */
+const FIXTURE_DIRS = new Set(['fixtures', 'fixture', '__fixtures__', 'mocks', 'mock', '__mocks__']);
 /** Families whose tests are known by their folder as well as by their name. */
 const FOLDER_FAMILIES = new Set(['js', 'py', 'rs']);
 /** Names many folders share: a same-name match also needs the folder's name. */
@@ -88,19 +92,44 @@ const NAME_PATTERNS: Record<string, RegExp> = {
  * True when a repo-relative path is a test file, by its name in its
  * language, or (JS/TS, Python, Rust) by a test folder above it that is not a
  * helper or fixture folder. A test known by its name is one in any folder
- * (`src/helper/accepts/accepts.test.ts`, `pkg/util/strings_test.go`), except
- * installed code under `node_modules`. No file is read.
+ * (`src/helper/accepts/accepts.test.ts`, `pkg/util/strings_test.go`).
+ * Nothing under `node_modules`, `vendor` or `testdata` is a test, however it
+ * is known: except for a file `asked` about that is under that same folder
+ * (a project whose own source is there), which finds the tests beside it.
+ * No file is read.
  */
-export function isTestPath(rel: string): boolean {
+export function isTestPath(rel: string, asked?: string): boolean {
   const family = sourceFamily(rel);
   if (family === null) return false;
   const segments = rel.split('/');
   const name = segments.pop() ?? '';
-  if (segments.includes('node_modules')) return false;
+  if (outsideProject(rel, asked)) return false;
   if (NAME_PATTERNS[family].test(name)) return true;
   if (!FOLDER_FAMILIES.has(family) || name.startsWith('_') || /\.d\.[cm]?ts$/.test(name)) return false;
   if (name === 'conftest.py' || name === 'mod.rs') return false;
   return segments.some(s => TEST_DIRS.has(s)) && !segments.some(s => SUPPORT_DIRS.has(s));
+}
+
+/** The path through the first folder of `dirs` that is in `set`, with a trailing `/`; null when none is. */
+function folderThrough(dirs: readonly string[], set: ReadonlySet<string>): string | null {
+  const at = dirs.findIndex(s => set.has(s));
+  return at < 0 ? null : `${dirs.slice(0, at + 1).join('/')}/`;
+}
+
+/**
+ * True when `file` is under `node_modules`, `vendor` or `testdata`: other
+ * people's code or test input, never the project's test. Except when the
+ * file `asked` about is under that same folder.
+ */
+export function outsideProject(file: string, asked?: string): boolean {
+  const folder = folderThrough(file.split('/').slice(0, -1), OUTSIDE_DIRS);
+  return folder !== null && !(asked !== undefined && asked.startsWith(folder));
+}
+
+/** True when `test` is under a fixture or mock folder that `rel` is not under. */
+export function inFixtureFolder(rel: string, test: string): boolean {
+  const folder = folderThrough(test.split('/').slice(0, -1), FIXTURE_DIRS);
+  return folder !== null && !rel.startsWith(folder);
 }
 
 /**
@@ -123,10 +152,15 @@ export function testStem(rel: string): string {
 
 const testLists = new WeakMap<readonly string[], string[]>();
 
-/** The test files of a file list (computed once per list). */
-export function testPaths(repoFiles: readonly string[]): string[] {
+/**
+ * The test files of a file list (computed once per list). `asked`: the file
+ * the answer is for; when it is under `vendor`, `testdata` or `node_modules`
+ * itself, the tests under that folder count too.
+ */
+export function testPaths(repoFiles: readonly string[], asked?: string): string[] {
+  if (asked !== undefined && folderThrough(asked.split('/').slice(0, -1), OUTSIDE_DIRS) !== null) return repoFiles.filter(f => isTestPath(f, asked));
   let tests = testLists.get(repoFiles);
-  if (!tests) testLists.set(repoFiles, tests = repoFiles.filter(isTestPath));
+  if (!tests) testLists.set(repoFiles, tests = repoFiles.filter(f => isTestPath(f)));
   return tests;
 }
 
@@ -248,9 +282,15 @@ export interface RankedTest {
   of?: number;
   /**
    * Weak evidence, listed after the rest: thin history alone (`thinHistory`),
-   * or the file's name on a test in another package that does not import it.
+   * or the file's name on a test that does not import it (`nameOnly`).
    */
   weak?: true;
+  /**
+   * Why the file's name is weak evidence for this test, which does not import
+   * the file: it is in another package, in a fixture or mock folder, or
+   * (`unused`) another test does use the file's symbols.
+   */
+  nameOnly?: 'package' | 'fixture' | 'unused';
 }
 
 export interface CombineInput {
@@ -266,9 +306,9 @@ export interface CombineInput {
   historyMin?: number;
   /**
    * Orders tests with the same history: the import ranking with its weak
-   * candidates (default: `importTests`). Empty for none. A same-name test in
-   * another package counts as the file's test only when it is in this list
-   * or in `importTests`.
+   * candidates (default: `importTests`). Empty for none. A same-name test
+   * that is in neither list counts as the file's test only when it is in the
+   * file's own package, outside fixture folders, and `importTests` is empty.
    */
   tieBreak?: readonly string[];
   /**
@@ -283,17 +323,28 @@ export interface CombineInput {
  * One ranking from the three kinds of evidence, in `order`. A test found by
  * several is listed once, where the strongest of them puts it. Weak evidence
  * comes after all of `order`: first the tests that only thin history names,
- * then the same-name tests of other packages that do not import the file.
+ * then the same-name tests that do not import the file and are in another
+ * package or a fixture folder, or stand beside a test that uses its symbols.
  */
 export function combineFirstTests(input: CombineInput): RankedTest[] {
   const order = input.order ?? DEFAULT_ORDER;
-  const tests = testPaths(input.repoFiles);
+  const tests = testPaths(input.repoFiles, input.rel);
   const pairs = pairEvidence(input.commits, input.rel);
   const packages = packageDirs(input.repoFiles);
   const tieBreak = input.tieBreak ?? input.importTests;
   const imports = new Set([...input.importTests, ...tieBreak]);
   const named = order.includes('name') ? nameTests(input.rel, tests, pairs, packages) : [];
-  const far = new Set(named.filter(f => !imports.has(f) && inOtherPackage(input.rel, f, packages)));
+  // A name alone is weak where the test is likely another file's: and where the import graph shows a
+  // test that uses this file, a same-name test that does not even import it.
+  const nameOnly = (f: string): RankedTest['nameOnly'] => imports.has(f) ? undefined
+    : inOtherPackage(input.rel, f, packages) ? 'package'
+      : inFixtureFolder(input.rel, f) ? 'fixture'
+        : input.importTests.length > 0 ? 'unused' : undefined;
+  const far = new Map<string, NonNullable<RankedTest['nameOnly']>>();
+  for (const f of named) {
+    const why = nameOnly(f);
+    if (why) far.set(f, why);
+  }
   const counted = input.commits.filter(c => !c.bulk).length;
   const thin = (file: string): boolean => thinHistory(pairs.get(file)?.support ?? 0, counted);
   const lists: Record<TestEvidence, string[]> = {
@@ -317,6 +368,13 @@ export function combineFirstTests(input: CombineInput): RankedTest[] {
     for (const file of lists[evidence]) if (evidence !== 'history' || !thin(file)) add(file, evidence, false);
   }
   for (const file of lists.history) add(file, 'history', true);
-  for (const file of far) add(file, 'name', true);
+  for (const [file, why] of far) {
+    add(file, 'name', true);
+    const r = out.get(file);
+    if (!r?.weak) continue;
+    // Thin history placed it already: its reason gives the name as well.
+    if (r.evidence !== 'name') r.all = ['name', ...r.all];
+    r.nameOnly = why;
+  }
   return [...out.values()];
 }

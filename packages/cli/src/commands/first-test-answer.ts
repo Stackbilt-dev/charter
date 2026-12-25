@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileHistory, readHistoryLog, togetherText } from './file-history';
 import type { FileHistory, HistoryBudget, HistoryLog } from './file-history';
-import { combineFirstTests, isTestPath, sourceFamily } from './first-test';
+import { combineFirstTests, isTestPath, outsideProject, sourceFamily } from './first-test';
 import type { RankedTest, TestEvidence } from './first-test';
 import { shownPath } from './shell-quote';
 import type { TestCommands } from './test-command';
@@ -38,10 +38,12 @@ export function fileEvidence(
   pinnedBy: readonly string[] = [],
   budget?: HistoryBudget,
 ): FileEvidence {
-  const direct = ranking.candidates.filter(c => c.tier !== 'transitive');
-  const fallback = { tests: direct.length > 0 ? direct : ranking.candidates, unknown: ranking.unknown };
   const relPath = path.relative(root, input);
   const rel = relPath === '' || relPath.startsWith('..') || path.isAbsolute(relPath) ? null : relPath.split(path.sep).join('/');
+  // A test under vendor/, testdata/ or node_modules/ is not the project's, also when it imports the file.
+  const candidates = rel === null ? ranking.candidates : ranking.candidates.filter(c => !outsideProject(c.file, rel));
+  const direct = candidates.filter(c => c.tier !== 'transitive');
+  const fallback = { tests: direct.length > 0 ? direct : candidates, unknown: ranking.unknown };
   let known: Set<string> | undefined;
   const exists = (f: string): boolean => (known ??= new Set(repoFiles)).has(f);
   const log: HistoryLog | undefined = rel === null ? undefined : readHistoryLog(root, rel, { budget });
@@ -51,7 +53,7 @@ export function fileEvidence(
   const byFile = new Map(direct.map(c => [c.file, c]));
   const name = shownPath(path.posix.basename(rel));
   const out: FirstTestCandidate[] = direct.filter(c => c.tier === 'seed');
-  if (out.length === 0 && isTestPath(rel) && exists(rel)) {
+  if (out.length === 0 && isTestPath(rel, rel) && exists(rel)) {
     out.push(candidate(rel, 'seed', 'is the changed test file', commands));
   }
   const ranked = combineFirstTests({
@@ -61,7 +63,7 @@ export function fileEvidence(
   const has = (file: string): boolean => out.some(c => c.file === file);
   const reasonOf = (r: RankedTest): string => {
     const says: Record<TestEvidence, string> = {
-      name: `has the same name as ${name}${r.weak ? ', in another package, and does not import it' : ''}`,
+      name: `has the same name as ${name}${r.nameOnly ? NAME_ONLY[r.nameOnly] : ''}`,
       history: r.together !== undefined && r.of !== undefined ? togetherText({ together: r.together, of: r.of }) : 'changed together',
       import: byFile.get(r.file)?.reason ?? '',
     };
@@ -99,7 +101,7 @@ export function fileEvidence(
       ? ranking.unknown
       : n === 0 ? `no test has this file's name, and no commit touches it`
         : `no test has this file's name, and none changed with it in its ${n} commit${n === 1 ? '' : 's'}`;
-    return { tests: ranking.candidates, unknown, history };
+    return { tests: candidates, unknown, history };
   }
   // A contract test that pins the file is the test the repository itself declares for it: it goes
   // before name and history evidence (after the file itself, when that is a test).
@@ -107,6 +109,13 @@ export function fileEvidence(
   const ordered = out.map((c, i) => ({ c, i })).sort((a, b) => first(a.c) - first(b.c) || a.i - b.i).map(x => x.c);
   return { tests: ordered.map((c, i) => ({ ...c, rank: i + 1 })), unknown: null, history };
 }
+
+/** Why a test's name alone is weak evidence (`RankedTest.nameOnly`), after "has the same name as <file>". */
+const NAME_ONLY: Record<NonNullable<RankedTest['nameOnly']>, string> = {
+  package: ', in another package, and does not import it',
+  fixture: ', in a fixture or mock folder, and does not import it',
+  unused: ', but does not import it',
+};
 
 /** test-rank.ts's answer for a file the import graph cannot hold. */
 const NOT_GRAPH = 'not a source file the import graph covers';

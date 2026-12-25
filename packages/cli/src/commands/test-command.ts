@@ -115,7 +115,8 @@ export function createTestCommands(root: string): TestCommands {
           // A workspace root without [package] has no tests of its own, and `-p` needs a workspace above.
           const crate = nearest(dir, 'Cargo.toml');
           if (crate === null || dir !== (crate === '' ? 'tests' : `${crate}/tests`)) return unknown;
-          if (!/^\s*\[package\]/m.test(read(crate === '' ? 'Cargo.toml' : `${crate}/Cargo.toml`) ?? '')) return unknown;
+          // `[ \t]*`, not `\s*`: with the m flag `\s*` runs over blank lines from every line start (quadratic).
+          if (!/^[ \t]*\[package\]/m.test(read(crate === '' ? 'Cargo.toml' : `${crate}/Cargo.toml`) ?? '')) return unknown;
           if (!/^[A-Za-z0-9_-]+$/.test(base)) return { command: null, note: NO_COMMAND_NOTE };
           return from(crate, { command: `cargo test --test ${base}` });
         }

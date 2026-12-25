@@ -240,8 +240,9 @@ function fileRunFirst(ft: FileTests, pin: ContractPin | undefined, prefix: strin
   }
   const [top, ...rest] = ft.tests;
   const run = runTarget(top);
-  // An import with no symbol used is the weakest direct evidence: say so, so it is not read as a strong answer.
-  const notes = [(top.tier === 'import' || top.weak ? 'weak evidence: ' : '') + top.reason + run.note];
+  // "weak evidence" is said of exactly the tests with `weak: true`, which are no next action. An import
+  // with no symbol used is not one of them: its reason says what it is, and it is still a next action.
+  const notes = [(top.weak ? 'weak evidence: ' : '') + top.reason + run.note];
   if (top.commandDir) notes.unshift(`run it from ${shownPath(top.commandDir)}`);
   if (pin?.by.includes(top.file)) notes.push("pins this file's contract");
   if (rest.length > 0) notes.push(`${rest.length} more ranked in --format json`);

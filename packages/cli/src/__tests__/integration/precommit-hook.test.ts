@@ -1053,7 +1053,8 @@ describe('a failing ceiling prints the same repair block from the hook and from 
     const shown = block(hook.output);
     expect(shown).toContain('  Source:      src/app.ts\n  Measured:    app_loc 6/5 [lines]\n');
     expect(shown).toContain('  Repair:      remove 1 line or extract it to another module');
-    expect(shown).toContain('  Run first:   src/app.test.ts (');
+    // The fixture's package.json names no test runner, so the test is named without a command (#437).
+    expect(shown).toContain('  Run first:   no command; the first test is "src/app.test.ts" (');
 
     for (const pm of ['npm', 'pnpm'] as const) {
       const ci = sh(ciCommand(pm), repo.dir);

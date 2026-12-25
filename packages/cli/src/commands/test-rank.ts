@@ -68,9 +68,10 @@ export interface FirstTestCandidate {
   /**
    * true when the only evidence is weak: thin history (the test changed with
    * the file in fewer than 3 commits, or in under a tenth of its commits,
-   * sweeps not counted), or the file's name on a test in another package that
-   * does not import it. Listed after the other tests, said to be weak, and
-   * not made a next action.
+   * sweeps not counted), or the file's name on a test that does not import it
+   * (`RankedTest.nameOnly`). Listed after the other tests, said to be weak
+   * (`weak evidence:`, which is said of these tests only), and not made a
+   * next action.
    */
   weak?: true;
   /** true (import tier only) when the test imports nothing but types from the seed, so it may not run its code */
