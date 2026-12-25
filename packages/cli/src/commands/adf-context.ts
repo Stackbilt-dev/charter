@@ -49,7 +49,8 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
     // No setup (#437): `--files` alone still answers from history, tests and git. Every other form fails as before.
     // Not from a subfolder of a repository whose root has the manifest: its rules exist, and are not read from here.
     const rulesAtRoot = fs.existsSync(path.join(resolvePathTokenRoot(aiDir, process.cwd()), '.ai', 'manifest.adf'));
-    if (filesFlag && !bundle && !givenAiDir && !rulesAtRoot) {
+    // Nor with an `.ai/` folder that has no manifest: that setup is broken, and the error says how to mend it.
+    if (filesFlag && !bundle && !givenAiDir && !rulesAtRoot && !fs.existsSync(aiDir)) {
       return noSetupContext(options, splitFiles(filesFlag), aiDir, keywordsFlag ? tokenizeTask(keywordsFlag) : []);
     }
     throw new CLIError(`manifest.adf not found at ${manifestPath}. Run: charter adf init`);

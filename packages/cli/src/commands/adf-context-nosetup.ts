@@ -1,12 +1,13 @@
 /**
- * `charter adf context --files` in a repository with no `.ai/manifest.adf`
+ * `charter adf context --files` in a repository with no `.ai/` folder
  * (#437): the parts of the preflight answer that need no setup. The first
  * test, the files that change with the file, contract tests and the live git
  * state all come from the repository itself, so an agent gets an answer on
  * first contact, and one line says that no rules are written yet.
  *
  * Only for `--files` without `--bundle` and without an explicit `--ai-dir`:
- * every other form of `adf context` needs the manifest and fails as before.
+ * every other form of `adf context` needs the manifest and fails as before,
+ * and so does an `.ai/` folder without a `manifest.adf`.
  */
 
 import type { Manifest } from '@stackbilt/adf';
@@ -15,6 +16,7 @@ import type { Preflight } from './adf-preflight';
 import { formatPreflightParts } from './adf-preflight-parts';
 import { resolvePathTokenRoot } from './adf-path-tokens';
 import { listRepoFiles } from './contract-pins';
+import { NOT_A_WORK_TREE, readHistoryLog } from './file-history';
 import { shownPath } from './shell-quote';
 
 /** The first line of the text answer. */
@@ -57,7 +59,10 @@ export function noSetupAnswer(aiDir: string, files: string[], cwd: string = proc
     const more = rulesElsewhere.length > 1 ? ` (also in ${rulesElsewhere.slice(1).map(shownPath).join(', ')})` : '';
     head = `No .ai/manifest.adf here, but ${shownPath(dir)}/manifest.adf exists${more}: its rules are not read. Pass --ai-dir ${shownPath(dir)} from the repository root to read them. From the git history and tests:`;
   } else if (!preflight.fresh.available) {
-    head = 'No rules are written here (no .ai/manifest.adf), and this folder is not in a git repository, so there is no history to answer from. From the files here:';
+    // Why git gave nothing: not a repository, no git program, or a repository git refuses to read (one more git call, here only).
+    const why = readHistoryLog(root, '.').unknown;
+    const what = why === null || why === NOT_A_WORK_TREE ? 'this folder is not in a git repository' : `git could not read this folder (${why})`;
+    head = `No rules are written here (no .ai/manifest.adf), and ${what}, so there is no history to answer from. From the files here:`;
   }
   const lines = [head];
   if (keywords.length > 0) lines.push('--keywords was not used: keywords load rule modules, and there are none.');

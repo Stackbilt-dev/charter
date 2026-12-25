@@ -20,6 +20,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SAFE_GIT_CONFIG, safeGitEnv } from './git-safe';
 import { trimTrailing } from './untrusted-path';
 
 type Access = 'read' | 'list' | 'copy' | 'write' | 'entry';
@@ -112,9 +113,9 @@ export function installOutsideLinkGuard(options: OutsideLinkGuardOptions = {}): 
       let answer = known.get(dir);
       if (answer === undefined) {
         try {
-          const env = { ...process.env };
+          const env = safeGitEnv();
           for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete env[name];
-          answer = execFileSync('git', ['--literal-pathspecs', 'ls-files', '--', path.relative(root, dir)], { cwd: root, env, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).length > 0;
+          answer = execFileSync('git', ['--literal-pathspecs', ...SAFE_GIT_CONFIG, 'ls-files', '--', path.relative(root, dir)], { cwd: root, env, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).length > 0;
         } catch (err) {
           answer = (err as NodeJS.ErrnoException).code === 'ENOBUFS'; // a long list is a yes
         }

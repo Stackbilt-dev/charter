@@ -9,7 +9,9 @@
  * The order is DEFAULT_ORDER. It was chosen by replaying past commits of
  * public repositories ("which test did the commit that changed this file
  * change?"); see docs/cli-reference.md. Every candidate says which evidence
- * it has, and a candidate with several says all of them.
+ * it has, and a candidate with several says all of them. Weak evidence comes
+ * after all of that: thin history alone, and a same-name test in another
+ * package that does not import the file.
  *
  * Pure: it reads no file. The caller gives the repository's file list, the
  * file's history (file-history.ts) and the import ranking.
@@ -24,7 +26,9 @@ export type TestEvidence = 'name' | 'history' | 'import';
  * Strongest first. The order, HISTORY_TEST_MIN and the tie-break were chosen
  * on eight repositories (ky, hono, fastify, httpx, cobra, clap, commons-lang,
  * jekyll), so their scores there are not a test. The measurement on nine
- * other repositories, run once on this code, is in docs/cli-reference.md.
+ * other repositories is in docs/cli-reference.md: run once before the review
+ * of #560, and repeated once after its fixes (weak evidence last, named tests
+ * in helper folders, other packages), which were not tuned on the results.
  */
 export const DEFAULT_ORDER: readonly TestEvidence[] = ['name', 'history', 'import'];
 /**
@@ -43,6 +47,7 @@ const FAMILIES: Record<string, string> = {
 };
 
 const TEST_DIRS = new Set(['test', 'tests', '__tests__', 'spec', 'specs']);
+/** Folders of helpers and data: a file below one is no test because of a test folder above it. */
 const SUPPORT_DIRS = new Set([
   'helpers', 'helper', 'fixtures', 'fixture', '__fixtures__', 'mocks', 'mock', '__mocks__', 'utils', 'util',
   'support', 'snapshots', '__snapshots__', 'types', 'setup', 'node_modules', 'testdata', 'data', 'resources', 'vendor',
@@ -82,18 +87,20 @@ const NAME_PATTERNS: Record<string, RegExp> = {
 /**
  * True when a repo-relative path is a test file, by its name in its
  * language, or (JS/TS, Python, Rust) by a test folder above it that is not a
- * helper or fixture folder. No file is read.
+ * helper or fixture folder. A test known by its name is one in any folder
+ * (`src/helper/accepts/accepts.test.ts`, `pkg/util/strings_test.go`), except
+ * installed code under `node_modules`. No file is read.
  */
 export function isTestPath(rel: string): boolean {
   const family = sourceFamily(rel);
   if (family === null) return false;
   const segments = rel.split('/');
   const name = segments.pop() ?? '';
-  if (segments.some(s => SUPPORT_DIRS.has(s))) return false;
+  if (segments.includes('node_modules')) return false;
   if (NAME_PATTERNS[family].test(name)) return true;
   if (!FOLDER_FAMILIES.has(family) || name.startsWith('_') || /\.d\.[cm]?ts$/.test(name)) return false;
   if (name === 'conftest.py' || name === 'mod.rs') return false;
-  return segments.some(s => TEST_DIRS.has(s));
+  return segments.some(s => TEST_DIRS.has(s)) && !segments.some(s => SUPPORT_DIRS.has(s));
 }
 
 /**
@@ -127,11 +134,59 @@ function dirSegments(rel: string): string[] {
   return rel.split('/').slice(0, -1);
 }
 
+/** A folder that holds one of these is a package of its own. */
+const PACKAGE_FILES = new Set([
+  'package.json', 'go.mod', 'Cargo.toml', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'pyproject.toml', 'setup.py',
+  'Gemfile', 'composer.json', 'Package.swift', 'pubspec.yaml', 'mix.exs',
+]);
+const packageLists = new WeakMap<readonly string[], Set<string>>();
+
+/** The folders of a file list that are packages (computed once per list); `''` is the repository root. */
+export function packageDirs(repoFiles: readonly string[]): Set<string> {
+  let dirs = packageLists.get(repoFiles);
+  if (!dirs) {
+    dirs = new Set();
+    for (const f of repoFiles) {
+      const slash = f.lastIndexOf('/');
+      if (PACKAGE_FILES.has(f.slice(slash + 1))) dirs.add(slash < 0 ? '' : f.slice(0, slash));
+    }
+    packageLists.set(repoFiles, dirs);
+  }
+  return dirs;
+}
+
+/** The nearest package folder above `rel`; `''` when it is the root or there is none. */
+function packageOf(rel: string, packages: ReadonlySet<string>): string {
+  const dirs = dirSegments(rel);
+  for (let n = dirs.length; n > 0; n--) {
+    const dir = dirs.slice(0, n).join('/');
+    if (packages.has(dir)) return dir;
+  }
+  return '';
+}
+
 /**
- * Tests with the same name as `rel`, nearest first: the same folder, then
- * the most folder names shared, then the most commits together.
+ * True when `test` belongs to another package than `rel`: its package is
+ * neither the file's nor one that holds the file's (a root `tests/` folder
+ * may test any package below the root).
  */
-export function nameTests(rel: string, tests: readonly string[], pairs?: ReadonlyMap<string, PairEvidence>): string[] {
+export function inOtherPackage(rel: string, test: string, packages: ReadonlySet<string>): boolean {
+  const mine = packageOf(rel, packages);
+  const its = packageOf(test, packages);
+  return its !== '' && its !== mine && !mine.startsWith(`${its}/`);
+}
+
+/**
+ * Tests with the same name as `rel`, nearest first: the file's own package
+ * (when `packages` is given), then the same folder, then the most folder
+ * names shared, then the most commits together.
+ */
+export function nameTests(
+  rel: string,
+  tests: readonly string[],
+  pairs?: ReadonlyMap<string, PairEvidence>,
+  packages?: ReadonlySet<string>,
+): string[] {
   const family = sourceFamily(rel);
   const stem = testStem(rel);
   if (family === null || stem === '') return [];
@@ -139,16 +194,17 @@ export function nameTests(rel: string, tests: readonly string[], pairs?: Readonl
   const dir = dirs.join('/');
   const parent = (dirs[dirs.length - 1] ?? '').toLowerCase();
   const generic = GENERIC_STEMS.has(stem);
-  const scored: Array<{ file: string; same: number; shared: number; support: number }> = [];
+  const scored: Array<{ file: string; own: number; same: number; shared: number; support: number }> = [];
   for (const t of tests) {
     if (t === rel || sourceFamily(t) !== family || testStem(t) !== stem) continue;
     const tDirs = dirSegments(t);
     const same = tDirs.join('/') === dir ? 1 : 0;
     if (generic && !same && !(parent && tDirs.some(s => s.toLowerCase() === parent))) continue;
     const have = new Set(tDirs);
-    scored.push({ file: t, same, shared: dirs.filter(s => have.has(s)).length, support: pairs?.get(t)?.support ?? 0 });
+    const own = packages && inOtherPackage(rel, t, packages) ? 0 : 1;
+    scored.push({ file: t, own, same, shared: dirs.filter(s => have.has(s)).length, support: pairs?.get(t)?.support ?? 0 });
   }
-  scored.sort((a, b) => b.same - a.same || b.shared - a.shared || b.support - a.support || a.file.length - b.file.length || (a.file < b.file ? -1 : 1));
+  scored.sort((a, b) => b.own - a.own || b.same - a.same || b.shared - a.shared || b.support - a.support || a.file.length - b.file.length || (a.file < b.file ? -1 : 1));
   return scored.map(s => s.file);
 }
 
@@ -173,11 +229,12 @@ export function historyTests(
 
 /**
  * History evidence is thin when the test changed with the file in fewer than
- * 3 commits, or in under a tenth of its commits (5 of 75): one sweep or one
- * big commit can produce that.
+ * 3 commits, or in under a tenth of its commits (5 of 75): one big commit can
+ * produce that. Both numbers leave sweeps out (`PairEvidence.support`, and
+ * the file's commits that are not sweeps): a sweep is no evidence.
  */
-export function thinHistory(together: number, of: number): boolean {
-  return together < 3 || together * 10 < of;
+export function thinHistory(support: number, counted: number): boolean {
+  return support < 3 || support * 10 < counted;
 }
 
 export interface RankedTest {
@@ -189,6 +246,11 @@ export interface RankedTest {
   /** Commits together, of `of`: present when history knows the pair. */
   together?: number;
   of?: number;
+  /**
+   * Weak evidence, listed after the rest: thin history alone (`thinHistory`),
+   * or the file's name on a test in another package that does not import it.
+   */
+  weak?: true;
 }
 
 export interface CombineInput {
@@ -204,7 +266,9 @@ export interface CombineInput {
   historyMin?: number;
   /**
    * Orders tests with the same history: the import ranking with its weak
-   * candidates (default: `importTests`). Empty for none.
+   * candidates (default: `importTests`). Empty for none. A same-name test in
+   * another package counts as the file's test only when it is in this list
+   * or in `importTests`.
    */
   tieBreak?: readonly string[];
   /**
@@ -217,15 +281,24 @@ export interface CombineInput {
 
 /**
  * One ranking from the three kinds of evidence, in `order`. A test found by
- * several is listed once, where the strongest of them puts it.
+ * several is listed once, where the strongest of them puts it. Weak evidence
+ * comes after all of `order`: first the tests that only thin history names,
+ * then the same-name tests of other packages that do not import the file.
  */
 export function combineFirstTests(input: CombineInput): RankedTest[] {
   const order = input.order ?? DEFAULT_ORDER;
   const tests = testPaths(input.repoFiles);
   const pairs = pairEvidence(input.commits, input.rel);
+  const packages = packageDirs(input.repoFiles);
+  const tieBreak = input.tieBreak ?? input.importTests;
+  const imports = new Set([...input.importTests, ...tieBreak]);
+  const named = order.includes('name') ? nameTests(input.rel, tests, pairs, packages) : [];
+  const far = new Set(named.filter(f => !imports.has(f) && inOtherPackage(input.rel, f, packages)));
+  const counted = input.commits.filter(c => !c.bulk).length;
+  const thin = (file: string): boolean => thinHistory(pairs.get(file)?.support ?? 0, counted);
   const lists: Record<TestEvidence, string[]> = {
-    name: order.includes('name') ? nameTests(input.rel, tests, pairs) : [],
-    history: order.includes('history') ? historyTests(pairs, new Set(tests), input.historyMin, input.tieBreak ?? input.importTests) : [],
+    name: named.filter(f => !far.has(f)),
+    history: order.includes('history') ? historyTests(pairs, new Set(tests), input.historyMin, tieBreak) : [],
     import: order.includes('import') ? [...input.importTests] : [],
   };
   if (input.historyPrefersImport === true && lists.import.length > 0) {
@@ -233,13 +306,17 @@ export function combineFirstTests(input: CombineInput): RankedTest[] {
     lists.history = [...lists.history.filter(f => uses.has(f)), ...lists.history.filter(f => !uses.has(f))];
   }
   const out = new Map<string, RankedTest>();
+  const add = (file: string, evidence: TestEvidence, weak: boolean): void => {
+    if (file === input.rel || out.has(file)) return;
+    const all = weak ? [evidence] : order.filter(e => lists[e].includes(file));
+    const e = pairs.get(file);
+    out.set(file, { file, evidence, all, ...(e && e.together > 0 ? { together: e.together, of: input.commits.length } : {}), ...(weak ? { weak: true as const } : {}) });
+  };
   for (const evidence of order) {
-    for (const file of lists[evidence]) {
-      if (file === input.rel || out.has(file)) continue;
-      const all = order.filter(e => lists[e].includes(file));
-      const e = pairs.get(file);
-      out.set(file, { file, evidence, all, ...(e && e.together > 0 ? { together: e.together, of: input.commits.length } : {}) });
-    }
+    // Thin history places a test only after every kind of evidence had its turn.
+    for (const file of lists[evidence]) if (evidence !== 'history' || !thin(file)) add(file, evidence, false);
   }
+  for (const file of lists.history) add(file, 'history', true);
+  for (const file of far) add(file, 'name', true);
   return [...out.values()];
 }

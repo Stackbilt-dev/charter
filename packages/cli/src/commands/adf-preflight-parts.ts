@@ -349,13 +349,12 @@ export function preflightNextActions(
   }
   const many = testsByFile.length > 1;
   for (const ft of testsByFile) {
-    const top = ft.tests[0];
+    // The best test that is not weak: one that only a commit or two of history names is no action (#437).
+    const top = ft.tests.find(t => !t.weak);
     if (ft.unknown !== null || !top) continue;
     const label = many ? ` for ${shownPath(ft.label)}` : '';
     // A test that imports only the file's types may not run its code: not an action to take first.
     if (top.typeOnly) continue;
-    // Nor is a test that only a commit or two of history names (#437).
-    if (top.weak) continue;
     const from = top.commandDir ? `, from ${shownPath(top.commandDir)}` : '';
     out.push(top.command !== null
       ? `Run ${top.command} first${from}${label}: ${top.reason}`

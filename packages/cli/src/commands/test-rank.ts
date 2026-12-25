@@ -48,7 +48,7 @@ export interface FirstTestCandidate {
   tier: FirstTestTier;
   /** human-readable evidence, e.g. "calls parseManifest (16), resolveModules (7)" */
   reason: string;
-  /** per-symbol reference counts (symbol tier only) */
+  /** per-symbol reference counts: on a test that uses the file's symbols, whichever tier placed it */
   refs?: Record<string, number>;
   /** import distance from the seed (1 = imports it directly) */
   depth: number | null;
@@ -66,9 +66,11 @@ export interface FirstTestCandidate {
    */
   commandDir?: string;
   /**
-   * true when the only evidence is thin history: the test changed with the
-   * file in fewer than 3 commits, or in under a tenth of the file's commits.
-   * Still ranked, said to be weak, and not made a next action.
+   * true when the only evidence is weak: thin history (the test changed with
+   * the file in fewer than 3 commits, or in under a tenth of its commits,
+   * sweeps not counted), or the file's name on a test in another package that
+   * does not import it. Listed after the other tests, said to be weak, and
+   * not made a next action.
    */
   weak?: true;
   /** true (import tier only) when the test imports nothing but types from the seed, so it may not run its code */

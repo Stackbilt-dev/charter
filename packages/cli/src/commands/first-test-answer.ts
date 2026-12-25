@@ -9,8 +9,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileHistory, readHistoryLog, togetherText } from './file-history';
 import type { FileHistory, HistoryBudget, HistoryLog } from './file-history';
-import { combineFirstTests, isTestPath, sourceFamily, thinHistory } from './first-test';
-import type { TestEvidence } from './first-test';
+import { combineFirstTests, isTestPath, sourceFamily } from './first-test';
+import type { RankedTest, TestEvidence } from './first-test';
 import { shownPath } from './shell-quote';
 import type { TestCommands } from './test-command';
 import type { FirstTestCandidate, FirstTestRanking } from './test-rank';
@@ -58,29 +58,40 @@ export function fileEvidence(
     rel, repoFiles, commits: log.commits, importTests: direct.filter(c => c.tier === 'symbol').map(c => c.file),
     tieBreak: direct.filter(c => c.tier !== 'seed' && c.typeOnly !== true).map(c => c.file),
   });
-  for (const r of ranked) {
-    if (out.some(c => c.file === r.file)) continue;
-    const base = byFile.get(r.file);
+  const has = (file: string): boolean => out.some(c => c.file === file);
+  const reasonOf = (r: RankedTest): string => {
     const says: Record<TestEvidence, string> = {
-      name: `has the same name as ${name}`,
+      name: `has the same name as ${name}${r.weak ? ', in another package, and does not import it' : ''}`,
       history: r.together !== undefined && r.of !== undefined ? togetherText({ together: r.together, of: r.of }) : 'changed together',
-      import: base?.reason ?? '',
+      import: byFile.get(r.file)?.reason ?? '',
     };
-    const reason = r.all.map(e => says[e]).filter(Boolean).join('; ');
-    // History alone, and little of it: ranked where the replay put it, but said to be weak.
-    const weak = r.all.length === 1 && r.evidence === 'history' && thinHistory(r.together ?? 0, r.of ?? 0);
-    if (weak) {
-      out.push({ ...candidate(r.file, 'history', reason, commands), weak: true });
-      continue;
-    }
+    return r.all.map(e => says[e]).filter(Boolean).join('; ');
+  };
+  for (const r of ranked.filter(x => !x.weak)) {
+    if (has(r.file)) continue;
+    const base = byFile.get(r.file);
+    const reason = reasonOf(r);
     if (base && r.evidence === 'import') out.push({ ...base, reason });
     // A test placed by its name or its history gets a command only from a runner the repository names
     // (test-rank.ts still assumes vitest for a `*.test.*` file when package.json names none).
     else if (base) out.push({ ...candidate(r.file, r.evidence, reason, commands), depth: base.depth, ...(base.refs ? { refs: base.refs } : {}) });
     else out.push(candidate(r.file, r.evidence === 'import' ? 'symbol' : r.evidence, reason, commands));
   }
-  // Weak import evidence (the import, but none of the symbols) comes last.
-  for (const c of direct) if (!out.some(o => o.file === c.file)) out.push(c);
+  // Then the tests that import the file but use none of its symbols: those that also have weak
+  // evidence first (their reason says both).
+  const weak = ranked.filter(r => r.weak && !has(r.file));
+  const imported = direct.filter(c => c.tier === 'import' && c.typeOnly !== true && !has(c.file));
+  for (const r of weak) {
+    const base = imported.find(c => c.file === r.file);
+    if (base) out.push({ ...base, reason: `${reasonOf(r)}; ${base.reason}` });
+  }
+  for (const c of imported) if (!has(c.file)) out.push(c);
+  // Then weak evidence alone: thin history, or the file's name on a test of another package.
+  for (const r of weak) {
+    if (!has(r.file)) out.push({ ...candidate(r.file, r.evidence === 'name' ? 'name' : 'history', reasonOf(r), commands), weak: true });
+  }
+  // Imports of the file's types only come last.
+  for (const c of direct) if (!has(c.file)) out.push(c);
   if (out.length === 0) {
     const n = log.commits.length;
     const unknown = !fs.existsSync(input) ? `no file at this path${n === 0 ? ', and no commit touches it' : ''}`

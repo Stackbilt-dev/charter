@@ -198,9 +198,12 @@ describe('test files in any language', () => {
     const repoFiles = ['src/files.ts', 'test/a.test.ts', 'test/rank.test.ts', 'test/z.test.ts'];
     const ranked = combineFirstTests({ rel: 'src/files.ts', repoFiles, commits: log, importTests: ['test/rank.test.ts'], tieBreak: ['test/rank.test.ts', 'test/z.test.ts'] });
     expect(ranked.map(r => r.file)).toEqual(['test/rank.test.ts', 'test/z.test.ts', 'test/a.test.ts']);
-    expect(ranked[0]).toMatchObject({ evidence: 'history', all: ['history', 'import'] });
-    // A test that changed with the file more often still comes first.
-    const more = [...log, ...commits(['src/files.ts', 'test/a.test.ts'])];
+    // One commit together is thin: the test that also uses the file is placed by that, the others are weak.
+    expect(ranked[0]).toMatchObject({ evidence: 'import', all: ['history', 'import'] });
+    expect(ranked.map(r => r.weak)).toEqual([undefined, true, true]);
+    // A test that changed with the file often enough (3 commits of 3) still comes first.
+    const pair = ['src/files.ts', 'test/a.test.ts'];
+    const more = [...log, ...commits(pair, pair)];
     expect(combineFirstTests({ rel: 'src/files.ts', repoFiles, commits: more, importTests: ['test/rank.test.ts'] })[0].file).toBe('test/a.test.ts');
   });
 
@@ -208,8 +211,8 @@ describe('test files in any language', () => {
     const log = commits(['lib/a.py', 'tests/test_models.py'], ['lib/a.py', 'tests/test_models.py', 'docs/a.md'], ['lib/a.py', 'tests/test_once.py']);
     const ranked = combineFirstTests({ rel: 'lib/a.py', repoFiles: ['lib/a.py', 'tests/test_models.py', 'tests/test_once.py'], commits: log, importTests: [] });
     expect(ranked).toEqual([
-      { file: 'tests/test_models.py', evidence: 'history', all: ['history'], together: 2, of: 3 },
-      { file: 'tests/test_once.py', evidence: 'history', all: ['history'], together: 1, of: 3 },
+      { file: 'tests/test_models.py', evidence: 'history', all: ['history'], together: 2, of: 3, weak: true },
+      { file: 'tests/test_once.py', evidence: 'history', all: ['history'], together: 1, of: 3, weak: true },
     ]);
     // A sweep is no evidence, and a deleted test is not a candidate.
     const sweep = commits(['lib/a.py', 'tests/test_gone.py'], ['lib/a.py', 'tests/test_models.py', ...Array.from({ length: 30 }, (_, i) => `f${i}.py`)]);

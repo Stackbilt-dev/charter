@@ -5,14 +5,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { adfContextCommand } from '../commands/adf-context';
 import { clearPathTokenRootCache, resolvePathTokenRoot } from '../commands/adf-path-tokens';
 
-const { spawned, gitArgs } = vi.hoisted(() => ({ spawned: [] as string[], gitArgs: [] as string[] }));
+const { spawned, gitArgs, gitCalls } = vi.hoisted(() => ({ spawned: [] as string[], gitArgs: [] as string[], gitCalls: [] as string[][] }));
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return {
     ...actual,
     execFileSync: ((file: string, ...rest: unknown[]) => {
       spawned.push(file);
-      if (file === 'git' && Array.isArray(rest[0])) gitArgs.push(String(rest[0][0]));
+      if (file === 'git' && Array.isArray(rest[0])) {
+        const args = rest[0].map(String);
+        gitCalls.push(args);
+        // The first argument that is not a `-c name=value` pair (git-safe.ts puts those first).
+        let i = 0;
+        while (args[i] === '-c') i += 2;
+        gitArgs.push(args[i]);
+      }
       return (actual.execFileSync as (...a: unknown[]) => unknown)(file, ...rest);
     }) as typeof actual.execFileSync,
   };
@@ -27,6 +34,7 @@ beforeEach(() => {
   fs.writeFileSync(path.join(tmpDir, '.ai', 'manifest.adf'), 'ADF: 0.1\n\n📦 DEFAULT_LOAD:\n  - core.adf\n');
   spawned.length = 0;
   gitArgs.length = 0;
+  gitCalls.length = 0;
   clearPathTokenRootCache();
   vi.spyOn(console, 'log').mockImplementation(() => {});
 });
@@ -56,5 +64,10 @@ describe('resolvePathTokenRoot memoization', () => {
     const log = '--literal-pathspecs';
     expect(gitArgs.filter(a => a === log)).toHaveLength(8);
     expect(gitArgs.filter(a => a !== 'rev-parse' && a !== log).sort()).toEqual(['ls-files', 'ls-files', 'status', 'status']);
+    // Every one of them with the pins that keep the repository's git config from starting a program.
+    expect(gitCalls).toHaveLength(13);
+    for (const args of gitCalls) {
+      for (const pin of ['core.fsmonitor=false', 'core.hooksPath=/dev/null']) expect(args[args.indexOf(pin) - 1], args.join(' ')).toBe('-c');
+    }
   });
 });

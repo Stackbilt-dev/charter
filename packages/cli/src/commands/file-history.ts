@@ -21,6 +21,7 @@
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { SAFE_GIT_CONFIG, safeGitEnv } from '../git-safe';
 
 /** Commits of the file that are read, newest first. */
 export const HISTORY_WINDOW = 200;
@@ -116,7 +117,7 @@ interface GitFailure {
  * into `.git`. An older git ignores it, which `treelessFilter` covers.
  */
 function git(root: string, args: string[], timeout: number): string | GitFailure {
-  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' };
+  const env: NodeJS.ProcessEnv = { ...safeGitEnv(), LC_ALL: 'C', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' };
   for (const k of CLEAN_ENV_KEYS) delete env[k];
   try {
     return execFileSync('git', args, {
@@ -125,6 +126,7 @@ function git(root: string, args: string[], timeout: number): string | GitFailure
     });
   } catch (err) {
     const e = err as { stderr?: unknown; code?: string; killed?: boolean; signal?: string | null };
+    if (e.code === 'ENOENT') return { error: GIT_MISSING, timedOut: false };
     return { error: String(e.stderr ?? ''), timedOut: e.code === 'ETIMEDOUT' || e.killed === true || e.signal === 'SIGTERM' };
   }
 }
@@ -137,7 +139,7 @@ function git(root: string, args: string[], timeout: number): string | GitFailure
  *   log.showSignature   runs gpg.program once per commit (--no-show-signature)
  *   diff.renames        --no-renames (rename detection also fetches blobs in a partial clone)
  *   diff.ignoreSubmodules  would hide a changed submodule
- *   core.fsmonitor, core.pager, diff.external, textconv: programs; none may run
+ *   core.fsmonitor, hooks, core.pager, diff.external, textconv: programs; none may run (../git-safe.ts)
  *   core.quotePath      paths are raw (and -z does not quote)
  * log.mailmap, log.diffMerges and i18n.logOutputEncoding do not reach this
  * output (%H and raw paths, no merges). Replace refs and grafts are left on:
@@ -147,7 +149,7 @@ export function historyLogArgs(rel: string, rev = 'HEAD'): string[] {
   return [
     '--literal-pathspecs', '--no-pager',
     '-c', 'core.quotepath=false', '-c', 'log.follow=false', '-c', 'log.showSignature=false',
-    '-c', 'diff.ignoreSubmodules=none', '-c', 'core.fsmonitor=false',
+    '-c', 'diff.ignoreSubmodules=none', ...SAFE_GIT_CONFIG,
     'log', '--no-merges', '--no-renames', '--no-show-signature', '--no-ext-diff', '--no-textconv', '--full-diff',
     '--name-status', '-z', '--format=%x01%H', '-n', String(HISTORY_WINDOW), rev, '--', rel,
   ];
@@ -185,10 +187,11 @@ export function readHistoryLog(root: string, rel: string, options: HistoryOption
   if (left <= 0) return no(BUDGET_USED);
   const out = git(root, historyLogArgs(rel, options.rev), Math.min(GIT_TIMEOUT_MS, Math.max(1, left)));
   if (typeof out === 'string') return { commits: parseHistoryLog(out), unknown: null };
+  if (out.error === GIT_MISSING) return no(GIT_MISSING);
   if (out.timedOut) return no(budget && budget.until - Date.now() <= 0 ? BUDGET_USED : 'git log took over 5 s');
   // One process per file, also when it fails: the reason is what git said.
   const first = out.error.split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? '';
-  if (/not a git repository/i.test(first)) return no('not a git work tree');
+  if (/not a git repository/i.test(first)) return no(NOT_A_WORK_TREE);
   if (/does not have any commits yet|bad revision 'HEAD'|bad default revision 'HEAD'|ambiguous argument 'HEAD'/i.test(first)) return no('no commits yet');
   if (/promisor|lazy fetch|could not fetch|missing (tree|blob|commit)|unable to read (tree|sha1)/i.test(out.error)) return no(PARTIAL_CLONE);
   return no(first === '' ? 'git log failed' : `git log failed: ${escapeLine(first)}`);
@@ -208,6 +211,10 @@ export function nestedRepository(root: string, rel: string): string | null {
   return null;
 }
 
+/** The reason when the `git` program cannot be started. */
+export const GIT_MISSING = 'git is not installed, or not on PATH';
+/** The reason outside a git repository. */
+export const NOT_A_WORK_TREE = 'not a git work tree';
 /** The reason for a clone whose objects are not all here. */
 export const PARTIAL_CLONE = 'partial clone: the history is not all in this clone, and Charter does not fetch it';
 /** The reason once a shared time budget (`HistoryOptions.budget`) is spent. */

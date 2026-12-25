@@ -25,6 +25,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { SAFE_GIT_CONFIG, safeGitEnv } from '../git-safe';
 
 export type PinnedState = true | false | 'unknown';
 
@@ -83,8 +84,9 @@ export function isContractTestPath(relPath: string): boolean {
 /** Repo-relative paths (`/` separators) of the files git tracks or would track; a bounded walk outside a git work tree. */
 export function listRepoFiles(root: string): string[] {
   try {
-    const out = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+    const out = execFileSync('git', [...SAFE_GIT_CONFIG, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
       cwd: root,
+      env: safeGitEnv(),
       encoding: 'utf-8',
       stdio: ['ignore', 'pipe', 'ignore'],
       maxBuffer: 64 * 1024 * 1024,

@@ -77,7 +77,7 @@ export interface GateRepairTest {
    * are run from the root.
    */
   commandDir?: string;
-  /** true when thin git history is the test's only evidence, as on the preflight's test. */
+  /** true when the test's only evidence is weak, as on the preflight's test. */
   weak?: true;
 }
 
