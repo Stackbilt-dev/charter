@@ -14,6 +14,7 @@ import {
   BlastOutputSchema,
   DEFAULT_MAX_DEPTH,
   resolveSpecifier,
+  createFileProbe,
 } from '../index';
 
 let tmpRoot: string;
@@ -343,5 +344,153 @@ describe('resolveSpecifier with a network path', () => {
       syncBuiltinESMExports();
     }
     expect(looked).toEqual([]);
+  });
+});
+
+describe('imports that name the compiled file (TypeScript ESM)', () => {
+  const EXT = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
+
+  it('resolves .js to .ts or .tsx, .jsx to .tsx, .mjs to .mts and .cjs to .cts', () => {
+    const from = write('test/a.ts', '');
+    const cases: Array<[string, string]> = [
+      ['../src/plain.js', 'src/plain.ts'],
+      ['../src/view.js', 'src/view.tsx'],
+      ['../src/widget.jsx', 'src/widget.tsx'],
+      ['../src/esm.mjs', 'src/esm.mts'],
+      ['../src/common.cjs', 'src/common.cts'],
+      ['../src/dir/index.js', 'src/dir/index.ts'],
+      ['../src/dir', 'src/dir/index.ts'],
+    ];
+    for (const [, target] of cases) write(target, 'export const x = 1;\n');
+    for (const probe of [undefined, createFileProbe()]) {
+      for (const [spec, target] of cases) {
+        expect(resolveSpecifier(spec, from, tmpRoot, EXT, {}, probe), spec).toBe(path.join(tmpRoot, target));
+      }
+    }
+  });
+
+  it('keeps a real .jsx or .mjs file when there is one', () => {
+    const from = write('a.ts', '');
+    const jsx = write('real.jsx', '');
+    write('real.tsx', '');
+    expect(resolveSpecifier('./real.jsx', from, tmpRoot, EXT, {}, createFileProbe())).toBe(jsx);
+  });
+
+  it('does not resolve .jsx to .ts, or a missing file to anything', () => {
+    const from = write('a.ts', '');
+    write('only.ts', '');
+    expect(resolveSpecifier('./only.jsx', from, tmpRoot, EXT, {}, createFileProbe())).toBeNull();
+    expect(resolveSpecifier('./nothing.js', from, tmpRoot, EXT, {}, createFileProbe())).toBeNull();
+  });
+
+  it('builds the graph edge from a test that imports ../source/utils/merge.js', () => {
+    const merge = write('source/utils/merge.ts', 'export const validateAndMerge = () => 1;\n');
+    const test = write('test/merge.ts', "import {validateAndMerge} from '../source/utils/merge.js';\nvalidateAndMerge();\n");
+    expect([...(buildGraph(tmpRoot).importedBy.get(merge) ?? [])]).toEqual([test]);
+  });
+});
+
+describe('createFileProbe', () => {
+  it('answers as fs does for files, folders, missing names and missing folders', () => {
+    const file = write('src/a.ts', '');
+    const probe = createFileProbe();
+    const paths = [file, path.join(tmpRoot, 'src'), path.join(tmpRoot, 'src', 'b.ts'), path.join(tmpRoot, 'nope', 'deep', 'a.ts'), tmpRoot];
+    for (const p of paths) {
+      expect(probe.exists(p), p).toBe(fs.existsSync(p));
+      expect(probe.isDirectory(p), p).toBe(fs.existsSync(p) && fs.statSync(p).isDirectory());
+    }
+  });
+
+  /** Runs `fn` and returns the paths `fs.existsSync` and `fs.statSync` were asked about. */
+  function diskAsked(fn: () => void): string[] {
+    const target = fsModule as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const asked: string[] = [];
+    const originals = { existsSync: target.existsSync, statSync: target.statSync };
+    for (const [name, real] of Object.entries(originals)) {
+      target[name] = (p: unknown, ...rest: unknown[]) => {
+        asked.push(String(p));
+        return real(p, ...rest);
+      };
+    }
+    syncBuiltinESMExports();
+    try {
+      fn();
+    } finally {
+      Object.assign(target, originals);
+      syncBuiltinESMExports();
+    }
+    return asked;
+  }
+
+  it('asks the disk about a name that differs only in case, and not about a name spelled as listed', () => {
+    // On every platform: whether `thing.ts` opens `Thing.ts` is the file system's to say, so the probe
+    // must ask. (That the answers then agree is all a case-sensitive system can show.)
+    write('src/Thing.ts', '');
+    const other = path.join(tmpRoot, 'src', 'thing.ts');
+    const exact = path.join(tmpRoot, 'src', 'Thing.ts');
+    const missing = path.join(tmpRoot, 'src', 'nothing.ts');
+    const probe = createFileProbe();
+    let answer: boolean | undefined;
+    expect(diskAsked(() => { answer = probe.exists(other); })).toEqual([other]);
+    expect(answer).toBe(fs.existsSync(other));
+    expect(diskAsked(() => { probe.exists(exact); probe.isDirectory(exact); probe.exists(missing); })).toEqual([]);
+  });
+
+  it('asks the disk about a link, and answers as fs does for where it leads', () => {
+    write('real/index.ts', '');
+    const link = path.join(tmpRoot, 'linked');
+    // A junction on Windows, which needs no privilege; a symbolic link elsewhere.
+    fs.symlinkSync(path.join(tmpRoot, 'real'), link, 'junction');
+    const probe = createFileProbe();
+    const asked = diskAsked(() => {
+      expect(probe.isDirectory(link)).toBe(true);
+      expect(probe.exists(link)).toBe(true);
+    });
+    expect(asked).toEqual([link, link]);
+    // What is behind the link is listed like any folder.
+    expect(probe.exists(path.join(link, 'index.ts'))).toBe(true);
+    expect(buildGraph(tmpRoot).fileCount).toBe(1);
+    write('a.ts', "import './linked';\n");
+    expect([...(buildGraph(tmpRoot).imports.get(path.join(tmpRoot, 'a.ts')) ?? [])]).toEqual([path.join(link, 'index.ts')]);
+  });
+
+  it('answers as fs does for a link that leads nowhere', () => {
+    const link = path.join(tmpRoot, 'dangling');
+    fs.symlinkSync(path.join(tmpRoot, 'gone'), link, 'junction');
+    const probe = createFileProbe();
+    expect(probe.exists(link)).toBe(fs.existsSync(link));
+    expect(probe.isDirectory(link)).toBe(false);
+  });
+
+  it('lists a folder once however many names are asked of it', () => {
+    write('src/a.ts', '');
+    const original = fsModule.readdirSync;
+    let calls = 0;
+    fsModule.readdirSync = ((...args: Parameters<typeof original>) => {
+      calls++;
+      return original(...args);
+    }) as typeof original;
+    syncBuiltinESMExports();
+    try {
+      const probe = createFileProbe();
+      for (const name of ['a.ts', 'b.ts', 'c.ts', 'a.ts']) probe.exists(path.join(tmpRoot, 'src', name));
+    } finally {
+      fsModule.readdirSync = original;
+      syncBuiltinESMExports();
+    }
+    expect(calls).toBe(1);
+  });
+
+  it('gives buildGraph the same graph as probing the disk for every candidate', () => {
+    write('a.ts', "import './b';\nimport './dir';\nimport './gone';\nimport './c.js';\n");
+    write('b.tsx', '');
+    write('dir/index.ts', '');
+    write('c.ts', '');
+    const disk = { exists: (p: string) => fs.existsSync(p), isDirectory: (p: string) => fs.existsSync(p) && fs.statSync(p).isDirectory() };
+    const withDisk = buildGraph(tmpRoot, { probe: disk });
+    const withListings = buildGraph(tmpRoot);
+    const edges = (g: typeof withDisk) => [...g.imports].map(([k, v]) => [k, [...v].sort()]);
+    expect(edges(withListings)).toEqual(edges(withDisk));
+    expect(withListings.imports.get(path.join(tmpRoot, 'a.ts'))?.size).toBe(3);
   });
 });

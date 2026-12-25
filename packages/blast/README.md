@@ -78,14 +78,15 @@ console.log(result.hotFiles);               // top 20 most-imported files
 Walks the source tree under `root`, extracts imports from every TS/JS file, and returns a bidirectional dependency graph.
 
 **Options:**
-- `extensions` — file extensions to scan (default: `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`)
+- `extensions` — file extensions to scan (default: `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.mts`, `.cts`)
 - `ignoreDirs` — directories to skip (default: `node_modules`, `dist`, `build`, `.git`, `.next`, `.turbo`, `.cache`, `coverage`, `.wrangler`)
 - `aliases` — path alias map like `{ '@/': 'src/' }` (resolved against `root`)
+- `probe` — a `FileProbe` to share with later `resolveSpecifier` calls (default: a new `createFileProbe()` for each build)
 
 **Returns:** `{ imports, importedBy, root, fileCount }` — two `Map<string, Set<string>>` for forward and reverse edges.
 
 Handles:
-- ESM `.js → .ts` rewrite (common in TypeScript ESM projects)
+- ESM `.js → .ts` rewrite (common in TypeScript ESM projects), and `.jsx → .tsx`, `.mjs → .mts`, `.cjs → .cts`
 - tsconfig path aliases (the CLI auto-detects them from `tsconfig.json` including `extends` chains)
 - Directory `src/index.*` resolution (standard monorepo layout)
 - `package.json` `source` / `types` / `main` fallback
@@ -114,9 +115,13 @@ Ranks files by number of incoming imports. Useful for identifying architectural 
 
 Extracts all raw import specifiers from a source string. Handles ES modules, CommonJS `require`, dynamic `import()`, and re-exports. Strips block and line comments first to avoid false positives.
 
-### `resolveSpecifier(specifier, fromFile, root, extensions, aliases): string | null`
+### `resolveSpecifier(specifier, fromFile, root, extensions, aliases, probe?): string | null`
 
-Resolves a single import specifier to an absolute file path, or `null` for bare specifiers (external packages).
+Resolves a single import specifier to an absolute file path, or `null` for bare specifiers (external packages). `probe` is the `FileProbe` that answers whether a candidate path exists; without one, each candidate is asked of the disk.
+
+### `createFileProbe(): FileProbe`
+
+A `FileProbe` (`exists(path)`, `isDirectory(path)`) that lists each folder once and answers from the listing, with the same answers as `fs`. Resolving many specifiers through one probe asks the disk far less. The listings are a snapshot: make a new probe for a new scan.
 
 ## Use Cases
 
