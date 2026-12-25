@@ -159,7 +159,7 @@ export function rustWebFrameworks(cargoToml: string): string[] {
   let table = '';
   for (const raw of cargoToml.split(/\r?\n/)) {
     const line = raw.trim();
-    const header = /^\[\[?\s*([^\]]+?)\s*\]\]?/.exec(line);
+    const header = /^\[\[?([^\]]+)\]/.exec(line);
     if (header) {
       table = header[1].replace(/\s+/g, '');
       const own = /(?:^|\.)dependencies\.([A-Za-z0-9_-]+)$/.exec(table);

@@ -63,8 +63,11 @@ export const COMMIT_LOG_MIN_SHARE = 0.9;
 
 /** Config text without its comments (block, `//` and `#` lines): a preset that is commented out is not in force. */
 function withoutComments(text: string): string {
+  // Split at each `/*`; what stands before the first `*/` in a part is the comment. A regex is quadratic on unclosed ones.
   return text
-    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .split('/*')
+    .map((part, i) => (i === 0 ? part : part.includes('*/') ? part.slice(part.indexOf('*/') + 2) : ''))
+    .join('')
     .split(/\r?\n/)
     .map((line) => line.replace(/^\s*#.*$/, '').replace(/(^|[^:"'])\/\/.*$/, '$1'))
     .join('\n');

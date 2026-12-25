@@ -38,7 +38,8 @@ export function detectJsonStyle(raw: string): JsonStyle {
   const crlf = raw.split('\r\n').length - 1;
   const lf = raw.split('\n').length - 1 - crlf;
   const eol = crlf > lf ? '\r\n' : '\n';
-  const body = raw.replace(/[\r\n\t ]+$/, '');
+  // Not `/\s+$/`: that is quadratic on a long run of spaces inside the file.
+  const body = raw.trimEnd();
   const tail = raw.slice(body.length).replace(/[\t ]/g, '').replace(/\r?\n/g, eol);
   // The first indented line gives the unit: it is one level deep.
   const firstIndented = /\n([ \t]+)\S/.exec(body);

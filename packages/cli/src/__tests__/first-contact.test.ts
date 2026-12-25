@@ -575,3 +575,14 @@ describe('text from the repository is data, not instructions', () => {
     expect(constraintsOf(await populatedCore())).toContain('Use .js extensions for all ESM imports (never .ts in import paths) (source: package.json "type": "module" and tsconfig.json module settings)');
   });
 });
+
+describe('a hostile file cannot stall bootstrap', () => {
+  // Each took between 7 s and minutes with the regular expression it replaced.
+  it('long runs in Cargo.toml and package.json are read in linear time', () => {
+    const started = Date.now();
+    expect(rustWebFrameworks(`[dependencies]\naxum = "0.7"\n[${' '.repeat(100_000)}x\n`)).toEqual(['axum']);
+    expect(rustWebFrameworks('[ dependencies ]\naxum = "0.7"\n[[ bin ]]\nwarp = 1\n')).toEqual(['axum']);
+    expect(detectJsonStyle(`{"name":"a",${' '.repeat(400_000)}"version":"1.0.0"}\n`)).toMatchObject({ indent: '', tail: '\n' });
+    expect(Date.now() - started).toBeLessThan(4_000);
+  }, 120_000);
+});
