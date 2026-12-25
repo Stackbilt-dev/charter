@@ -32,6 +32,8 @@ import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import { isNetworkPath } from '../untrusted-path';
+import { conventionalCommitsSource, findAgentPolicy, readReadmeSummary, stripSource, withSource } from './repo-conventions';
+import { findWranglerConfig, wranglerEnablesNode } from './stack-evidence';
 import {
   loadPackageContexts,
   detectStack,
@@ -136,6 +138,8 @@ export interface PopulateResult {
   reason?: string;
   /** One line per applied operation, e.g. "Filled CONTEXT". */
   changes?: string[];
+  /** The constraints this run wrote, each with its `(source: ...)` in the repository. */
+  constraintsAdded?: string[];
   /** Stack constraints detected but not added, and why (#371). Each is reported once, then recorded as offered. */
   notAdded?: ConstraintsNotAdded;
   /** Set when stack constraints were not checked at all, because the record is invalid or cannot be written (see its row). */
@@ -275,7 +279,8 @@ export async function adfPopulateCommand(
     }
     if (!dryRun) fs.writeFileSync(task.file, edit.next);
 
-    results.push({ file: task.file, ops: ops.length, status: 'populated', changes: ops.map(describeOp), ...note });
+    const constraintsAdded = (ledger?.add ?? []).map(normalizeValue);
+    results.push({ file: task.file, ops: ops.length, status: 'populated', changes: ops.map(describeOp), ...(constraintsAdded.length > 0 ? { constraintsAdded } : {}), ...note });
   }
 
   // The record changes only when something was added or offered, so a run with
@@ -409,10 +414,15 @@ function buildCoreOps(
   const contextItems: string[] = [
     `project: ${projectName}${description ? ' — ' + description : ''}`,
   ];
-  if (readmeSummary) contextItems.push(readmeSummary);
+  // The README's first sentence, unless it only repeats the package description.
+  const said = (text: string) => normalizeValue(text).toLowerCase().replace(/[.!]+$/, '');
+  if (readmeSummary && !(description && said(readmeSummary).includes(said(description)))) contextItems.push(readmeSummary);
   if (detection.runtime.length > 0) contextItems.push(`runtime: ${detection.runtime.join(', ')}`);
   if (detection.frameworks.length > 0) contextItems.push(`stack: ${detection.frameworks.join(', ')}`);
   if (detection.monorepo) contextItems.push('monorepo: true');
+  // The repository's own rules for AI-assisted work: pointed at, not interpreted.
+  const agentPolicy = findAgentPolicy();
+  if (agentPolicy) contextItems.push(`agent policy: ${agentPolicy.file} — this repository's own rules for AI-assisted contributions; read it before changing anything`);
 
   const contextSection = doc.sections.find(s => s.key === 'CONTEXT');
   if (!contextSection) {
@@ -441,39 +451,58 @@ function buildCoreOps(
   const constraintsSection = doc.sections.find(s => s.key === 'CONSTRAINTS');
   const existingItems = constraintsSection?.content.type === 'list' ? constraintsSection.content.items : [];
   const recorded = ledger.recorded;
-  const known = new Set([...(recorded?.added ?? []), ...(recorded?.offered ?? [])]);
+  // Compared without the `(source: ...)` suffix: a rule that was deleted stays
+  // deleted when its evidence changes (one more commit in the log, a renamed config).
+  const ruleOf = (value: string) => stripSource(normalizeValue(value));
+  const known = new Set([...(recorded?.added ?? []), ...(recorded?.offered ?? [])].map(ruleOf));
   const wanted: string[] = [];
-  const addConstraint = (value: string, matchFn: (item: string) => boolean) => {
+  /** Every constraint populate writes names where in the repository it comes from. */
+  const addConstraint = (rule: string, source: string, matchFn: (item: string) => boolean) => {
     if (existingItems.some(matchFn)) return;
-    if (!force && known.has(normalizeValue(value))) return;
-    wanted.push(value);
+    if (!force && known.has(ruleOf(rule))) return;
+    wanted.push(withSource(rule, source));
   };
+
+  // Commit convention: only where the repository itself shows it (a commitlint
+  // config, CONTRIBUTING, or a log that already follows it). Never a default.
+  const commitSource = conventionalCommitsSource();
+  if (commitSource) {
+    addConstraint('Use Conventional Commits (feat, fix, docs, chore)', commitSource, item => /conventional commits/i.test(item));
+  }
 
   // ESM import extensions: gated on TypeScript's moduleResolution, not on
   // package.json `type` (#294). Every ESM package must agree that extensions
   // are required before the rule is emitted — one bundler package vetoes it.
-  const esmSignals = contexts
-    .filter(ctx => readJsonFile(path.resolve(ctx.source))?.type === 'module')
-    .map(ctx => esmExtensionSignal(ctx, contexts));
+  const esmContexts = contexts.filter(ctx => readJsonFile(path.resolve(ctx.source))?.type === 'module');
+  const esmSignals = esmContexts.map(ctx => esmExtensionSignal(ctx, contexts));
   const requiresEsmExtensions =
     esmSignals.includes('required') && !esmSignals.includes('not-required');
   if (requiresEsmExtensions) {
     addConstraint(
       'Use .js extensions for all ESM imports (never .ts in import paths)',
+      `${esmContexts[esmSignals.indexOf('required')].source} "type": "module", Node module resolution`,
       item => item.includes('.js extensions') || (item.includes('ESM') && item.includes('import'))
     );
   }
 
-  if (detection.signals.hasCloudflare) {
+  // Only for a repo that deploys a Worker (a wrangler config), and not one that
+  // turns Node.js APIs on: for a multi-runtime library the rule is false.
+  const wranglerConfig = detection.signals.hasCloudflare ? findWranglerConfig(contexts) : undefined;
+  if (wranglerConfig && !wranglerEnablesNode(wranglerConfig)) {
     addConstraint(
       'No Node.js-specific APIs in Worker handlers; use CF-native APIs (fetch, KV, D1, R2)',
+      wranglerConfig,
       item => item.includes('Worker handler') || (item.includes('Node') && item.includes('CF'))
     );
   }
 
-  if (detection.signals.hasPnpm && detection.monorepo) {
+  // Only when a package already depends on another through `workspace:`, and
+  // with the spelling the repository uses (`workspace:*` is not `workspace:^`).
+  const workspaceUse = detection.signals.hasPnpm && detection.monorepo ? firstWorkspaceDependency(contexts) : undefined;
+  if (workspaceUse) {
     addConstraint(
-      'Internal packages use pnpm workspace:^ protocol, never relative paths',
+      `Internal packages depend on each other through the pnpm ${workspaceUse.spec} protocol`,
+      workspaceUse.source,
       item => item.includes('workspace') || (item.includes('pnpm') && item.includes('package'))
     );
   }
@@ -528,6 +557,21 @@ function buildCoreOps(
   }
 
   return ops.length > 0 ? ops : null;
+}
+
+/** The first dependency a package declares on a sibling through pnpm's `workspace:` protocol. */
+function firstWorkspaceDependency(contexts: PackageContext[]): { spec: string; source: string } | undefined {
+  for (const ctx of contexts) {
+    for (const deps of [ctx.dependencies, ctx.devDependencies, ctx.peerDependencies]) {
+      for (const [name, version] of Object.entries(deps ?? {})) {
+        if (typeof version !== 'string' || !version.startsWith('workspace:')) continue;
+        // `workspace:^1.2.0` and `workspace:^` are the same convention.
+        const spec = /^workspace:[*^~]/.test(version) ? version.slice(0, 'workspace:'.length + 1) : 'workspace:';
+        return { spec, source: `${ctx.source} "${name}": "${version}"` };
+      }
+    }
+  }
+  return undefined;
 }
 
 // ============================================================================
@@ -637,7 +681,9 @@ function buildStateOps(
   const stackSummary = [
     ...detection.runtime,
     ...detection.frameworks,
-  ].join(', ') || detection.suggestedPreset;
+  ].join(', ');
+  // 'minimal' is the absence of a detected stack, not a kind of project.
+  const what = stackSummary || (detection.suggestedPreset === 'minimal' ? '' : detection.suggestedPreset);
 
   return [{
     op: 'REPLACE_SECTION',
@@ -645,7 +691,7 @@ function buildStateOps(
     content: {
       type: 'map',
       entries: [
-        { key: 'CURRENT', value: `Charter initialized — ${stackSummary} project` },
+        { key: 'CURRENT', value: what ? `Charter initialized — ${what} project` : 'Charter initialized' },
         { key: 'NEXT', value: 'Author project-specific constraints in core.adf' },
       ],
     },
@@ -675,10 +721,12 @@ function buildBackendOps(
     items.push('Cloudflare Workers edge runtime (wrangler deploy)');
   }
   if (detection.signals.hasHono) {
-    items.push('Hono for route composition — typed, lightweight, edge-compatible');
+    items.push('Hono for routing (a package.json dependency)');
   }
   if (!detection.signals.hasWorker && detection.signals.hasBackend) {
-    items.push('Node.js backend service with typed request boundaries');
+    // Only what package.json shows: which server framework the code depends on.
+    const servers = detection.frameworks.filter(f => ['express', 'fastify', 'nestjs', '@nestjs/core', 'koa'].includes(f));
+    if (servers.length > 0) items.push(`Server framework: ${servers.join(', ')} (package.json dependencies)`);
   }
   if (items.length === 0) {
     items.push('Backend module — add service/API/database constraints and rules');
@@ -710,7 +758,7 @@ function buildFrontendOps(
   if (contextSection && !force && !isUntouchedScaffold(contextSection, filePath)) return null;
 
   const items: string[] = [];
-  if (detection.signals.hasReact) items.push('React component model (hooks-based, no class components)');
+  if (detection.signals.hasReact) items.push('React (a package.json dependency)');
   if (detection.signals.hasVite) items.push('Vite for build tooling and dev server');
   if (items.length === 0) {
     items.push('Frontend module — add framework-specific constraints and rules');
@@ -733,32 +781,4 @@ function readRootPackageJson(): { name?: string; description?: string; type?: st
   } catch {
     return null;
   }
-}
-
-function readReadmeSummary(): string | undefined {
-  for (const name of ['README.md', 'readme.md', 'Readme.md']) {
-    try {
-      const content = fs.readFileSync(path.resolve(name), 'utf-8');
-      const lines = content.split('\n');
-      let inParagraph = false;
-      const paragraphLines: string[] = [];
-
-      for (const line of lines) {
-        if (line.startsWith('#')) continue;
-        if (line.trim() === '') {
-          if (inParagraph) break;
-          continue;
-        }
-        inParagraph = true;
-        paragraphLines.push(line.trim());
-        if (paragraphLines.length >= 2) break;
-      }
-
-      if (paragraphLines.length > 0) {
-        const summary = paragraphLines.join(' ');
-        return summary.length > 120 ? summary.slice(0, 117) + '...' : summary;
-      }
-    } catch { /* file not found */ }
-  }
-  return undefined;
 }

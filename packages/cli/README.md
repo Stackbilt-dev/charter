@@ -218,7 +218,7 @@ Setup baseline mutation metadata now includes `configHashBefore`, `configHashAft
 
 ### `charter init`
 
-Scaffold `.charter/` config templates only. Supports `--preset worker|frontend|backend|fullstack|docs|rust-wasm`.
+Scaffold `.charter/` config templates only. Supports `--preset worker|frontend|backend|fullstack|docs|rust-wasm|minimal`.
 
 ### `charter doctor`
 

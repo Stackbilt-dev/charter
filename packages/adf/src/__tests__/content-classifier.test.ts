@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { classifyElement, buildMigrationPlan } from '../content-classifier';
 import type { TriggerMap } from '../content-classifier';
 import type { MarkdownElement, MarkdownSection } from '../markdown-parser';
+import { parseMarkdownSections } from '../markdown-parser';
 
 const triggerMap: TriggerMap = {
   'frontend.adf': ['react', 'css', 'ui'],
@@ -428,5 +429,60 @@ describe('routing trace headingKeyword (#239)', () => {
     ];
     const plan = buildMigrationPlan(sections);
     expect(plan.migrateItems[0].classification.routingTrace?.headingKeyword).toBe('ci');
+  });
+});
+
+// ============================================================================
+// The steps of a numbered list stay together, in order
+// ============================================================================
+
+describe('buildMigrationPlan — numbered steps stay together', () => {
+  const WORKFLOW = [
+    '## Translations',
+    '',
+    'Workflow for changing translations:',
+    '',
+    '1. Check out `l10n_master` and pull.',
+    '2. Edit the locale JSON files; keep placeholders intact.',
+    '3. Upload each edited language.',
+    '   - `--preserve-hierarchy` is required.',
+    '4. Sync back with `crowdin download`.',
+    '5. Check `git diff`: the edited files should match your edits exactly.',
+    '',
+  ].join('\n');
+
+  it('the parser keeps each step\'s number, apart from its text', () => {
+    const [section] = parseMarkdownSections(WORKFLOW);
+    const steps = section.elements.filter(e => e.ordinal !== undefined);
+    expect(steps.map(e => e.ordinal)).toEqual([1, 2, 3, 4, 5]);
+    expect(steps[0].content).toBe('Check out `l10n_master` and pull.');
+    expect(section.elements.find(e => e.content.includes('--preserve-hierarchy'))?.ordinal).toBeUndefined();
+  });
+
+  it('a step that says "should" is not moved to ADVISORY away from its list', () => {
+    const [section] = parseMarkdownSections(WORKFLOW);
+    // Classified alone, the last step is advisory and the first four are not.
+    const alone = section.elements.filter(e => e.ordinal !== undefined).map(e => classifyElement(e, section.heading).targetSection);
+    expect(new Set(alone).size).toBeGreaterThan(1);
+
+    const plan = buildMigrationPlan([section]);
+    const rules = plan.migrateItems.filter(i => i.element.type === 'rule');
+    expect(rules.map(i => i.element.ordinal ?? 'sub')).toEqual([1, 2, 3, 'sub', 4, 5]);
+    expect(new Set(rules.map(i => i.classification.targetSection)).size).toBe(1);
+    expect(new Set(rules.map(i => i.classification.targetModule)).size).toBe(1);
+    expect(rules[rules.length - 1].classification.reason).toContain('kept with its numbered list');
+  });
+
+  it('a must-step is never demoted: the list goes where it goes, load-bearing', () => {
+    const [section] = parseMarkdownSections('## Release\n\n1. You should update the changelog.\n2. You should tag the commit.\n3. NEVER publish from a dirty tree.\n');
+    const plan = buildMigrationPlan([section]);
+    expect(plan.migrateItems.map(i => i.classification.targetSection)).toEqual(['CONSTRAINTS', 'CONSTRAINTS', 'CONSTRAINTS']);
+    expect(plan.migrateItems.every(i => i.classification.weight === 'load-bearing')).toBe(true);
+  });
+
+  it('two lists under one heading are two procedures, and plain bullets are left as classified', () => {
+    const [section] = parseMarkdownSections('## Notes\n\n1. You should lint.\n2. You should test.\n\n1. ALWAYS sign tags.\n2. Push the tag.\n\n- Prefer small commits.\n');
+    const plan = buildMigrationPlan([section]);
+    expect(plan.migrateItems.map(i => i.classification.targetSection)).toEqual(['ADVISORY', 'ADVISORY', 'CONSTRAINTS', 'CONSTRAINTS', 'ADVISORY']);
   });
 });

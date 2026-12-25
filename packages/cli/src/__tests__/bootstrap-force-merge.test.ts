@@ -79,6 +79,7 @@ vi.mock('node:readline', async (importOriginal) => {
 });
 
 import { bootstrapCommand } from '../commands/bootstrap';
+import { bootstrapCoreScaffold } from '../commands/bootstrap-scaffolds';
 import { adfPopulateCommand } from '../commands/adf-populate';
 import { doctorCommand } from '../commands/doctor';
 import { parseAdf } from '@stackbilt/adf';
@@ -480,7 +481,7 @@ describe('--reset-adf', () => {
     setTty(true);
     promptAnswer = 'y';
     expect(await bootstrapCommand(TEXT, ['--reset-adf', ...BASE_ARGS])).toBe(0);
-    expect(read('.ai/core.adf')).toBe(CORE_SCAFFOLD);
+    expect(read('.ai/core.adf')).toBe(bootstrapCoreScaffold());
   });
 
   it('INV-4/6/11: backs up before replacing, gitignores the backups, and prints Replaced with the loss report', async () => {
@@ -494,7 +495,7 @@ describe('--reset-adf', () => {
       expect(read(`.ai/.backup/${b}`)).toBe(text);
     }
     expect(read('.ai/.backup/.gitignore')).toBe('*\n');
-    expect(read('.ai/core.adf')).toBe(CORE_SCAFFOLD);
+    expect(read('.ai/core.adf')).toBe(bootstrapCoreScaffold());
     expect(read('.ai/billing.adf')).toBe(BILLING);
 
     expect(out.some(l => /^ {2}Replaced \.ai\/manifest\.adf \(backup: \.ai\/\.backup\/manifest\.adf\.\S+\)$/.test(l))).toBe(true);
@@ -505,7 +506,8 @@ describe('--reset-adf', () => {
     expect(out).toContain('    reset entry: billing.adf (Triggers on: payments, stripe, invoice) -> (Triggers on: billing)');
     expect(out).toContain('Reset report (--reset-adf): what each replaced file no longer holds (the backup has it):');
     expect(out).toContain('    changed METRICS entry_loc: 120 / 150 [lines] -> 0 / 500 [lines]');
-    expect(out).toContain('    lost CONSTRAINTS item: CUSTOM: all money math uses integer cents');
+    // Bootstrap's core.adf has no starter CONSTRAINTS, so the whole section is reported, the custom rule with it.
+    expect(out).toContain('    lost section CONSTRAINTS (4 items)');
     for (const f of ['manifest.adf', 'core.adf', 'state.adf', 'backend.adf']) expect(out).not.toContain(`  Created .ai/${f}`);
     // The dropped billing entry comes back by orphan registration, with its stem.
     expect(read('.ai/manifest.adf')).toContain('  - billing.adf (Triggers on: billing)');

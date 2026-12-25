@@ -17,6 +17,8 @@ import { addsVendorCheckStep, applyGovernanceWorkflow, canRefreshSilently, descr
 import type { PackageManagerChange, WorkflowKeepReason } from './github-workflow';
 import packageJson from '../../package.json';
 import { GITHUB_COMMIT_RANGE_SCRIPT } from './github-commit-range';
+import { stringifyLike } from './json-style';
+import { declaredDependencyNames, detectNativeLanguages, findWranglerConfig, runtimeDependencyNames } from './stack-evidence';
 
 const CLI_VERSION = packageJson.version;
 
@@ -244,6 +246,7 @@ export interface PackageContext {
   source: string;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
   engines?: { node?: string; pnpm?: string };
   packageManager?: string;
   name?: string;
@@ -264,7 +267,7 @@ export async function setupCommand(options: CLIOptions, args: string[]): Promise
   }
 
   if (presetFlag && !isValidPreset(presetFlag)) {
-    throw new CLIError(`Invalid --preset value: ${presetFlag}. Use worker|frontend|backend|fullstack|docs|rust-wasm.`);
+    throw new CLIError(`Invalid --preset value: ${presetFlag}. Use worker|frontend|backend|fullstack|docs|rust-wasm|minimal.`);
   }
 
   const contexts = loadPackageContexts();
@@ -565,16 +568,20 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
         },
         mixedStack: false,
         confidence: 'HIGH',
-        suggestedPreset: isWasm ? 'rust-wasm' : 'backend',
-        warnings: isWasm ? [] : ['Rust project detected; no wasm-bindgen/wasm-pack signals found — defaulting to backend preset'],
+        // Plain Rust says nothing about services, APIs or databases: neutral scaffold.
+        suggestedPreset: isWasm ? 'rust-wasm' : 'minimal',
+        warnings: isWasm ? [] : ['Rust project detected; no wasm-bindgen/wasm-pack signals found — using the minimal preset (no stack modules)'],
       };
     }
 
+    // No package.json: name the languages the repo's own manifests name, and
+    // nothing else. It is not a full-stack TypeScript app.
+    const native = detectNativeLanguages();
     return {
-      runtime: [],
+      runtime: native.map((n) => n.language),
       frameworks: [],
       state: [],
-      sources: [],
+      sources: native.map((n) => n.source),
       agentStandards: [],
       monorepo: false,
       signals: {
@@ -588,32 +595,37 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
         hasPnpm: false,
       },
       mixedStack: false,
-      confidence: 'LOW',
-      suggestedPreset: 'fullstack',
+      confidence: native.length > 0 ? 'MEDIUM' : 'LOW',
+      suggestedPreset: 'minimal',
       warnings: [],
     };
   }
 
-  const depNames = new Set<string>();
-  for (const ctx of contexts) {
-    for (const dep of Object.keys(ctx.dependencies || {})) depNames.add(dep);
-    for (const dep of Object.keys(ctx.devDependencies || {})) depNames.add(dep);
-  }
+  // Packages under examples/, tests/ and the like are not the product, and a
+  // server or UI framework that is only a devDependency is test tooling.
+  const depNames = declaredDependencyNames(contexts);
+  const runtimeNames = runtimeDependencyNames(contexts);
+  const NEEDED_AT_RUNTIME = new Set([...BACKEND_FRAMEWORKS, 'react', 'vue']);
+  const isStack = (dep: string) => (NEEDED_AT_RUNTIME.has(dep) ? runtimeNames : depNames).has(dep);
 
   // vitest runs on vite, so vite next to vitest is a test-runner signal unless the
   // repo has a vite app (an index.html or vite.config.*) (#449).
   const viteIsFrontend = depNames.has('vite') && (!depNames.has('vitest') || hasViteApp(contexts));
   const frontendDeps = ['next', 'react', 'vite', 'vue', '@angular/core', 'svelte']
     .filter((dep) => dep !== 'vite' || viteIsFrontend);
-  const hasFrontendDep = hasAny(depNames, frontendDeps);
+  const hasFrontendDep = frontendDeps.some(isStack);
   const hasFrontendPathSignals = hasAnyPath(['client', 'frontend', 'apps/web', 'web']);
   const hasFrontend = hasFrontendDep || hasFrontendPathSignals;
-  const hasBackend = hasAny(depNames, ['express', 'fastify', 'nestjs', '@nestjs/core', 'koa', 'hono']);
-  const hasWorker = hasAny(depNames, ['wrangler', '@cloudflare/workers-types']);
+  const hasBackend = BACKEND_FRAMEWORKS.some(isStack);
+  // wrangler as a devDependency alone is one test runtime among several (hono);
+  // with a wrangler config, or as a runtime dependency, the repo is a Worker.
+  const WORKER_DEPS = ['wrangler', '@cloudflare/workers-types'];
+  const hasWorker = hasAny(runtimeNames, WORKER_DEPS)
+    || (hasAny(depNames, WORKER_DEPS) && findWranglerConfig(contexts) !== undefined);
 
-  const hasCloudflare = hasAny(depNames, ['wrangler', '@cloudflare/workers-types']);
-  const hasHono = hasAny(depNames, ['hono']);
-  const hasReact = hasAny(depNames, ['react']);
+  const hasCloudflare = hasWorker;
+  const hasHono = isStack('hono');
+  const hasReact = isStack('react');
   const hasVite = hasAny(depNames, ['vite']);
   const hasPnpm = contexts.some((ctx) => !!ctx.engines?.pnpm)
     || contexts.some((ctx) => typeof ctx.packageManager === 'string' && ctx.packageManager.toLowerCase().startsWith('pnpm@'))
@@ -629,13 +641,13 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
   const state: string[] = [];
 
   if (hasFrontendDep) {
-    frameworks.push(...pick(depNames, frontendDeps));
+    frameworks.push(...frontendDeps.filter(isStack));
   }
   if (hasBackend) {
-    frameworks.push(...pick(depNames, ['express', 'fastify', 'nestjs', '@nestjs/core', 'koa', 'hono']));
+    frameworks.push(...BACKEND_FRAMEWORKS.filter(isStack));
   }
   if (hasWorker) runtime.push('edge-worker');
-  if (contexts.some((ctx) => !!ctx.engines?.node) || hasAny(depNames, ['typescript', 'ts-node', 'express', 'fastify', 'next'])) {
+  if (contexts.some((ctx) => !!ctx.engines?.node) || hasAny(depNames, ['typescript', 'ts-node', 'next']) || hasAny(runtimeNames, ['express', 'fastify'])) {
     runtime.push('node');
   }
   if (hasAny(depNames, ['zustand', 'redux', '@reduxjs/toolkit', 'mobx', 'xstate'])) {
@@ -769,7 +781,8 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
       signals,
       mixedStack: false,
       confidence: 'MEDIUM',
-      suggestedPreset: 'fullstack',
+      // A runtime with no framework is a library or a tool, not a full-stack app.
+      suggestedPreset: 'minimal',
       warnings,
     };
   }
@@ -802,10 +815,12 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
     signals,
     mixedStack: false,
     confidence: 'LOW',
-    suggestedPreset: 'fullstack',
+    suggestedPreset: 'minimal',
     warnings,
   };
 }
+
+const BACKEND_FRAMEWORKS = ['express', 'fastify', 'nestjs', '@nestjs/core', 'koa', 'hono'];
 
 export function loadPackageContexts(): PackageContext[] {
   const candidates = new Set<string>(['package.json']);
@@ -848,6 +863,7 @@ export function loadPackageContexts(): PackageContext[] {
         source: relativePath.replace(/\\/g, '/'),
         dependencies: parsed.dependencies,
         devDependencies: parsed.devDependencies,
+        peerDependencies: parsed.peerDependencies,
         engines: parsed.engines,
         packageManager: parsed.packageManager,
         name: parsed.name,
@@ -1181,7 +1197,7 @@ function planManagedFile(targetPath: string, content: string, force: boolean): {
 }
 
 function isValidPreset(value: string | undefined): value is StackPreset {
-  return value === 'worker' || value === 'frontend' || value === 'backend' || value === 'fullstack' || value === 'docs' || value === 'rust-wasm';
+  return value === 'worker' || value === 'frontend' || value === 'backend' || value === 'fullstack' || value === 'docs' || value === 'rust-wasm' || value === 'minimal';
 }
 
 export function syncPackageManifest(
@@ -1283,7 +1299,8 @@ export function syncPackageManifest(
       if (syncDependencies) {
         parsed.devDependencies = devDependencies;
       }
-      fs.writeFileSync(packageJsonPath, JSON.stringify(parsed, null, 2) + '\n');
+      // In the file's own indentation, line endings and final newline: only the added keys change.
+      fs.writeFileSync(packageJsonPath, stringifyLike(raw, parsed));
     }
 
     return {

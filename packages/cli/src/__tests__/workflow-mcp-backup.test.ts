@@ -667,8 +667,8 @@ describe('#374 .mcp.json: adding the entry under --force with a failed backup', 
 });
 
 describe('bootstrap --preset validation', () => {
-  it('names all six presets in the invalid-preset error', async () => {
+  it('names every preset in the invalid-preset error', async () => {
     await expect(bootstrapCommand(YES, ['--yes', '--preset', 'nope', '--skip-install', '--skip-doctor']))
-      .rejects.toThrow('Use worker|frontend|backend|fullstack|docs|rust-wasm.');
+      .rejects.toThrow('Use worker|frontend|backend|fullstack|docs|rust-wasm|minimal.');
   });
 });

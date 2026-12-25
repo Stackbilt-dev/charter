@@ -14,7 +14,7 @@ import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import { isGitRepo, runGit } from '../git-helpers';
 import { CHARTER_OWNED_MARKERS } from './adf';
-import { initializeCharter, type StackPreset } from './init';
+import { initializeCharter, isMinimalPatternFile, type StackPreset } from './init';
 import {
   detectStack,
   loadPackageContexts,
@@ -28,12 +28,13 @@ import type { PackageManagerChange, WorkflowKeepReason } from './github-workflow
 
 /** The governance workflow as the #374 JSON fields and messages name it. */
 const WORKFLOW_FILE = '.github/workflows/charter-governance.yml';
+import { bootstrapCoreScaffold } from './bootstrap-scaffolds';
+import { findAgentPolicy } from './repo-conventions';
 import {
   MANIFEST_SCAFFOLD,
   MANIFEST_DOCS_SCAFFOLD,
   MANIFEST_FRONTEND_SCAFFOLD,
   MANIFEST_BACKEND_SCAFFOLD,
-  CORE_SCAFFOLD,
   STATE_SCAFFOLD,
   FRONTEND_SCAFFOLD,
   BACKEND_SCAFFOLD,
@@ -148,7 +149,7 @@ export async function bootstrapCommand(options: CLIOptions, args: string[]): Pro
   }
 
   if (presetFlag && !isValidPreset(presetFlag)) {
-    throw new CLIError(`Invalid --preset value: ${presetFlag}. Use worker|frontend|backend|fullstack|docs|rust-wasm.`);
+    throw new CLIError(`Invalid --preset value: ${presetFlag}. Use worker|frontend|backend|fullstack|docs|rust-wasm|minimal.`);
   }
 
   const result: BootstrapResult = {
@@ -195,7 +196,9 @@ export async function bootstrapCommand(options: CLIOptions, args: string[]): Pro
 
   warnings += completePhase(result, options, detectResult.step, () => {
     console.log(`[1/${leanMode ? '4' : '7'}] Detecting stack...`);
-    console.log(`  Stack: ${selectedPreset} (${detection.confidence} confidence)`);
+    console.log(selectedPreset === 'minimal'
+      ? `  Stack: no framework found — neutral scaffold (preset minimal)${detection.runtime.length > 0 ? `; ${detection.runtime.join(', ')} per ${detection.sources[0] ?? 'package.json'}` : ''}`
+      : `  Stack: ${selectedPreset} (${detection.confidence} confidence)`);
     console.log(`  Monorepo: ${detection.monorepo ? 'yes' : 'no'}${detection.monorepo && detection.signals.hasPnpm ? ' (pnpm workspace)' : ''}`);
     if (detection.warnings.length > 0) {
       for (const w of detection.warnings) {
@@ -418,6 +421,10 @@ export async function bootstrapCommand(options: CLIOptions, args: string[]): Pro
       console.log(c.change.startsWith('Filled ') ? `  ${c.change} in ${c.file}` : `  ${c.change.replace(/ item: /, ` item in ${c.file}: `)}`);
     }
     if (changes.length === 0) console.log('  No scaffold content to replace');
+    // Every rule written on first contact, with where in the repository it comes from.
+    for (const c of (populateResult.step.details.constraintsAdded as Array<{ file: string; constraint: string }> | undefined) ?? []) {
+      console.log(`  Rule found in this repository, written to ${c.file}: ${c.constraint}`);
+    }
     return [];
   });
 
@@ -686,6 +693,9 @@ function runDetectPhase(
     const selectedPreset: StackPreset = isValidPreset(presetFlag) ? presetFlag : detection.suggestedPreset;
 
     warnings.push(...detection.warnings);
+    // The repository's own policy on AI agents is named before anything is written (file:line).
+    const agentPolicy = findAgentPolicy();
+    if (agentPolicy) warnings.push(fill(BOOTSTRAP_MSG.agentPolicy, { where: `${agentPolicy.file}:${agentPolicy.line}` }));
 
     return {
       step: {
@@ -697,6 +707,7 @@ function runDetectPhase(
           monorepo: detection.monorepo,
           runtime: detection.runtime,
           frameworks: detection.frameworks,
+          ...(agentPolicy ? { agentPolicy } : {}),
         },
         warnings,
       },
@@ -716,7 +727,7 @@ function runDetectPhase(
         details: { error: msg },
         warnings,
       },
-      selectedPreset: isValidPreset(presetFlag) ? presetFlag : 'fullstack',
+      selectedPreset: isValidPreset(presetFlag) ? presetFlag : 'minimal',
       detection: {
         runtime: [],
         frameworks: [],
@@ -736,7 +747,7 @@ function runDetectPhase(
         },
         mixedStack: false,
         confidence: 'LOW' as const,
-        suggestedPreset: 'fullstack' as StackPreset,
+        suggestedPreset: 'minimal' as StackPreset,
         warnings: [],
       },
       contexts: emptyContexts,
@@ -1100,9 +1111,12 @@ function protectedCopilotIdentity(aiDir: string): string | null {
 function getAdfScaffolds(preset?: StackPreset): ScaffoldSpec[] {
   const scaffolds: ScaffoldSpec[] = [
     { name: 'manifest.adf', content: manifestForPreset(preset) },
-    { name: 'core.adf', content: CORE_SCAFFOLD },
+    // No starter rules on first contact: populate adds only what the repo shows.
+    { name: 'core.adf', content: bootstrapCoreScaffold() },
     { name: 'state.adf', content: STATE_SCAFFOLD },
   ];
+  // Neutral: no stack module for a repo whose stack was not found.
+  if (preset === 'minimal') return scaffolds;
 
   if (preset === 'docs') {
     scaffolds.push(
@@ -1505,6 +1519,7 @@ async function runPopulatePhase(
           skipped: results.filter(r => r.status === 'skipped').length,
           refused: results.filter(r => r.status === 'refused').map(r => ({ file: label(r.file), reason: r.reason ?? '' })),
           changes: results.flatMap(r => (r.changes ?? []).map(change => ({ file: label(r.file), change }))),
+          constraintsAdded: results.flatMap(r => (r.constraintsAdded ?? []).map(constraint => ({ file: label(r.file), constraint }))),
           // #371: stack constraints detected but not added (reported once, then recorded as offered).
           notAdded: results.flatMap(r => (r.notAdded ? [{ file: label(r.file), ...r.notAdded }] : [])),
         },
@@ -1568,12 +1583,14 @@ function runDoctorPhase(
 
     // Patterns check
     const patterns = loadPatterns(options.configPath);
+    // The minimal preset blesses nothing on purpose: its empty list is the file as written.
+    const noneByDesign = patterns.length === 0 && isMinimalPatternFile(options.configPath);
     checks.push({
       name: 'Patterns loaded',
-      status: patterns.length > 0 ? 'PASS' : 'WARN',
+      status: patterns.length > 0 || noneByDesign ? 'PASS' : 'WARN',
       details: patterns.length > 0
         ? `${patterns.length} pattern(s) loaded.`
-        : 'No patterns found.',
+        : noneByDesign ? 'No patterns yet (minimal preset).' : 'No patterns found.',
     });
 
     // ADF manifest check
@@ -1645,7 +1662,7 @@ function runDoctorPhase(
 // ============================================================================
 
 function isValidPreset(value: string | undefined): value is StackPreset {
-  return value === 'worker' || value === 'frontend' || value === 'backend' || value === 'fullstack' || value === 'docs' || value === 'rust-wasm';
+  return value === 'worker' || value === 'frontend' || value === 'backend' || value === 'fullstack' || value === 'docs' || value === 'rust-wasm' || value === 'minimal';
 }
 
 export const BOOTSTRAP_MSG = {
@@ -1654,6 +1671,7 @@ export const BOOTSTRAP_MSG = {
   skipCustomForceYes: '{file} has custom content; skipping pointer even with --force, because bootstrap does not back up vendor files. Phase 4 below migrates its rules into .ai/ and then writes the pointer.',
   skipRecordedUnmanaged: '{file} is recorded as unmanaged; leaving it as is.',
   skipRecordedCompiledAbsent: '{file} is recorded as compiled but is not on disk; not writing a pointer. Generate it: charter adf compile --target {target} --write',
+  agentPolicy: 'This repository has its own policy on AI-assisted contributions: {where}. Read it before an agent works here. Charter points at it from .ai/core.adf and does not interpret it.',
   migrateRecordedUnmanaged: '{file} is recorded as unmanaged; not migrating. To migrate it anyway: charter adf migrate --source {file}',
 } as const;
 
