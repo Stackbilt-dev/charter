@@ -1,0 +1,6 @@
+ADF: 0.1
+
+ROLE: Core rules
+
+CONSTRAINTS [load-bearing]:
+- All inputs validated at system boundaries

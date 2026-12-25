@@ -1,0 +1,7 @@
+ADF: 0.1
+
+ROLE: Core project rules
+
+CONSTRAINTS [load-bearing]:
+- Pure functions in library packages
+- All external API responses validated before returning

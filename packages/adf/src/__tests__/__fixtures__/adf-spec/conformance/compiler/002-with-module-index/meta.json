@@ -1,0 +1,4 @@
+{
+  "description": "Tree with ON_DEMAND modules. Output includes the agents-modules fenced index (§4.2) listing the on-demand modules with their triggers. On-demand module bodies are NOT inlined.",
+  "spec": "§4.1, §4.2"
+}

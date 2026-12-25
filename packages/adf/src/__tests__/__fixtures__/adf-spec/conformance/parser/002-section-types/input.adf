@@ -1,0 +1,16 @@
+ADF: 0.1
+
+ROLE: Project development context
+
+CONSTRAINTS:
+- Pure functions in library packages
+- No direct database calls from UI components
+- All external API responses validated before returning
+
+BUDGET:
+  MAX_TOKENS: 4000
+  MAX_MODULES: 8
+
+METRICS [load-bearing]:
+  parser_loc: 214 / 247 [lines]
+  handler_loc: 88 / 300 [lines]

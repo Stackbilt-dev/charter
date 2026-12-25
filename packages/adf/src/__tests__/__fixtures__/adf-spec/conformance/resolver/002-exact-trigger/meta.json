@@ -1,0 +1,4 @@
+{
+  "description": "Keywords 'react' and 'component' exactly match triggers on frontend.adf. backend.adf and security.adf are not selected. Order: defaults first, then matched on-demand in declaration order.",
+  "spec": "§3 steps 1–5"
+}

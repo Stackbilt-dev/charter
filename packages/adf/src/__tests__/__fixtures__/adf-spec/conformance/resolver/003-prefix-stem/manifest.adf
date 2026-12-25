@@ -1,0 +1,10 @@
+ADF: 0.1
+
+ROLE: Project with prefix-stem matching
+
+DEFAULT_LOAD:
+  - core.adf
+
+ON_DEMAND:
+  - testing.adf (Triggers on: test, vitest, coverage, mock)
+  - validation.adf (Triggers on: validate, validation, schema)

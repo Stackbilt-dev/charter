@@ -1,0 +1,4 @@
+{
+  "description": "Document with no version line. Parsers MUST treat a missing version line as the current version; the AST version field is null.",
+  "spec": "§1.1"
+}
