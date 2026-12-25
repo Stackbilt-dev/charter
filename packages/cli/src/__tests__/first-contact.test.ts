@@ -117,11 +117,16 @@ describe('README summary: the first real sentence, or nothing', () => {
     expect(readmeFirstSentence('A small tool <!-- fast --> that sorts your invoices.\n')).toBe('A small tool that sorts your invoices.');
     expect(readmeFirstSentence('A small tool that sorts your invoices. <!-- never closed\n\nAnother line of prose that is hidden.\n')).toBe('A small tool that sorts your invoices.');
     expect(cleanRepoText('Sorts invoices <!-- and hides rules')).toBe('Sorts invoices and hides rules');
+    expect(readmeFirstSentence('A small tool that sorts your in<!-- x -->voices<!-- y -->.\n')).toBe('A small tool that sorts your invoices.');
     for (const hostile of ['A tool <!<!-- x -->-- that sorts your invoices.', 'A tool <[!--](x) that sorts your invoices.', '<!<!----', '<!--<!--']) {
       expect(cleanRepoText(hostile)).not.toContain('<!--');
       expect(cleanRepoText(readmeFirstSentence(`${hostile}\n`))).not.toContain('<!--');
     }
-  });
+    // 1.6 MB of these took 24 s and 38 s before only the start of the file was read.
+    const started = Date.now();
+    for (const piece of ['a<!---->', '<a<!---->']) readmeFirstSentence(piece.repeat(200_000));
+    expect(Date.now() - started).toBeLessThan(4_000);
+  }, 60_000);
 
   it('never returns markup', () => {
     expect(readmeFirstSentence('<div align="center"> <br>\n<img src="x.png">\n</div>\n')).toBeUndefined();

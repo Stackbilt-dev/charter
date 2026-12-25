@@ -138,10 +138,14 @@ const BLOCK_TAG = 'div|p|table|details|center|picture|sup|sub|a|span|h[1-6]|ul|o
 const OPEN_BLOCK = new RegExp(`<(?:${BLOCK_TAG})\\b[^>]*>`, 'gi');
 const CLOSE_BLOCK = new RegExp(`</(?:${BLOCK_TAG})\\s*>`, 'gi');
 const MAX_SUMMARY = 160;
+/** How much of a README, and of each line, is searched for its first sentence: some patterns below are quadratic on hostile text. */
+const README_HEAD = 64 * 1024;
+const README_LINE = 4 * 1024;
 
 /**
  * The text without its HTML comments. One that is never closed runs to the end, as in a
  * browser: a `<!--` that reached a compiled CLAUDE.md would hide the rules after it.
+ * `cleanRepoText` takes out one that the text on both sides of a comment puts together.
  */
 function withoutHtmlComments(text: string): string {
   let out = '';
@@ -151,8 +155,6 @@ function withoutHtmlComments(text: string): string {
     out += text.slice(at, open === -1 ? undefined : open);
     const close = open === -1 ? -1 : text.indexOf('-->', open + 4);
     if (close === -1) return out;
-    // The space keeps the text on both sides from forming a new `<!--`.
-    if (out !== '' && !out.endsWith('\n')) out += ' ';
     at = close + 3;
   }
 }
@@ -162,7 +164,7 @@ function withoutHtmlComments(text: string): string {
  * text inside an HTML banner. Undefined when the README has none.
  */
 export function readmeFirstSentence(markdown: string): string | undefined {
-  const lines = withoutHtmlComments(markdown).split(/\r?\n/);
+  const lines = withoutHtmlComments(markdown.slice(0, README_HEAD)).split(/\r?\n/).map((line) => line.slice(0, README_LINE));
   const paragraph: string[] = [];
   let htmlDepth = 0;
   let fence: string | undefined;
