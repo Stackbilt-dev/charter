@@ -225,7 +225,7 @@ export function registerTools(server: McpServer, aiDir: string, options: CLIOpti
         const manifest = loadManifest(aiDir);
         const state = computeProjectState(aiDir, manifest);
         // "All constraints pass" says nothing about a limit that was not read (#552)
-        const unreadText = unreadWarnings(aiDir, [...manifest.defaultLoad, ...manifest.onDemand.map(m => m.path)], LIMITS_NOT_CHECKED);
+        const unreadText = unreadWarnings(aiDir, [...manifest.defaultLoad, ...manifest.onDemand.map(m => m.path)], LIMITS_NOT_CHECKED, LIMITS_NOT_CHECKED);
         const text = [formatProjectState(state), ...warnLines(unreadText)].join('\n');
         return {
           content: [{ type: 'text' as const, text }],

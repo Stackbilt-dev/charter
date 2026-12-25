@@ -53,18 +53,20 @@ export function readIfFile(file: string): string | undefined {
   }
 }
 
-/** `leftOut` for the commands that check limits. */
-export const LIMITS_NOT_CHECKED = 'A limit in it is not checked';
+/** For the commands that check limits: `leftOut`, and `asText` too. */
+export const LIMITS_NOT_CHECKED = 'A limit there is not checked';
 
 /**
  * One warning per kind and file, for the manifest and the given modules: what
  * an agent does not get from them, or gets without its section. `leftOut` says
- * what that means for text above the first section.
+ * what that means for text above the first section, `asText` for a header read
+ * as text.
  */
 export function unreadWarnings(
   aiDir: string,
   modules: string[],
   leftOut = 'Charter leaves it out of the context it gives, so read it in the file',
+  asText?: string,
 ): string[] {
   const out: string[] = [];
   for (const module of new Set(['manifest.adf', ...modules])) {
@@ -76,7 +78,7 @@ export function unreadWarnings(
     const dropped = droppedWarning(name, text);
     if (dropped) out.push(`${dropped}. ${leftOut}.`);
     const absorbed = absorbedWarning(name, text);
-    if (absorbed) out.push(`${absorbed}.`);
+    if (absorbed) out.push(asText ? `${absorbed}. ${asText}.` : `${absorbed}.`);
   }
   return out;
 }

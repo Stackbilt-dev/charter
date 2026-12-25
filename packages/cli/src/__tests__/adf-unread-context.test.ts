@@ -141,8 +141,14 @@ describe('evidence (#552)', () => {
     write('core.adf', LIMIT('METRICS [load bearing]:'));
     const plain = await run({ ...text, ciMode: true }, 'evidence', '--auto-measure');
     expect(plain.code).toBe(EXIT_CODE.SUCCESS);
-    expect(plain.out).toMatch(/Verdict: PASS\n +\[warn\] \.ai\/core\.adf has text above.*A limit in it is not checked\./);
-    expect(JSON.parse((await run(json, 'evidence', '--auto-measure')).out)).toMatchObject({ allPassing: true, unreadText: [expect.stringContaining('A limit in it')] });
+    expect(plain.out).toMatch(/Verdict: PASS\n +\[warn\] \.ai\/core\.adf has text above.*A limit there is not checked\./);
+    expect(JSON.parse((await run(json, 'evidence', '--auto-measure')).out)).toMatchObject({ allPassing: true, unreadText: [expect.stringContaining('A limit there')] });
+
+    // Further down the file, the header and its limit are text of the section above
+    write('core.adf', 'ADF: 0.1\n\nCONTEXT:\n  - ok\n\nmetrics:\n  a_loc: 1 / 2 [lines]\n');
+    const below = await run({ ...json, ciMode: true }, 'evidence', '--auto-measure');
+    expect(below.code).toBe(EXIT_CODE.SUCCESS);
+    expect(JSON.parse(below.out).unreadText).toEqual([expect.stringMatching(/line 6: "metrics:" \(write it as "METRICS:"\)\. A limit there is not checked\.$/)]);
 
     write('core.adf', LIMIT('METRICS [load-bearing]:'));
     const read = await run({ ...json, ciMode: true }, 'evidence', '--auto-measure');
@@ -165,7 +171,7 @@ describe('the MCP server (#552)', () => {
     write('api.adf', LIMIT('METRICS [load bearing]:'));
     write('core.adf', CLEAN);
     const state = await reply('getProjectState', {});
-    expect(state.content[0].text).toMatch(/All constraints pass[^]*\[warn\] \.ai\/api\.adf has text above.*A limit in it is not checked\./);
+    expect(state.content[0].text).toMatch(/All constraints pass[^]*\[warn\] \.ai\/api\.adf has text above.*A limit there is not checked\./);
     expect(state.structuredContent!.unreadText).toHaveLength(1);
     write('api.adf', LIMIT('METRICS [load-bearing]:'));
     const read = await reply('getProjectState', {});

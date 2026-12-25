@@ -21,6 +21,9 @@ describe('findUnreadLines (#552)', () => {
     ['→ CONSTRAINTS:', 'CONSTRAINTS:'],
     ['CONSTRAINTS\uFF1A', 'CONSTRAINTS:'],
     ['On Demand:', 'ON_DEMAND:'],
+    ['metrics:', 'METRICS:'],
+    ['Metrics [load-bearing]:', 'METRICS [load-bearing]:'],
+    ['## Metrics', 'METRICS:'],
     ['SET-UP:', 'SET_UP:'],
     ['NOTES (old) [LOAD-BEARING]: hi', 'NOTES [load-bearing]: (old) hi'],
     ['📋 KNOWN ISSUES (update as discovered):', 'KNOWN ISSUES: (update as discovered)'],
@@ -46,7 +49,7 @@ describe('findUnreadLines (#552)', () => {
 
   it.each([
     'Plain text.', 'See https://example.com', 'It is context: read it', '**IMPORTANT**: never', '## API',
-    '<!-- RULES: see foo.md -->', '`SESSION_KV`: stores sessions', '`context`: the var', '`CONTEXT:` x', '`state`', '~~RULES:~~ old', '| KV: Sessions | `SESSION_KV` (ID: `7`) |', '- CONSTRAINTS (a):', '  constraints:', 'key: value', 'API', '> NOTE: never deploy', '✅ DONE', 'HTTP (port 80)', 'Context: we use Hono', 'state: 3 / 5 [x]', 'x'.repeat(200) + ':',
+    '<!-- RULES: see foo.md -->', '`SESSION_KV`: stores sessions', '`context`: the var', '`CONTEXT:` x', '`state`', '~~RULES:~~ old', '| KV: Sessions | `SESSION_KV` (ID: `7`) |', '- CONSTRAINTS (a):', '  constraints:', 'key: value', 'API', '> NOTE: never deploy', '✅ DONE', 'HTTP (port 80)', 'Context: we use Hono', 'Metrics: we count lines', 'state: 3 / 5 [x]', 'x'.repeat(200) + ':',
   ])('leaves alone the text %s', line => {
     expect(findUnreadLines(after(line))).toEqual([]);
   });

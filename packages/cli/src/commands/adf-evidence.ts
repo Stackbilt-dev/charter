@@ -130,7 +130,7 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
     const allInSync = syncEntries.length === 0 || syncEntries.every(e => e.inSync);
     const staleCount = syncEntries.filter(e => !e.inSync).length;
 
-    const unreadText = unreadWarnings(aiDir, bundle.resolvedModules, LIMITS_NOT_CHECKED);
+    const unreadText = unreadWarnings(aiDir, bundle.resolvedModules, LIMITS_NOT_CHECKED, LIMITS_NOT_CHECKED);
 
     if (options.format === 'json') {
       const jsonOut: Record<string, unknown> = {
