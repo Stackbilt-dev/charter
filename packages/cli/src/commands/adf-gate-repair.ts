@@ -28,7 +28,7 @@ import { unmeasuredAdvice } from './adf-gate-unmeasured';
 import { resolvePathTokenRoot } from './adf-path-tokens';
 import { rankFileTests } from './adf-preflight-parts';
 import { displayName, quoteArg, shownPath } from './shell-quote';
-import { NO_COMMAND } from './test-rank';
+import { noCommandReason } from './test-files';
 
 export interface GateRepairInput {
   /** The gate's constraints; only the failing ones are used. */
@@ -69,6 +69,12 @@ export interface GateRepairTest {
   reason: string;
   /** Set only when the file name cannot go in a command every shell reads alike, as on the preflight's test; `command` is then null. */
   commandNote?: string;
+  /**
+   * Set only when the test's runner is installed in a folder below the repo
+   * root (repo-relative): `command` is then null, since the block's commands
+   * are run from the root.
+   */
+  commandDir?: string;
 }
 
 export interface GateRepairItem {
@@ -263,8 +269,9 @@ function addFirstTests(items: GateRepairItem[], cwd: string, root: string): void
       const top = ranked.tests[0];
       if (ranked.unknown !== null || !top) measured[i].firstTestUnknown = ranked.unknown ?? 'no test evidence';
       else {
-        const test: GateRepairTest = { file: top.file, command: runnable ? top.command : null, reason: top.reason };
+        const test: GateRepairTest = { file: top.file, command: runnable && !top.commandDir ? top.command : null, reason: top.reason };
         if (top.commandNote) test.commandNote = top.commandNote;
+        else if (top.commandDir) test.commandDir = top.commandDir;
         measured[i].firstTest = test;
       }
     });
@@ -302,8 +309,10 @@ function firstTestLine(item: GateRepairItem, cwd: string, root: string): string 
   if (!test) return `unknown (${item.firstTestUnknown ?? 'no test evidence'})`;
   const from = cwd === root ? '' : '; from the repo root';
   if (test.command) return `${test.command} (${test.reason}${from})`;
-  // A name no command can hold is shown as an inert ASCII JSON string, and not as something to run.
-  if (test.commandNote) return `no command; the first test is ${displayName(test.file)} (${test.reason}${from}; ${NO_COMMAND})`;
+  // Its runner is installed in a package below the root: say where, since no command from the root runs it.
+  if (test.commandDir) return `${quoteArg(test.file).text} (${test.reason}${from}; run it from ${shownPath(test.commandDir)}, whose package.json has its test runner)`;
+  // No command (a name none can hold, or an unknown runner): the name is shown as an inert ASCII JSON string, with the reason.
+  if (test.commandNote) return `no command; the first test is ${displayName(test.file)} (${test.reason}${from}; ${noCommandReason(test.commandNote)})`;
   // Quoted as the command would quote it, so the name can be pasted into one.
   return `${quoteArg(test.file).text} (${test.reason}${from}; use this repo's own test command)`;
 }

@@ -51,12 +51,92 @@ export interface BlastRadiusResult {
 }
 
 export interface BuildGraphOptions {
-  /** glob-like extensions to include (default: ts, tsx, js, jsx, mjs, cjs) */
+  /** glob-like extensions to include (default: ts, tsx, js, jsx, mjs, cjs, mts, cts) */
   extensions?: string[];
   /** directory names to skip (default: node_modules, dist, build, .git, .next) */
   ignoreDirs?: string[];
   /** optional path alias map, e.g. { '@/': 'src/' } */
   aliases?: Record<string, string>;
+  /** share one probe with later `resolveSpecifier` calls (default: a new one per build) */
+  probe?: FileProbe;
+}
+
+/**
+ * Answers "is something at this path?" for import resolution. Resolving one
+ * specifier tries many candidates (`./x`, `./x.ts`, `./x/index.ts`, ...), and
+ * a repository has thousands of specifiers, so the default asks the disk once
+ * per call. `createFileProbe` reads each folder once instead.
+ */
+export interface FileProbe {
+  /** as `fs.existsSync` */
+  exists(p: string): boolean;
+  /** as `fs.statSync(p).isDirectory()`, false when there is nothing at `p` */
+  isDirectory(p: string): boolean;
+}
+
+const DISK_PROBE: FileProbe = {
+  exists: (p) => fs.existsSync(p),
+  isDirectory: (p) => {
+    try {
+      return fs.statSync(p).isDirectory();
+    } catch {
+      return false;
+    }
+  },
+};
+
+/**
+ * A `FileProbe` that lists each folder once and answers from the listing.
+ * Only a plain file or folder whose name is spelled exactly as listed is
+ * answered from memory; anything else that might still exist (a symbolic
+ * link, a name that differs only in case, a Windows name with a trailing dot,
+ * `~` or `:`) is asked of the disk, so the answers match `fs`. The listings
+ * are a snapshot: make a new probe for a new scan.
+ */
+export function createFileProbe(): FileProbe {
+  type Kind = 'file' | 'dir' | 'other';
+  // null: the folder could not be listed. 'none': there is no such folder, so nothing is in it.
+  const folders = new Map<string, { kinds: Map<string, Kind>; folded: Set<string> } | null | 'none'>();
+  const list = (dir: string) => {
+    let known = folders.get(dir);
+    if (known === undefined) {
+      try {
+        const kinds = new Map<string, Kind>();
+        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+          kinds.set(e.name, e.isFile() ? 'file' : e.isDirectory() ? 'dir' : 'other');
+        }
+        known = { kinds, folded: new Set([...kinds.keys()].map((n) => n.toLowerCase())) };
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        known = code === 'ENOENT' || code === 'ENOTDIR' ? 'none' : null;
+      }
+      folders.set(dir, known);
+    }
+    return known;
+  };
+  /** The entry's kind, `missing`, or `ask` when only the disk can say. */
+  const kindOf = (p: string): Kind | 'missing' | 'ask' => {
+    const abs = path.resolve(p);
+    const name = path.basename(abs);
+    const dir = path.dirname(abs);
+    if (name === '' || dir === abs || /[~:]|[. ]$/.test(name)) return 'ask';
+    const known = list(dir);
+    if (known === null) return 'ask';
+    if (known === 'none') return 'missing';
+    const kind = known.kinds.get(name);
+    if (kind !== undefined) return kind === 'other' ? 'ask' : kind;
+    return known.folded.has(name.toLowerCase()) ? 'ask' : 'missing';
+  };
+  return {
+    exists: (p) => {
+      const kind = kindOf(p);
+      return kind === 'ask' ? DISK_PROBE.exists(p) : kind !== 'missing';
+    },
+    isDirectory: (p) => {
+      const kind = kindOf(p);
+      return kind === 'ask' ? DISK_PROBE.isDirectory(p) : kind === 'dir';
+    },
+  };
 }
 
 export interface BlastOptions {
@@ -72,7 +152,7 @@ export interface BlastOptions {
  * blastRadius's in-function default so they cannot drift. */
 export const DEFAULT_MAX_DEPTH = 3;
 
-const DEFAULT_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
+const DEFAULT_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts'];
 const DEFAULT_IGNORE_DIRS = new Set([
   'node_modules',
   'dist',
@@ -169,7 +249,8 @@ export function resolveSpecifier(
   fromFile: string,
   root: string,
   extensions: string[],
-  aliases: Record<string, string>
+  aliases: Record<string, string>,
+  probe: FileProbe = DISK_PROBE
 ): string | null {
   // Alias match (longest prefix wins)
   const aliasKeys = Object.keys(aliases).sort((a, b) => b.length - a.length);
@@ -177,81 +258,90 @@ export function resolveSpecifier(
     if (specifier === key.replace(/\/$/, '') || specifier.startsWith(key)) {
       const rel = specifier.slice(key.length);
       const base = path.join(root, aliases[key], rel);
-      return resolveWithExtensions(base, extensions);
+      return resolveWithExtensions(base, extensions, probe);
     }
   }
 
   // Relative import
   if (specifier.startsWith('.')) {
     const base = path.resolve(path.dirname(fromFile), specifier);
-    return resolveWithExtensions(base, extensions);
+    return resolveWithExtensions(base, extensions, probe);
   }
 
   // Absolute path (rare). A network path is not looked up: that would contact a host the source chose.
   if (path.isAbsolute(specifier) && !/^[\\/]{2}/.test(specifier)) {
-    return resolveWithExtensions(specifier, extensions);
+    return resolveWithExtensions(specifier, extensions, probe);
   }
 
   // Bare specifier (external package) — not a graph edge
   return null;
 }
 
-function resolveWithExtensions(base: string, extensions: string[]): string | null {
-  // Exact file
-  if (hasExtension(base, extensions) && fs.existsSync(base)) return base;
+/**
+ * What a TypeScript source may be called when an import names the file it
+ * compiles to: `./x.js` for `x.ts` or `x.tsx`, `./x.jsx` for `x.tsx`,
+ * `./x.mjs` for `x.mts`, `./x.cjs` for `x.cts`. `.js`, `.mjs` and `.cjs`
+ * also try the other TypeScript extensions, as before.
+ */
+const SOURCE_EXTENSIONS: Record<string, string[]> = {
+  '.js': ['.ts', '.tsx', '.mts', '.cts'],
+  '.jsx': ['.tsx'],
+  '.mjs': ['.mts', '.ts', '.tsx', '.cts'],
+  '.cjs': ['.cts', '.ts', '.tsx', '.mts'],
+};
 
-  // ESM convention: TypeScript source uses .js extension in imports even
-  // though the source file is .ts/.tsx. Rewrite .js → .ts/.tsx.
-  const jsExt = /\.(js|mjs|cjs)$/;
-  if (jsExt.test(base)) {
-    const stem = base.replace(jsExt, '');
-    for (const replacement of ['.ts', '.tsx', '.mts', '.cts']) {
+function resolveWithExtensions(base: string, extensions: string[], probe: FileProbe): string | null {
+  // Exact file
+  if (hasExtension(base, extensions) && probe.exists(base)) return base;
+
+  // ESM convention: TypeScript source is imported by the name of its output
+  // (`./x.js` for `x.ts`, `./x.jsx` for `x.tsx`). Rewrite to the source.
+  const written = /\.(?:js|jsx|mjs|cjs)$/.exec(base)?.[0];
+  if (written) {
+    const stem = base.slice(0, -written.length);
+    for (const replacement of SOURCE_EXTENSIONS[written]) {
       const candidate = stem + replacement;
-      if (fs.existsSync(candidate)) return candidate;
+      if (probe.exists(candidate)) return candidate;
     }
   }
 
   // Try appending each extension
   for (const ext of extensions) {
     const candidate = base + ext;
-    if (fs.existsSync(candidate)) return candidate;
+    if (probe.exists(candidate)) return candidate;
   }
   // Directory resolution. Source-first, then package.json as fallback.
   // Rationale: in monorepos with TS workspaces, we want dep-graph edges
   // pointing at .ts source files, not compiled .d.ts declarations.
-  try {
-    if (fs.statSync(base).isDirectory()) {
-      // 1. src/index.* — standard monorepo source layout
-      for (const ext of extensions) {
-        const srcIndex = path.join(base, 'src', 'index' + ext);
-        if (fs.existsSync(srcIndex)) return srcIndex;
-      }
-      // 2. bare index.*
-      for (const ext of extensions) {
-        const candidate = path.join(base, 'index' + ext);
-        if (fs.existsSync(candidate)) return candidate;
-      }
-      // 3. package.json source/types/main (for packages without src/)
-      const pkgPath = path.join(base, 'package.json');
-      if (fs.existsSync(pkgPath)) {
-        try {
-          const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
-            main?: string;
-            types?: string;
-            source?: string;
-          };
-          const candidates = [pkg.source, pkg.types, pkg.main].filter(Boolean) as string[];
-          for (const c of candidates) {
-            const resolved = resolveWithExtensions(path.join(base, c), extensions);
-            if (resolved) return resolved;
-          }
-        } catch {
-          /* malformed package.json */
+  if (probe.isDirectory(base)) {
+    // 1. src/index.* — standard monorepo source layout
+    for (const ext of extensions) {
+      const srcIndex = path.join(base, 'src', 'index' + ext);
+      if (probe.exists(srcIndex)) return srcIndex;
+    }
+    // 2. bare index.*
+    for (const ext of extensions) {
+      const candidate = path.join(base, 'index' + ext);
+      if (probe.exists(candidate)) return candidate;
+    }
+    // 3. package.json source/types/main (for packages without src/)
+    const pkgPath = path.join(base, 'package.json');
+    if (probe.exists(pkgPath)) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+          main?: string;
+          types?: string;
+          source?: string;
+        };
+        const candidates = [pkg.source, pkg.types, pkg.main].filter(Boolean) as string[];
+        for (const c of candidates) {
+          const resolved = resolveWithExtensions(path.join(base, c), extensions, probe);
+          if (resolved) return resolved;
         }
+      } catch {
+        /* malformed package.json */
       }
     }
-  } catch {
-    /* not a directory */
   }
   return null;
 }
@@ -274,6 +364,7 @@ export function buildGraph(root: string, options: BuildGraphOptions = {}): Depen
   const extSet = new Set(extensions);
   const ignoreDirs = new Set([...DEFAULT_IGNORE_DIRS, ...(options.ignoreDirs ?? [])]);
   const aliases = options.aliases ?? {};
+  const probe = options.probe ?? createFileProbe();
 
   const absRoot = path.resolve(root);
   const files = walkFiles(absRoot, extSet, ignoreDirs);
@@ -295,7 +386,7 @@ export function buildGraph(root: string, options: BuildGraphOptions = {}): Depen
     }
     const specifiers = extractImports(source);
     for (const spec of specifiers) {
-      const resolved = resolveSpecifier(spec, file, absRoot, extensions, aliases);
+      const resolved = resolveSpecifier(spec, file, absRoot, extensions, aliases, probe);
       if (!resolved) continue;
       if (!imports.get(file)!.has(resolved)) {
         imports.get(file)!.add(resolved);

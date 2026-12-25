@@ -15,9 +15,10 @@ import { canonicalRepoFile, fromMsysPath } from './adf-path-tokens';
 import { CONTRACT_GUIDANCE, detectContractPins, summarizeContractPins } from './contract-pins';
 import type { ContractPin, PinnedState } from './contract-pins';
 import { readGitFingerprint } from './git-fingerprint';
-import { buildGraph } from '@stackbilt/blast';
+import { buildGraph, createFileProbe } from '@stackbilt/blast';
 import { displayName, shownPath } from './shell-quote';
-import { isGraphSource, NO_COMMAND, rankFirstTests } from './test-rank';
+import { noCommandReason } from './test-files';
+import { isGraphSource, rankFirstTests } from './test-rank';
 import type { FirstTestCandidate } from './test-rank';
 
 export interface PreflightContract {
@@ -83,9 +84,11 @@ const PAD = '           ';
  */
 export function rankFileTests(root: string, inputs: string[], labels: string[]): FileTests[] {
   // One graph scan, shared by each file's ranking; none for YAML, Markdown, ...
-  const graph = inputs.some(isGraphSource) ? buildGraph(root) : undefined;
+  // The probe's folder listings are shared too: the rankings resolve the tests' imports again.
+  const probe = createFileProbe();
+  const graph = inputs.some(isGraphSource) ? buildGraph(root, { probe }) : undefined;
   return inputs.map((input, i): FileTests => {
-    const ranking = rankFirstTests(root, [input], graph ? { graph } : {});
+    const ranking = rankFirstTests(root, [input], graph ? { graph, probe } : {});
     const direct = ranking.candidates.filter(c => c.tier !== 'transitive');
     return { label: labels[i], tests: direct.length > 0 ? direct : ranking.candidates, unknown: ranking.unknown };
   });
@@ -102,11 +105,12 @@ export function computePreflightParts(
   labels: string[],
   cwd: string = process.cwd(),
   project: string = root,
+  repoFiles?: readonly string[],
 ): PreflightParts {
   // Absolute, on-disk casing under the root where possible, so every part
   // sees the same file however it was spelled (#467).
   const inputs = files.map(f => canonicalRepoFile(f, root, cwd, project) ?? path.resolve(cwd, fromMsysPath(f)));
-  const pins = detectContractPins(root, inputs);
+  const pins = detectContractPins(root, inputs, repoFiles);
   const summary = summarizeContractPins(pins);
   const testsByFile = rankFileTests(root, inputs, labels);
   const merged = new Map<string, PreflightTest>();
@@ -166,14 +170,15 @@ function contractLines(contract: PreflightContract, labels: string[]): string[] 
 }
 
 /**
- * What to run: the command, or, when the file name can go in no command,
+ * What to run: the command, or, when there is none (the file name can go in
+ * no command, or the runner is unknown),
  * `no command; the first test is "<inert ASCII JSON name>"` with the reason
  * to follow the evidence.
  */
 function runTarget(c: FirstTestCandidate, what = 'the first test is'): { text: string; note: string } {
   return c.command !== null
     ? { text: c.command, note: '' }
-    : { text: `no command; ${what} ${displayName(c.file)}`, note: `; ${NO_COMMAND}` };
+    : { text: `no command; ${what} ${displayName(c.file)}`, note: `; ${noCommandReason(c.commandNote)}` };
 }
 
 /** One file's Run first lines; `prefix` names the file when there are several. */
@@ -183,13 +188,16 @@ function fileRunFirst(ft: FileTests, pin: ContractPin | undefined, prefix: strin
     const nearest = ft.tests[0];
     if (nearest) {
       const run = runTarget(nearest, 'the test is');
-      out.push(`nearest transitive: ${run.text} (depth ${nearest.depth}${run.note})`);
+      const from = nearest.commandDir ? `; run it from ${shownPath(nearest.commandDir)}` : '';
+      out.push(`nearest transitive: ${run.text} (depth ${nearest.depth}${from}${run.note})`);
     }
     return out;
   }
   const [top, ...rest] = ft.tests;
   const run = runTarget(top);
-  const notes = [top.reason + run.note];
+  // An import with no symbol used is the weakest direct evidence: say so, so it is not read as a strong answer.
+  const notes = [(top.tier === 'import' ? 'weak evidence: ' : '') + top.reason + run.note];
+  if (top.commandDir) notes.unshift(`run it from ${shownPath(top.commandDir)}`);
   if (pin?.by.includes(top.file)) notes.push("pins this file's contract");
   if (rest.length > 0) notes.push(`${rest.length} more ranked in --format json`);
   return [`${prefix}${run.text}`, `(${notes.join('; ')})`];
@@ -198,6 +206,20 @@ function fileRunFirst(ft: FileTests, pin: ContractPin | undefined, prefix: strin
 function runFirstLines(parts: PreflightParts): string[] {
   const many = parts.testsByFile.length > 1;
   return parts.testsByFile.flatMap((ft, i) => fileRunFirst(ft, parts.contract.files[i], many ? `${shownPath(ft.label)} → ` : ''));
+}
+
+/**
+ * The Run first lines of the files with a direct answer only, for the short
+ * "Nothing binds" answer: a file whose evidence ran out, or whose only test
+ * imports nothing but its types, adds no line there.
+ */
+export function knownRunFirstLines(parts: PreflightParts): string[] {
+  const many = parts.testsByFile.length > 1;
+  return parts.testsByFile.flatMap((ft, i) => {
+    const top = ft.tests[0];
+    if (ft.unknown !== null || !top || top.typeOnly) return [];
+    return fileRunFirst(ft, parts.contract.files[i], many ? `${shownPath(ft.label)} → ` : '');
+  });
 }
 
 function freshLine(fresh: PreflightFresh, many: boolean): string {
@@ -229,6 +251,11 @@ interface RuleLike {
   file: string;
 }
 
+interface PathRuleLike extends RuleLike {
+  line: number;
+  names: string;
+}
+
 interface UnreadableLike {
   module: string;
   reason: string;
@@ -248,6 +275,7 @@ export function preflightNextActions(
   unreadable: UnreadableLike[],
   parts: PreflightParts,
   taskModules: string[] = [],
+  pathRules: PathRuleLike[] = [],
 ): string[] {
   const out: string[] = [];
   for (const c of ceilings) {
@@ -255,6 +283,7 @@ export function preflightNextActions(
       ? `Keep ${c.file} within ${c.headroom} more lines (${c.metric} ${c.value}/${c.ceiling}), or extract first`
       : `Extract before writing into ${c.file}: ${c.metric} is at ${c.value}/${c.ceiling} [${c.status}]`);
   }
+  for (const r of pathRules) out.push(`Follow the rule in ${r.module} that names ${r.names} (${r.file}:${r.line})`);
   const byModule = new Map<string, RuleLike[]>();
   for (const r of rules) byModule.set(r.module, [...(byModule.get(r.module) ?? []), r]);
   const follow = (mod: string, list: RuleLike[]) =>
@@ -276,9 +305,12 @@ export function preflightNextActions(
     const top = ft.tests[0];
     if (ft.unknown !== null || !top) continue;
     const label = many ? ` for ${shownPath(ft.label)}` : '';
+    // A test that imports only the file's types may not run its code: not an action to take first.
+    if (top.typeOnly) continue;
+    const from = top.commandDir ? `, from ${shownPath(top.commandDir)}` : '';
     out.push(top.command !== null
-      ? `Run ${top.command} first${label}: ${top.reason}`
-      : `The first test${label} is ${displayName(top.file)}, with no command shown because ${NO_COMMAND}: ${top.reason}`);
+      ? `Run ${top.command} first${from}${label}: ${top.reason}`
+      : `The first test${label} is ${displayName(top.file)}, with no command shown because ${noCommandReason(top.commandNote)}: ${top.reason}`);
   }
   return out;
 }
