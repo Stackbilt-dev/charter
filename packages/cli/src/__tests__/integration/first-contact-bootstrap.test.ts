@@ -160,6 +160,50 @@ describe('bootstrap --yes on a repository with no .ai/ (built CLI)', () => {
     expect(JSON.parse(json.stdout)).toMatchObject({ status: 'WARN', summary: 'No patterns defined (minimal preset): nothing was checked.' });
   });
 
+  it('drift --ci on the minimal preset still scans the security-deny patterns, and fails on a match', () => {
+    const dir = fixture({ 'package.json': '{"name":"seclib","main":"index.js","devDependencies":{"typescript":"^5.0.0"}}\n', 'src/index.ts': 'export const x = 1;\n' }, ['Start']);
+    const boot = spawnSync(process.execPath, [CLI_BIN, 'bootstrap', '--yes', '--skip-install', '--security-sensitive'], { cwd: dir, encoding: 'utf-8', timeout: 120_000 });
+    expect(boot.status, boot.stdout + boot.stderr).toBe(0);
+    expect(JSON.parse(read(dir, '.charter/patterns/blessed-stack.json'))).toMatchObject({ preset: 'minimal', patterns: [] });
+    expect(fs.existsSync(path.join(dir, '.charter/patterns/security-deny.json'))).toBe(true);
+    const drift = (format: string) => spawnSync(process.execPath, [CLI_BIN, 'drift', '--ci', '--format', format], { cwd: dir, encoding: 'utf-8', timeout: 60_000 });
+
+    // Nothing matches: scanned, and passes.
+    expect(drift('text').status).toBe(0);
+    expect(drift('text').stdout).toMatch(/only the security-deny patterns[\s\S]*Scanned: \d+ files against [1-9]\d* patterns[\s\S]*No violations found/);
+    expect(JSON.parse(drift('json').stdout)).toMatchObject({ status: 'PASS', securityBlockers: 0 });
+
+    fs.writeFileSync(path.join(dir, 'src/auth.ts'), 'export const ok=(a,signature)=> a === signature; // TODO auth check\n');
+    const text = drift('text');
+    expect(text.status, text.stdout).toBe(1);
+    expect(text.stdout).toContain('Security deny violations block regardless of the score threshold');
+    const json = drift('json');
+    expect(json.status).toBe(1);
+    const report = JSON.parse(json.stdout);
+    expect(report.status).toBe('FAIL');
+    expect(report.securityBlockers).toBeGreaterThan(0);
+
+    // A security-deny file that cannot be read is not "no security patterns".
+    fs.rmSync(path.join(dir, 'src/auth.ts'));
+    fs.writeFileSync(path.join(dir, '.charter/patterns/security-deny.json'), '{"patterns":[{"name":"X",}]}');
+    expect(drift('text').status).toBe(1);
+    expect(drift('json').status).toBe(1);
+  }, 240_000);
+
+  it('drift --ci on the minimal preset fails when a pattern file cannot be read', () => {
+    const dir = fixture({ 'pyproject.toml': '[project]\nname = "brk"\n' }, ['Start']);
+    expect(bootstrap(dir).status).toBe(0);
+    fs.writeFileSync(path.join(dir, '.charter/patterns/team.json'), '[{"name":"X",}]');
+    const text = spawnSync(process.execPath, [CLI_BIN, 'drift', '--ci'], { cwd: dir, encoding: 'utf-8', timeout: 60_000 });
+    expect(text.status).toBe(1);
+    expect(text.stdout).toContain('could not be read');
+    const json = spawnSync(process.execPath, [CLI_BIN, 'drift', '--ci', '--format', 'json'], { cwd: dir, encoding: 'utf-8', timeout: 60_000 });
+    expect(json.status).toBe(1);
+    expect(JSON.parse(json.stdout)).toMatchObject({ status: 'WARN', summary: 'No patterns defined: a pattern file could not be read.' });
+    // Without --ci it is a warning, as before.
+    expect(spawnSync(process.execPath, [CLI_BIN, 'drift'], { cwd: dir, encoding: 'utf-8', timeout: 60_000 }).status).toBe(0);
+  }, 180_000);
+
   it('drift --ci still fails when the patterns are gone', () => {
     const dir = fixture({ 'pyproject.toml': '[project]\nname = "gone"\n' }, ['Start']);
     expect(bootstrap(dir).status).toBe(0);

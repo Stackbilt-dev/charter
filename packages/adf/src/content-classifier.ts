@@ -903,7 +903,9 @@ export function buildMigrationPlan(
       const m = it.classification.targetModule;
       counts.set(m, (counts.get(m) || 0) + 1);
     }
-    const majority = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    // A must that every task would see (core.adf) is not moved to a module loaded on demand: then all go to core.adf.
+    const mustInCore = group.some(it => it.classification.weight === 'load-bearing' && it.classification.targetModule === 'core.adf');
+    const majority = mustInCore ? 'core.adf' : [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
     for (const it of group) {
       if (it.classification.targetModule !== majority) {
         it.classification.targetModule = majority;

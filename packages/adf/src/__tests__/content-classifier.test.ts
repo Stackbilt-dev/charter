@@ -540,6 +540,22 @@ describe('buildMigrationPlan — numbered steps stay together', () => {
       expect(modules('## Steps\n\n1. Bump the Node version.\n2. Tell the team.\n')).toEqual(['core.adf', 'core.adf']);
     });
 
+    it('the bullets after a list do not take its must out of core.adf', () => {
+      // The list has no must and goes to backend.adf; the NEVER bullet under the same heading is in core.adf alone.
+      expect(modules('## Steps\n\n1. Update the Node version.\n2. Restart the API.\n3. Tell the team.\n\n- NEVER publish from a dirty tree\n- Keep notes short\n'))
+        .toEqual(['core.adf', 'core.adf', 'core.adf', 'core.adf', 'core.adf']);
+      // The list has the must and is in core.adf; three bullets after it are backend.adf alone.
+      expect(modules('## Steps\n\n1. Tell the team.\n2. NEVER publish from a dirty tree\n\n- Restart the API\n- Check the Node version\n- Check the DB\n'))
+        .toEqual(['core.adf', 'core.adf', 'core.adf', 'core.adf', 'core.adf']);
+    });
+
+    it('a heading without a list: a must in core.adf keeps its siblings there; without one the majority decides, as before', () => {
+      expect(modules('## Notes\n\n- NEVER publish from a dirty tree\n- Restart the API\n- Check the Node version\n- Check the DB\n')).toEqual(['core.adf', 'core.adf', 'core.adf', 'core.adf']);
+      expect(modules('## Notes\n\n- Keep notes short\n- Restart the API\n- Check the Node version\n- Check the DB\n')).toEqual(['backend.adf', 'backend.adf', 'backend.adf', 'backend.adf']);
+      // A must that is on demand alone does not pull the heading to core.adf.
+      expect(modules('## Notes\n\n- NEVER restart the API by hand\n- Check the Node version\n- Keep notes short\n')).toEqual(['backend.adf', 'backend.adf', 'backend.adf']);
+    });
+
     it('a must that is on demand alone goes with the list', () => {
       expect(modules('## Steps\n\n1. NEVER restart the API by hand.\n2. Tell the team.\n3. Tag the commit.\n')).toEqual(['core.adf', 'core.adf', 'core.adf']);
     });
