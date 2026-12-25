@@ -550,8 +550,7 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
       let cargoContent = '';
       try { cargoContent = fs.readFileSync(path.resolve('Cargo.toml'), 'utf-8'); } catch { /* ignore */ }
       const isWasm = /wasm-bindgen|wasm-pack|wasm32/.test(cargoContent);
-      const agentStandards = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md']
-        .filter((f) => fs.existsSync(path.resolve(f)));
+      const agentStandards = AGENT_FILES.filter((f) => fs.existsSync(path.resolve(f)));
       // A web framework in Cargo.toml makes it a service: the backend preset, as before.
       const rustWeb = isWasm ? [] : rustWebFrameworks(cargoContent);
       return {
@@ -627,10 +626,10 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
   // wrangler as a devDependency alone is one test runtime among several (hono);
   // with a wrangler config, or as a runtime dependency, the repo is a Worker.
   const WORKER_DEPS = ['wrangler', '@cloudflare/workers-types'];
-  // A config one folder down (worker/wrangler.toml) counts only when no framework
-  // names the stack: beside an express API, website/wrangler.toml is the docs site.
+  // The config may be one folder down (worker/wrangler.toml), also beside Hono or
+  // React; one in a folder named for a site (website/wrangler.toml) is the docs site.
   const hasWorker = hasAny(runtimeNames, WORKER_DEPS)
-    || (hasAny(depNames, WORKER_DEPS) && findWranglerConfig(contexts, !hasBackend && !hasFrontendDep) !== undefined);
+    || (hasAny(depNames, WORKER_DEPS) && findWranglerConfig(contexts) !== undefined);
 
   const hasCloudflare = hasWorker;
   const hasHono = isStack('hono');
@@ -642,8 +641,7 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
   const monorepo = contexts.length > 1
     || fs.existsSync(path.resolve('pnpm-workspace.yaml'))
     || hasWorkspacesField();
-  const agentStandards = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md']
-    .filter((filename) => fs.existsSync(path.resolve(filename)));
+  const agentStandards = AGENT_FILES.filter((filename) => fs.existsSync(path.resolve(filename)));
 
   const frameworks: string[] = [];
   const runtime: string[] = [];
@@ -830,6 +828,8 @@ export function detectStack(contexts: PackageContext[]): DetectionResult {
 }
 
 const BACKEND_FRAMEWORKS = ['express', 'fastify', 'nestjs', '@nestjs/core', 'koa', 'hono'];
+/** Instructions for agents, which Charter itself writes on bootstrap: they say nothing about the kind of project. */
+const AGENT_FILES = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'];
 
 export function loadPackageContexts(): PackageContext[] {
   const candidates = new Set<string>(['package.json']);
@@ -1137,7 +1137,8 @@ function hasAnyPath(paths: string[]): boolean {
 function checkMostlyMarkdown(): boolean {
   try {
     const entries = fs.readdirSync(process.cwd());
-    const visible = entries.filter(e => !e.startsWith('.'));
+    // Not what Charter writes: .ai/ and .charter/ start with a dot, the agent files are named.
+    const visible = entries.filter(e => !e.startsWith('.') && !AGENT_FILES.includes(e));
     const mdFiles = visible.filter(e => e.endsWith('.md'));
     return visible.length > 0 && mdFiles.length / visible.length >= 0.5;
   } catch {

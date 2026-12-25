@@ -502,6 +502,49 @@ describe('buildMigrationPlan — numbered steps stay together', () => {
     expect(plan.migrateItems.every(i => i.classification.weight === 'load-bearing')).toBe(true);
   });
 
+  it('bullets under the last step stay with the list; a bullet at the list\'s own level does not', () => {
+    const [section] = parseMarkdownSections('## Review\n\n1. Prefer small PRs.\n2. You should ask for review.\n   - NEVER force-push to main\n   - You should rebase first.\n- Prefer short titles.\n');
+    expect(section.elements.map(e => e.indent ?? 0)).toEqual([0, 0, 3, 3, 0]);
+    const plan = buildMigrationPlan([section]);
+    const under = plan.migrateItems.slice(0, 4);
+    expect(under.map(i => i.classification.targetSection)).toEqual(['CONSTRAINTS', 'CONSTRAINTS', 'CONSTRAINTS', 'CONSTRAINTS']);
+    expect(under.every(i => i.classification.weight === 'load-bearing')).toBe(true);
+    expect(plan.migrateItems[4].classification).toMatchObject({ targetSection: 'ADVISORY', weight: 'advisory' });
+    expect(plan.migrateItems[4].classification.reason).not.toContain('kept with its numbered list');
+  });
+
+  describe('with a trigger map', () => {
+    // As bootstrap builds it for the backend preset: core.adf is loaded for every task, backend.adf on demand.
+    const triggers = { 'backend.adf': ['API', 'Node', 'DB'] };
+    const modules = (markdown: string) => {
+      const plan = buildMigrationPlan(parseMarkdownSections(markdown), undefined, triggers);
+      return plan.migrateItems.map(i => i.classification.targetModule);
+    };
+
+    it('a must that would be in core.adf alone keeps the list in core.adf, whatever the first step says', () => {
+      const md = '## Before a release\n\n1. Update the Node version in the readme\n2. Ask a teammate for review\n3. NEVER publish from a dirty tree\n4. Tag the commit\n';
+      const [section] = parseMarkdownSections(md);
+      // Alone, the first step goes to backend.adf and the must to core.adf.
+      expect(section.elements.map(e => classifyElement(e, section.heading, triggers).targetModule)).toEqual(['backend.adf', 'core.adf', 'core.adf', 'core.adf']);
+      expect(modules(md)).toEqual(['core.adf', 'core.adf', 'core.adf', 'core.adf']);
+    });
+
+    it('a must in a bullet under a step does the same', () => {
+      expect(modules('## Steps\n\n1. Bump the Node version.\n   - NEVER publish from a dirty tree\n2. Restart the API.\n3. Migrate the DB.\n'))
+        .toEqual(['core.adf', 'core.adf', 'core.adf', 'core.adf']);
+    });
+
+    it('without such a must the list goes where most steps go, and to core.adf on a tie', () => {
+      expect(modules('## Steps\n\n1. Bump the Node version.\n2. Restart the API.\n3. Tell the team.\n')).toEqual(['backend.adf', 'backend.adf', 'backend.adf']);
+      expect(modules('## Steps\n\n1. Tell the team.\n2. Bump the Node version.\n3. Restart the API.\n')).toEqual(['backend.adf', 'backend.adf', 'backend.adf']);
+      expect(modules('## Steps\n\n1. Bump the Node version.\n2. Tell the team.\n')).toEqual(['core.adf', 'core.adf']);
+    });
+
+    it('a must that is on demand alone goes with the list', () => {
+      expect(modules('## Steps\n\n1. NEVER restart the API by hand.\n2. Tell the team.\n3. Tag the commit.\n')).toEqual(['core.adf', 'core.adf', 'core.adf']);
+    });
+  });
+
   it('two lists that both start at 1, with prose or a bullet between them, stay two lists', () => {
     for (const between of ['Some prose in between.', '- an unrelated bullet']) {
       const [section] = parseMarkdownSections(`## Two\n\n1. Prefer small PRs.\n\n${between}\n\n1. NEVER force-push to main.\n`);

@@ -6,7 +6,7 @@
  * with its three starter rules and a starter size limit, for a team to edit.
  * Bootstrap leaves CONSTRAINTS and METRICS out; populate then adds only the rules
  * it finds evidence for in the repository, each with its source (a commitlint
- * config, CONTRIBUTING, the log, a tsconfig). A limit is added by whoever wants one.
+ * config, the log, a package.json, a wrangler config). A limit is added by whoever wants one.
  */
 
 import { CORE_SCAFFOLD } from './adf';

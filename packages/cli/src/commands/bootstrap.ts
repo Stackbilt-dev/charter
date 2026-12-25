@@ -29,6 +29,7 @@ import type { PackageManagerChange, WorkflowKeepReason } from './github-workflow
 /** The governance workflow as the #374 JSON fields and messages name it. */
 const WORKFLOW_FILE = '.github/workflows/charter-governance.yml';
 import { bootstrapCoreScaffold } from './bootstrap-scaffolds';
+import { isPlainRepoPath } from './repo-text';
 import { conventionalCommitsMention, conventionalCommitsSource, describeAgentPolicy, findAgentPolicy } from './repo-conventions';
 import {
   MANIFEST_SCAFFOLD,
@@ -198,7 +199,7 @@ export async function bootstrapCommand(options: CLIOptions, args: string[]): Pro
   warnings += completePhase(result, options, detectResult.step, () => {
     console.log(`[1/${leanMode ? '4' : '7'}] Detecting stack...`);
     console.log(selectedPreset === 'minimal'
-      ? `  Stack: no framework found — neutral scaffold (preset minimal)${detection.runtime.length > 0 ? `; ${detection.runtime.join(', ')} per ${detection.sources[0] ?? 'package.json'}` : ''}`
+      ? `  Stack: no framework found — neutral scaffold (preset minimal)${detection.runtime.length > 0 ? `; ${detection.runtime.join(', ')} per ${isPlainRepoPath(detection.sources[0]) ? detection.sources[0] : 'package.json'}` : ''}`
       : `  Stack: ${selectedPreset} (${detection.confidence} confidence)`);
     console.log(`  Monorepo: ${detection.monorepo ? 'yes' : 'no'}${detection.monorepo && detection.signals.hasPnpm ? ' (pnpm workspace)' : ''}`);
     if (detection.warnings.length > 0) {

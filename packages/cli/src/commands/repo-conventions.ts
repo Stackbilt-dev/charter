@@ -9,7 +9,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { runGit } from '../git-helpers';
-import { cleanRepoText } from './repo-text';
+import { cleanRepoText, isPlainRepoPath } from './repo-text';
 
 // ============================================================================
 // Sourced rules
@@ -265,8 +265,14 @@ const AI_HEADING = /^#{1,6}\s.*(?:\b(?:AI|LLMs?|GenAI)\b|\bgenerative ai\b|\bmac
 const AI_HEADING_ANY_CASE = /^#{1,6}\s.*\b(?:generative ai|machine[- ]generated)\b/i;
 
 export interface AgentPolicyRef {
-  /** Repo-relative file, forward slashes. */
-  file: string;
+  /**
+   * Repo-relative file, forward slashes. Left out when its name is not an ordinary
+   * path (`isPlainRepoPath`): a file name is the repository's text, and one that
+   * reads as a sentence is not repeated to an agent.
+   */
+  file?: string;
+  /** The folder it is in, from Charter's own list: `.`, `.github` or `docs`. */
+  dir: string;
   /** 1-based line: 1 for a file found by its name, the heading's line otherwise. */
   line: number;
   /** `file`: named for an AI policy. `heading`: a heading in a contributing guide or code of conduct that names AI. */
@@ -282,21 +288,28 @@ export interface AgentPolicyRef {
  */
 export function findAgentPolicy(): AgentPolicyRef | undefined {
   for (const dir of GUIDE_DIRS) {
-    const name = listDir(dir).find(isAiPolicyName);
-    if (name && readText(dir === '.' ? name : `${dir}/${name}`) !== undefined) {
-      return { file: dir === '.' ? name : `${dir}/${name}`, line: 1, kind: 'file' };
-    }
+    const inDir = (name: string) => (dir === '.' ? name : `${dir}/${name}`);
+    const names = listDir(dir).filter((name) => isAiPolicyName(name) && readText(inDir(name)) !== undefined);
+    // A name that can be cited comes first; any other is pointed at by its folder only.
+    const plain = names.find((name) => isPlainRepoPath(inDir(name)));
+    if (plain) return { file: inDir(plain), dir, line: 1, kind: 'file' };
+    if (names.length > 0) return { dir, line: 1, kind: 'file' };
   }
   for (const file of guideFiles()) {
     const index = withoutCodeFences(readText(file) ?? '').findIndex((line) => AI_HEADING.test(line) || AI_HEADING_ANY_CASE.test(line));
-    if (index !== -1) return { file, line: index + 1, kind: 'heading' };
+    if (index !== -1) return { file, dir: path.posix.dirname(file), line: index + 1, kind: 'heading' };
   }
   return undefined;
 }
 
-/** One true sentence for either kind, used in core.adf and in bootstrap's warning. */
+/**
+ * One true sentence for either kind, used in core.adf and in bootstrap's warning.
+ * The file is named only when its path is an ordinary one; otherwise the sentence
+ * says which folder it is in, in Charter's own words.
+ */
 export function describeAgentPolicy(ref: AgentPolicyRef): string {
-  return ref.kind === 'file'
-    ? `${ref.file} is named as an AI policy; read it before contributing`
-    : `${ref.file}:${ref.line} has a heading that mentions AI; read it before contributing`;
+  const file = isPlainRepoPath(ref.file) ? ref.file : undefined;
+  const folder = GUIDE_DIRS.includes(ref.dir) && ref.dir !== '.' ? `${ref.dir}/` : 'the repository root';
+  if (ref.kind === 'file') return `${file ?? `a file in ${folder}`} is named as an AI policy; read it before contributing`;
+  return `${file ? `${file}:${Number(ref.line) || 1}` : `a guide in ${folder}`} has a heading that mentions AI; read it before contributing`;
 }

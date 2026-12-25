@@ -51,7 +51,8 @@ export async function driftCommand(options: CLIOptions, args: string[]): Promise
         ? '  This repository is on the minimal preset, which blesses no stack: drift checked nothing. Add the patterns your team has chosen to .charter/patterns/ to give it something to check.'
         : '  Run: charter init to create example patterns.');
     }
-    return options.ciMode ? EXIT_CODE.POLICY_VIOLATION : EXIT_CODE.SUCCESS;
+    // --ci fails when the patterns are missing, not when the minimal preset wrote none on purpose.
+    return options.ciMode && !minimal ? EXIT_CODE.POLICY_VIOLATION : EXIT_CODE.SUCCESS;
   }
 
   const scanPath = getFlag(args, '--path') || '.';

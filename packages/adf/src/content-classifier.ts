@@ -778,20 +778,15 @@ function tokenize(text: string): string[] {
 // ============================================================================
 
 /**
- * Build a complete migration plan from parsed markdown sections.
- *
- * If existingAdf is provided, an item that is already there, word for word
- * (see DuplicateIndex), is marked STAY with reason 'Already exists in ADF
- * (deduplicated)'. A near-duplicate is migrated, so no text is dropped (#448).
- */
-/**
  * The steps of one numbered list are one procedure: they go to one section, in
  * the order written. Classified one by one, a step that says "should" went to
  * ADVISORY while its neighbours went to CONSTRAINTS, and the sequence was lost.
  * A run is the numbered items that count upward, with whatever sits between
- * them (a step's sub-bullets). The run goes where its load-bearing item goes
- * when it has one (a step or a sub-bullet: a must is never demoted), otherwise
- * where most of its steps go.
+ * them (a step's sub-bullets) and the bullets under the last one. The run goes
+ * where its load-bearing item goes when it has one (a step or a sub-bullet: a
+ * must is never demoted), otherwise where most of its steps go. The module is
+ * chosen the same way: a must that would be in core.adf alone, which every task
+ * loads, keeps the list there; otherwise the module of most steps, core.adf on a tie.
  */
 function keepStepsTogether(items: MigrationItem[]): void {
   const isStep = (item: MigrationItem) => item.element.type === 'rule' && item.element.ordinal !== undefined;
@@ -811,6 +806,14 @@ function keepStepsTogether(items: MigrationItem[]): void {
       last = ordinal;
       end = i;
     }
+    // The bullets under the last step are the ones indented deeper than it.
+    const stepIndent = items[end].element.indent ?? 0;
+    for (let i = end + 1; i < items.length; i++) {
+      const { element } = items[i];
+      if (element.type === 'prose' && element.role === 'wrapped') continue;
+      if (element.type !== 'rule' || element.ordinal !== undefined || (element.indent ?? 0) <= stepIndent) break;
+      end = i;
+    }
     // Sub-bullets move with their step; prose and code between steps keep their own section.
     const run = items.slice(start, end + 1).filter(item => item.classification.decision === 'MIGRATE' && item.element.type === 'rule');
     const steps = run.filter(isStep);
@@ -822,7 +825,12 @@ function keepStepsTogether(items: MigrationItem[]): void {
       const must = run.find(s => s.classification.weight === 'load-bearing');
       const target = must ? must.classification.targetSection : [...votes.entries()].sort((a, b) => b[1] - a[1])[0][0];
       const weight: WeightTag = must ? 'load-bearing' : 'advisory';
-      const module = steps[0].classification.targetModule;
+      // A must that every task would see (core.adf) is not moved to a module loaded on demand.
+      const mustInCore = run.some(s => s.classification.weight === 'load-bearing' && s.classification.targetModule === 'core.adf');
+      const moduleVotes = new Map<string, number>();
+      for (const s of steps) moduleVotes.set(s.classification.targetModule, (moduleVotes.get(s.classification.targetModule) ?? 0) + 1);
+      const [top, next] = [...moduleVotes.entries()].sort((a, b) => b[1] - a[1]);
+      const module = mustInCore || (next && next[1] === top[1]) ? 'core.adf' : top[0];
       for (const item of run) {
         const c = item.classification;
         if (c.targetSection === target && c.weight === weight && c.targetModule === module) continue;
@@ -836,6 +844,13 @@ function keepStepsTogether(items: MigrationItem[]): void {
   }
 }
 
+/**
+ * Build a complete migration plan from parsed markdown sections.
+ *
+ * If existingAdf is provided, an item that is already there, word for word
+ * (see DuplicateIndex), is marked STAY with reason 'Already exists in ADF
+ * (deduplicated)'. A near-duplicate is migrated, so no text is dropped (#448).
+ */
 export function buildMigrationPlan(
   sections: MarkdownSection[],
   existingAdf?: AdfDocument,

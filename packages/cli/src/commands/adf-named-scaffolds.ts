@@ -68,11 +68,6 @@ export const TYPED_DATA_ACCESS_SCAFFOLD = `ADF: 0.1
 `;
 
 /**
- * Registry of rich named-module scaffolds. When `charter adf create <name>`
- * matches a name in this map, the corresponding scaffold is written instead
- * of the generic empty placeholder from buildModuleScaffold's fallback.
- */
-/**
  * The manifest for the neutral `minimal` preset: the two default modules and no
  * on-demand module, for a repository whose stack Charter did not find. A module
  * and its triggers are added when someone names them (`charter adf create`).
@@ -89,6 +84,11 @@ export const MANIFEST_MINIMAL_SCAFFOLD = `ADF: 0.1
   - Never assume unseen modules were loaded.
 `;
 
+/**
+ * Registry of rich named-module scaffolds. When `charter adf create <name>`
+ * matches a name in this map, the corresponding scaffold is written instead
+ * of the generic empty placeholder from buildModuleScaffold's fallback.
+ */
 export const NAMED_MODULE_SCAFFOLDS: Record<string, string> = {
   'typed-data-access': TYPED_DATA_ACCESS_SCAFFOLD,
 };

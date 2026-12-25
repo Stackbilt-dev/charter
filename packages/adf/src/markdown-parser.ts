@@ -26,6 +26,11 @@ export interface MarkdownElement {
    * `3.`). `content` does not hold the number. The steps of one list count upward.
    */
   ordinal?: number;
+  /**
+   * For rule elements whose line is indented: the columns before its marker (a tab
+   * counts as four). A bullet indented deeper than a numbered step sits under it.
+   */
+  indent?: number;
   /** For code-block elements: language tag, plus anything else after the opening fence */
   language?: string;
   /**
@@ -335,6 +340,7 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
         type: 'rule',
         content: ruleText,
         strength: detectStrength(ruleText, config),
+        ...(indentOf(line) > 0 ? { indent: indentOf(line) } : {}),
       });
       afterRule(line);
       continue;
@@ -351,6 +357,7 @@ export function parseMarkdownSections(input: string, config?: StrengthConfig): M
         content: ruleText,
         strength: detectStrength(ruleText, config),
         ordinal: Number(numberedMatch[1]),
+        ...(indentOf(line) > 0 ? { indent: indentOf(line) } : {}),
       });
       afterRule(line);
       continue;

@@ -11,7 +11,8 @@
  * - a dependency on a package the repository itself defines is not a framework
  *   it is built on (hono's adapters depend on hono);
  * - wrangler as a devDependency with no wrangler config is one runtime among
- *   several under test (hono), not a Cloudflare Worker;
+ *   several under test (hono), not a Cloudflare Worker; nor is a config in a
+ *   folder named for a site (website/, docs/) the product's;
  * - a repository with no package.json is named by its own manifest
  *   (pyproject.toml, go.mod, Cargo.toml), never as a TypeScript app.
  */
@@ -81,7 +82,9 @@ export function declaredDependencyNames(contexts: DepContext[]): Set<string> {
 
 const WRANGLER_CONFIGS = ['wrangler.toml', 'wrangler.json', 'wrangler.jsonc'];
 
-const NOT_A_WORKER_DIR = /^(node_modules|dist|build|coverage|vendor)$/i;
+// Build output and vendored code, and the folders a repository names for its
+// site: `website/wrangler.toml` beside an express API deploys the docs, not the API.
+const NOT_A_WORKER_DIR = /^(node_modules|dist|build|coverage|vendor|website|site|www|docs?|documentation)$/i;
 
 /** The root's own folders, one level down: where a repo keeps `worker/wrangler.toml`. Bounded and never recursive. */
 function rootSubdirectories(): string[] {
@@ -97,13 +100,12 @@ function rootSubdirectories(): string[] {
 }
 
 /**
- * Repo-relative path of the first wrangler config in the root or a product
- * package. With `rootFolders`, also one folder down (`worker/wrangler.toml`):
- * the caller asks for that only when nothing else names the repository's stack,
- * because `website/wrangler.toml` beside an express API is the docs site.
+ * Repo-relative path of the first wrangler config in the root, in a product
+ * package, or one folder down (`worker/wrangler.toml`), whatever framework the
+ * repository uses. A folder named for a site (`website/`, `docs/`) is not looked in.
  */
-export function findWranglerConfig(contexts: DepContext[], rootFolders = false): string | undefined {
-  const dirs = new Set(['.', ...productContexts(contexts).map((ctx) => path.dirname(ctx.source)), ...(rootFolders ? rootSubdirectories() : [])]);
+export function findWranglerConfig(contexts: DepContext[]): string | undefined {
+  const dirs = new Set(['.', ...productContexts(contexts).map((ctx) => path.dirname(ctx.source)), ...rootSubdirectories()]);
   for (const dir of dirs) {
     for (const name of WRANGLER_CONFIGS) {
       const rel = dir === '.' ? name : `${dir.replace(/\\/g, '/')}/${name}`;
@@ -164,7 +166,8 @@ export function rustWebFrameworks(cargoToml: string): string[] {
       if (own) found.add(own[1]);
       continue;
     }
-    const key = /^["']?([A-Za-z0-9_-]+)["']?\s*=/.exec(line);
+    // `axum = "0.7"`, and the dotted form: `axum.workspace = true`.
+    const key = /^["']?([A-Za-z0-9_-]+)["']?\s*[=.]/.exec(line);
     if (key && /(?:^|\.)dependencies$/.test(table)) found.add(key[1]);
   }
   return RUST_WEB_FRAMEWORKS.filter((name) => found.has(name));

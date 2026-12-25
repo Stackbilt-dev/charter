@@ -475,7 +475,7 @@ function buildCoreOps(
   };
 
   // Commit convention: only where the repository itself shows it (a commitlint
-  // config, CONTRIBUTING, or a log that already follows it). Never a default.
+  // config, or a log that already follows it). Never a default, and never from prose.
   const commitSource = conventionalCommitsSource();
   if (commitSource) {
     addConstraint('Use Conventional Commits', commitSource, item => /conventional commits/i.test(item));
@@ -501,7 +501,7 @@ function buildCoreOps(
 
   // Only for a repo that deploys a Worker (a wrangler config), and not one that
   // turns Node.js APIs on: for a multi-runtime library the rule is false.
-  const wranglerConfig = detection.signals.hasCloudflare ? findWranglerConfig(contexts, true) : undefined;
+  const wranglerConfig = detection.signals.hasCloudflare ? findWranglerConfig(contexts) : undefined;
   if (wranglerConfig && isPlainRepoPath(wranglerConfig) && !wranglerEnablesNode(wranglerConfig)) {
     addConstraint(
       'No Node.js-specific APIs in Worker handlers; use CF-native APIs (fetch, KV, D1, R2)',
