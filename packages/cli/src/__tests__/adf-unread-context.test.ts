@@ -129,13 +129,50 @@ describe('compile (#552)', () => {
   });
 });
 
+const LIMIT = (header: string) => `ADF: 0.1\n\n${header}\n  a_loc: 1 / 2 [lines]\n\nCONTEXT:\n  - ok\n`;
+const limitFixture = () => {
+  fs.appendFileSync('.ai/manifest.adf', '\nMETRICS:\n  A_LOC: a.ts\n');
+  fs.writeFileSync('a.ts', 'a\nb\nc\n');
+};
+
+describe('evidence (#552)', () => {
+  it('says that a limit was not checked, with the same verdict and exit code', async () => {
+    limitFixture();
+    write('core.adf', LIMIT('METRICS [load bearing]:'));
+    const plain = await run({ ...text, ciMode: true }, 'evidence', '--auto-measure');
+    expect(plain.code).toBe(EXIT_CODE.SUCCESS);
+    expect(plain.out).toMatch(/Verdict: PASS\n +\[warn\] \.ai\/core\.adf has text above.*A limit in it is not checked\./);
+    expect(JSON.parse((await run(json, 'evidence', '--auto-measure')).out)).toMatchObject({ allPassing: true, unreadText: [expect.stringContaining('A limit in it')] });
+
+    write('core.adf', LIMIT('METRICS [load-bearing]:'));
+    const read = await run({ ...json, ciMode: true }, 'evidence', '--auto-measure');
+    expect(read.code).toBe(EXIT_CODE.POLICY_VIOLATION);
+    expect(JSON.parse(read.out)).not.toHaveProperty('unreadText');
+  });
+});
+
 describe('the MCP server (#552)', () => {
-  type Reply = { content: Array<{ text: string }> };
-  const call = async (name: string, input: unknown) => {
+  type Reply = { content: Array<{ text: string }>; structuredContent?: Record<string, unknown> };
+  const reply = async (name: string, input: unknown) => {
     const tools = new Map<string, (input: unknown) => Promise<Reply>>();
     registerTools({ registerTool: (n: string, _c: unknown, h: never) => void tools.set(n, h) } as unknown as McpServer, path.resolve('.ai'), json, 'test-session');
-    return (await tools.get(name)!(input)).content.map(c => c.text);
+    return tools.get(name)!(input);
   };
+  const call = async (name: string, input: unknown) => (await reply(name, input)).content.map(c => c.text);
+
+  it('getProjectState does not just say that all constraints pass', async () => {
+    limitFixture();
+    write('api.adf', LIMIT('METRICS [load bearing]:'));
+    write('core.adf', CLEAN);
+    const state = await reply('getProjectState', {});
+    expect(state.content[0].text).toMatch(/All constraints pass[^]*\[warn\] \.ai\/api\.adf has text above.*A limit in it is not checked\./);
+    expect(state.structuredContent!.unreadText).toHaveLength(1);
+    write('api.adf', LIMIT('METRICS [load-bearing]:'));
+    const read = await reply('getProjectState', {});
+    expect(read.structuredContent).toMatchObject({ allPassing: false });
+    expect(read.structuredContent).not.toHaveProperty('unreadText');
+    expect(read.content[0].text).not.toContain('[warn]');
+  });
 
   it('getProjectContext adds the warning, and no item without one', async () => {
     const task = await call('getProjectContext', { task: 'react' });

@@ -22,6 +22,7 @@ import { recordAdfConstraintEvents } from '../telemetry';
 import { measureGateSources } from './adf-ceilings';
 import type { AutoMeasurement } from './adf-ceilings';
 import { buildGateRepair } from './adf-gate-repair';
+import { LIMITS_NOT_CHECKED, unreadWarnings, warnLines } from './adf-unread-warnings';
 
 export function adfEvidence(options: CLIOptions, args: string[]): number {
   const task = getFlag(args, '--task');
@@ -129,6 +130,8 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
     const allInSync = syncEntries.length === 0 || syncEntries.every(e => e.inSync);
     const staleCount = syncEntries.filter(e => !e.inSync).length;
 
+    const unreadText = unreadWarnings(aiDir, bundle.resolvedModules, LIMITS_NOT_CHECKED);
+
     if (options.format === 'json') {
       const jsonOut: Record<string, unknown> = {
         aiDir,
@@ -156,6 +159,9 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
       }
       if (report.staleBaselines.length > 0) {
         jsonOut.staleBaselines = report.staleBaselines;
+      }
+      if (unreadText.length > 0) {
+        jsonOut.unreadText = unreadText;
       }
       // Suggest logical next steps based on results
       const nextActions: string[] = [];
@@ -259,6 +265,7 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
       // Verdict
       const verdict = report.allPassing ? 'PASS' : 'FAIL';
       console.log(`  Verdict: ${verdict}`);
+      for (const line of warnLines(unreadText)) console.log(line);
       if (report.warnCount > 0) {
         console.log(`  (${report.warnCount} warning${report.warnCount === 1 ? '' : 's'} — at ceiling boundary)`);
       }

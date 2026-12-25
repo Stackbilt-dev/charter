@@ -44,7 +44,7 @@ import { detectTsconfigAliases } from './blast';
 import { getSessionId, recordAdfResolutionEvent } from '../telemetry';
 import { refreshBeforeEachCall } from '../network-link-guard';
 import { assertKeepsText } from './adf-unread';
-import { unreadWarnings, warnLines } from './adf-unread-warnings';
+import { LIMITS_NOT_CHECKED, unreadWarnings, warnLines } from './adf-unread-warnings';
 
 // ============================================================================
 // Constants
@@ -222,10 +222,14 @@ export function registerTools(server: McpServer, aiDir: string, options: CLIOpti
     async () => {
       try {
         // Measured live, as `adf evidence --auto-measure` does (#441).
-        const state = computeProjectState(aiDir, loadManifest(aiDir));
+        const manifest = loadManifest(aiDir);
+        const state = computeProjectState(aiDir, manifest);
+        // "All constraints pass" says nothing about a limit that was not read (#552)
+        const unreadText = unreadWarnings(aiDir, [...manifest.defaultLoad, ...manifest.onDemand.map(m => m.path)], LIMITS_NOT_CHECKED);
+        const text = [formatProjectState(state), ...warnLines(unreadText)].join('\n');
         return {
-          content: [{ type: 'text' as const, text: formatProjectState(state) }],
-          structuredContent: { ...state },
+          content: [{ type: 'text' as const, text }],
+          structuredContent: { ...state, ...(unreadText.length > 0 ? { unreadText } : {}) },
         };
       } catch (err) {
         return { content: [{ type: 'text' as const, text: `Error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };

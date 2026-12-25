@@ -1,7 +1,7 @@
 /**
  * Warnings about text in `.ai/` that `parseAdf` does not read as its author
- * meant (#552). A leaf module: `charter serve` uses it, so it must not import
- * the CLI index (see adf-path-tokens.ts).
+ * meant (#552). It must not import the CLI index, as project-context.ts uses
+ * it and stays out of that import cycle (see adf-path-tokens.ts).
  */
 
 import * as fs from 'node:fs';
@@ -52,6 +52,9 @@ export function readIfFile(file: string): string | undefined {
     return undefined;
   }
 }
+
+/** `leftOut` for the commands that check limits. */
+export const LIMITS_NOT_CHECKED = 'A limit in it is not checked';
 
 /**
  * One warning per kind and file, for the manifest and the given modules: what
