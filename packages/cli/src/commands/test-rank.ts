@@ -30,7 +30,7 @@ import * as path from 'node:path';
 import { buildGraph, createFileProbe, resolveSpecifier, DEFAULT_MAX_DEPTH } from '@stackbilt/blast';
 import type { DependencyGraph, FileProbe } from '@stackbilt/blast';
 import { canonicalRepoFile } from './adf-path-tokens';
-import { shownPath } from './shell-quote';
+import { quoteArg, shownPath } from './shell-quote';
 import {
   createRunnerLookup, firstTestCommand, isTestFile, isTestFolderFile, looksLikeTestSource, NO_COMMAND_NOTE, NO_RUNNER_NOTE,
 } from './test-files';
@@ -58,6 +58,12 @@ export interface FirstTestCandidate {
   command: string | null;
   /** set only when `command` is null: why no command is given */
   commandNote?: string;
+  /**
+   * Set only when `command` is to be run from a folder below the repo root:
+   * that folder, repo-relative. Its package.json is the one that depends on
+   * the runner, and the path in `command` is relative to it.
+   */
+  commandDir?: string;
   /** true (import tier only) when the test imports nothing but types from the seed, so it may not run its code */
   typeOnly?: true;
 }
@@ -401,14 +407,20 @@ export function rankFirstTests(root: string, files: string[], opts: RankFirstTes
     } else if (s.tier === 'import' && s.typeOnly) reason = `imports only types from ${seedLabel}, so it may not run its code`;
     else if (s.tier === 'import') reason = `imports ${seedLabel} directly but none of its exported symbols`;
     else reason = `reaches ${seedLabel} only transitively (depth ${s.depth})`;
-    const runner = runners.runnerFor(file);
+    const found = runners.runnerFor(file);
     // A test known only by its folder is not a vitest test by default: no runner, no command.
-    const runnable = runner !== null || isTestFile(file);
-    const command = runnable ? firstTestCommand(file, runner ?? 'vitest', runners.pnpm) : null;
+    const runnable = found !== null || isTestFile(file);
+    // Run from the folder whose package.json has the runner, with the path from there.
+    const dir = found?.dir ?? '';
+    const fromDir = dir === '' ? file : file.slice(dir.length + 1);
+    // A folder name no shell reads alike cannot be told as a place to run from: no command then.
+    const dirOk = dir === '' || !quoteArg(dir).posixOnly;
+    const command = runnable && dirOk ? firstTestCommand(fromDir, found?.runner ?? 'vitest', runners.pnpm) : null;
     const c: FirstTestCandidate = { file, rank: i + 1, tier: s.tier, reason, depth: s.depth, command };
     if (s.tier === 'symbol') c.refs = s.refs;
     if (s.typeOnly) c.typeOnly = true;
     if (command === null) c.commandNote = runnable ? NO_COMMAND_NOTE : NO_RUNNER_NOTE;
+    else if (dir !== '') c.commandDir = dir;
     return c;
   });
 

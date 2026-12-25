@@ -263,7 +263,7 @@ function addFirstTests(items: GateRepairItem[], cwd: string, root: string): void
       const top = ranked.tests[0];
       if (ranked.unknown !== null || !top) measured[i].firstTestUnknown = ranked.unknown ?? 'no test evidence';
       else {
-        const test: GateRepairTest = { file: top.file, command: runnable ? top.command : null, reason: top.reason };
+        const test: GateRepairTest = { file: top.file, command: runnable && !top.commandDir ? top.command : null, reason: top.reason };
         if (top.commandNote) test.commandNote = top.commandNote;
         measured[i].firstTest = test;
       }

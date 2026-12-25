@@ -401,10 +401,65 @@ describe('createFileProbe', () => {
     }
   });
 
-  it('asks the disk about a name that differs only in case, so the answer is the file system\'s own', () => {
+  /** Runs `fn` and returns the paths `fs.existsSync` and `fs.statSync` were asked about. */
+  function diskAsked(fn: () => void): string[] {
+    const target = fsModule as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const asked: string[] = [];
+    const originals = { existsSync: target.existsSync, statSync: target.statSync };
+    for (const [name, real] of Object.entries(originals)) {
+      target[name] = (p: unknown, ...rest: unknown[]) => {
+        asked.push(String(p));
+        return real(p, ...rest);
+      };
+    }
+    syncBuiltinESMExports();
+    try {
+      fn();
+    } finally {
+      Object.assign(target, originals);
+      syncBuiltinESMExports();
+    }
+    return asked;
+  }
+
+  it('asks the disk about a name that differs only in case, and not about a name spelled as listed', () => {
+    // On every platform: whether `thing.ts` opens `Thing.ts` is the file system's to say, so the probe
+    // must ask. (That the answers then agree is all a case-sensitive system can show.)
     write('src/Thing.ts', '');
     const other = path.join(tmpRoot, 'src', 'thing.ts');
-    expect(createFileProbe().exists(other)).toBe(fs.existsSync(other));
+    const exact = path.join(tmpRoot, 'src', 'Thing.ts');
+    const missing = path.join(tmpRoot, 'src', 'nothing.ts');
+    const probe = createFileProbe();
+    let answer: boolean | undefined;
+    expect(diskAsked(() => { answer = probe.exists(other); })).toEqual([other]);
+    expect(answer).toBe(fs.existsSync(other));
+    expect(diskAsked(() => { probe.exists(exact); probe.isDirectory(exact); probe.exists(missing); })).toEqual([]);
+  });
+
+  it('asks the disk about a link, and answers as fs does for where it leads', () => {
+    write('real/index.ts', '');
+    const link = path.join(tmpRoot, 'linked');
+    // A junction on Windows, which needs no privilege; a symbolic link elsewhere.
+    fs.symlinkSync(path.join(tmpRoot, 'real'), link, 'junction');
+    const probe = createFileProbe();
+    const asked = diskAsked(() => {
+      expect(probe.isDirectory(link)).toBe(true);
+      expect(probe.exists(link)).toBe(true);
+    });
+    expect(asked).toEqual([link, link]);
+    // What is behind the link is listed like any folder.
+    expect(probe.exists(path.join(link, 'index.ts'))).toBe(true);
+    expect(buildGraph(tmpRoot).fileCount).toBe(1);
+    write('a.ts', "import './linked';\n");
+    expect([...(buildGraph(tmpRoot).imports.get(path.join(tmpRoot, 'a.ts')) ?? [])]).toEqual([path.join(link, 'index.ts')]);
+  });
+
+  it('answers as fs does for a link that leads nowhere', () => {
+    const link = path.join(tmpRoot, 'dangling');
+    fs.symlinkSync(path.join(tmpRoot, 'gone'), link, 'junction');
+    const probe = createFileProbe();
+    expect(probe.exists(link)).toBe(fs.existsSync(link));
+    expect(probe.isDirectory(link)).toBe(false);
   });
 
   it('lists a folder once however many names are asked of it', () => {

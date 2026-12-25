@@ -186,7 +186,8 @@ function fileRunFirst(ft: FileTests, pin: ContractPin | undefined, prefix: strin
     const nearest = ft.tests[0];
     if (nearest) {
       const run = runTarget(nearest, 'the test is');
-      out.push(`nearest transitive: ${run.text} (depth ${nearest.depth}${run.note})`);
+      const from = nearest.commandDir ? `; run it from ${shownPath(nearest.commandDir)}` : '';
+      out.push(`nearest transitive: ${run.text} (depth ${nearest.depth}${from}${run.note})`);
     }
     return out;
   }
@@ -194,6 +195,7 @@ function fileRunFirst(ft: FileTests, pin: ContractPin | undefined, prefix: strin
   const run = runTarget(top);
   // An import with no symbol used is the weakest direct evidence: say so, so it is not read as a strong answer.
   const notes = [(top.tier === 'import' ? 'weak evidence: ' : '') + top.reason + run.note];
+  if (top.commandDir) notes.unshift(`run it from ${shownPath(top.commandDir)}`);
   if (pin?.by.includes(top.file)) notes.push("pins this file's contract");
   if (rest.length > 0) notes.push(`${rest.length} more ranked in --format json`);
   return [`${prefix}${run.text}`, `(${notes.join('; ')})`];
@@ -303,8 +305,9 @@ export function preflightNextActions(
     const label = many ? ` for ${shownPath(ft.label)}` : '';
     // A test that imports only the file's types may not run its code: not an action to take first.
     if (top.typeOnly) continue;
+    const from = top.commandDir ? `, from ${shownPath(top.commandDir)}` : '';
     out.push(top.command !== null
-      ? `Run ${top.command} first${label}: ${top.reason}`
+      ? `Run ${top.command} first${from}${label}: ${top.reason}`
       : `The first test${label} is ${displayName(top.file)}, with no command shown because ${NO_COMMAND}: ${top.reason}`);
   }
   return out;
