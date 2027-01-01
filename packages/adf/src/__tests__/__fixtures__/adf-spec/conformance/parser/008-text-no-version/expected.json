@@ -1,0 +1,13 @@
+{
+  "version": null,
+  "sections": [
+    {
+      "key": "ROLE",
+      "emoji": null,
+      "weight": null,
+      "inline": "Release helper",
+      "type": "text",
+      "body": ""
+    }
+  ]
+}
