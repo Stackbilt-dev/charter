@@ -16,6 +16,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isPhrasePart } from '@stackbilt/adf';
 import type { BundleResult, ConstraintStatus } from '@stackbilt/adf';
 import { STOPWORDS } from './commands/adf-manifest-register';
 import { KNOWN_COMMANDS, KNOWN_FLAGS, KNOWN_FORMATS, KNOWN_SUBCOMMANDS } from './known-args';
@@ -283,7 +284,7 @@ export function recordedWords(
 ): Pick<AdfResolutionEvent, 'keywords' | 'unmatchedKeywordsOmitted' | 'triggerMatches'> {
   if (keepsUnmatchedKeywords(configPath)) return { keywords, triggerMatches };
   const matchedWords = new Set(triggerMatches.flatMap((tm) => tm.matchedKeywords.map((k) => k.toLowerCase())));
-  const omitted = new Set(keywords.map((k) => k.toLowerCase()).filter((k) => k !== '' && !matchedWords.has(k) && !STOPWORDS.has(k)));
+  const omitted = new Set(keywords.map((k) => k.toLowerCase()).filter((k) => k !== '' && !matchedWords.has(k) && !STOPWORDS.has(k) && !isPhrasePart(k, matchedWords)));
   const byTrigger = triggerMatches.map((tm) => ({
     ...tm,
     matchedKeywords: tm.matchedKeywords.length > 0 ? [tm.trigger.toLowerCase()] : [],

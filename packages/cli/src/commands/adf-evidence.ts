@@ -45,7 +45,7 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
   let modulePaths: string[];
   let keywords: string[] = [];
   if (task) {
-    keywords = tokenizeTask(task);
+    keywords = tokenizeTask(task, manifest);
     modulePaths = resolveModules(manifest, keywords);
   } else {
     modulePaths = [...manifest.defaultLoad];

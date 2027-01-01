@@ -208,6 +208,7 @@ npx charter doctor --ci --format json # CI mode: exit 1 on warnings
 
 - `--adf-only` — run only ADF readiness checks, skip Charter config validation
 - `--ci` — non-interactive, exits with policy violation code on warnings
+- The `adf triggers` row ([#551](https://github.com/Stackbilt-dev/charter/issues/551)) is INFO and appears only when `manifest.adf` has a trigger that no task can match, because it has no letter or digit.
 - The `adf unread text` row ([#552](https://github.com/Stackbilt-dev/charter/issues/552)) looks at the manifest and every module it names. Text above a file's first section is a warning, since agents never see it, so it fails `--ci`. The generated pre-commit hook runs this check on the same files, staged or not, so it blocks every commit until the text is fixed. A line that looks like a section header but is read as text of the section above, such as `constraints:` or `CONSTRAINTS (core):`, is INFO.
 - `--format json` — print the result (`status`, `checks`) as JSON instead of text
 - `--staged` — the pre-commit hook's gate ([#357](https://github.com/Stackbilt-dev/charter/issues/357)): the `adf vendor bloat` check counts only vendor files staged in the git index (staged deletions excluded). It selects files by name and still reads their working-tree content, not the staged blob. Bloat in other vendor files moves to an INFO row, `adf vendor bloat (not blocking)`, so it does not fail `--ci`. No other check is scoped. If the index cannot be read, every vendor file counts, as without the flag.
@@ -606,6 +607,8 @@ For bullet ops, `before` is the original item text (or `null` for `ADD_BULLET`);
 ### charter adf bundle
 
 Resolves manifest modules for a given task and outputs merged context with token estimate. Only loads modules whose trigger keywords match the task.
+
+**How a trigger matches.** A trigger of one word matches a word of the task that is equal to it, or that is its prefix stem or the reverse (`component` and `components`), in any case. A trigger with other characters in it, such as `dependency graph`, `auto-route`, `DATA_AUTHORITY` or `node.js`, matches when its words follow each other in the task ([#551](https://github.com/Stackbilt-dev/charter/issues/551)). Spaces, `-`, `_`, `/` and `.` between the words are alike, so `data authority` in a task matches `DATA_AUTHORITY`. Words on two sides of a comma, the end of a sentence, a bracket, a blank line or a new list item do not follow each other. The JSON lists such a trigger in `keywords`, after the single words. The same holds for `adf context --keywords`, `adf evidence --task` and the MCP tool `getProjectContext`; file names given with `--files` match only triggers of one word.
 
 Sections with the same name are merged into one. When their forms differ (a list in one module, `KEY: value` rows or text in another), or the text on their header lines does, the output has one after the other.
 

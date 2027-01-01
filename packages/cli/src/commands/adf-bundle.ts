@@ -36,7 +36,7 @@ export function adfBundle(options: CLIOptions, args: string[]): number {
   const manifestDoc = parseAdf(manifestContent);
   const manifest = parseManifest(manifestDoc);
 
-  const keywords = tokenizeTask(task);
+  const keywords = tokenizeTask(task, manifest);
 
   const modulePaths = resolveModules(manifest, keywords);
   const defaultLoad = new Set(manifest.defaultLoad);

@@ -35,7 +35,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { parseAdf, parseManifest, buildTriggerReport, formatTriggerEntry, isKeywordMatch } from '@stackbilt/adf';
+import { parseAdf, parseManifest, buildTriggerReport, formatTriggerEntry, isKeywordMatch, isPhrasePart } from '@stackbilt/adf';
 import type { AdfDocument, Manifest, PatchOperation } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { EXIT_CODE } from '../index';
@@ -339,7 +339,7 @@ function unmatchedThen(res: AdfResolutionEvent): string[] {
   // keyword that DID match isn't falsely reported as a miss. Each word counts once, so one invocation with a
   // repeated word can't alone cross --min-occurrences.
   const matched = new Set(res.triggerMatches.flatMap((tm) => tm.matchedKeywords));
-  return [...new Set(res.keywords.map((kw) => kw.toLowerCase()))].filter((kw) => !STOPWORDS.has(kw) && !matched.has(kw));
+  return [...new Set(res.keywords.map((kw) => kw.toLowerCase()))].filter((kw) => !STOPWORDS.has(kw) && !matched.has(kw) && !isPhrasePart(kw, matched));
 }
 
 interface LoadedModuleStats {

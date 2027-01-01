@@ -49,7 +49,7 @@ export function resolveProjectContext(aiDir: string, task?: string, files?: stri
   // Same keywords, in the same order, as `charter adf context --files ... --keywords ...`.
   const keywords = [...new Set([
     ...(fileList.length > 0 ? fileRoutingKeywords(fileList, aiDir, cwd, root) : []),
-    ...(task ? tokenizeTask(task) : []),
+    ...(task ? tokenizeTask(task, manifest) : []),
   ])];
   const modulePaths = resolveModules(manifest, keywords);
   const bundle = bundleModules(

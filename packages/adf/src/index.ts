@@ -6,6 +6,7 @@ export type { SpecDocument, SpecSection } from './spec-ast';
 export { formatAdf } from './formatter';
 export { applyPatches } from './patcher';
 export { parseManifest, resolveModules, isKeywordMatch, buildTriggerReport, formatTriggerEntry, bundleModules } from './bundler';
+export { matchTriggerPhrases, isPhrasePart, triggerWords } from './trigger-phrases';
 export { validateConstraints, computeWeightSummary } from './validator';
 export { evaluateLocBudgets, resolveBudgetStatus, matchPath } from './loc-budget';
 export { evaluateEvidence } from './evidence';

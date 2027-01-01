@@ -71,7 +71,7 @@ if (jsonMode) {
 function bundle(relativeAiDir, task) {
   const aiDir = join(benchmarkDir, relativeAiDir);
   const manifest = parseManifest(parseAdf(readFileSync(join(aiDir, 'manifest.adf'), 'utf8')));
-  const keywords = tokenizeTask(task);
+  const keywords = tokenizeTask(task, manifest);
   const modulePaths = resolveModules(manifest, keywords);
   return bundleModules(
     aiDir,

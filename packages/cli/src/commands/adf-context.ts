@@ -68,15 +68,14 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
     // route -- see adf-path-tokens.ts. MCP getProjectContext uses the same helper.
     allKeywords.push(...fileRoutingKeywords(files, aiDir, cwd, root));
   }
-  if (keywordsFlag) {
-    allKeywords.push(...tokenizeTask(keywordsFlag));
-  }
-
-  const dedupKeywords = [...new Set(allKeywords)];
-
   const manifestContent = fs.readFileSync(manifestPath, 'utf-8');
   const manifestDoc = parseAdf(manifestContent);
   const manifest = parseManifest(manifestDoc);
+
+  if (keywordsFlag) {
+    allKeywords.push(...tokenizeTask(keywordsFlag, manifest));
+  }
+  const dedupKeywords = [...new Set(allKeywords)];
 
   const resolvedModules = resolveModules(manifest, dedupKeywords);
   const candidateModules = manifest.onDemand.map(m => m.path);

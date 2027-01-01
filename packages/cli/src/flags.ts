@@ -6,6 +6,8 @@
  */
 
 import * as fs from 'node:fs';
+import { matchTriggerPhrases } from '@stackbilt/adf';
+import type { Manifest } from '@stackbilt/adf';
 import { CLIError } from './index';
 
 /**
@@ -51,11 +53,13 @@ export function readFlagFile(filePath: string, flagName: string): string {
  * Deduplicated — a repeated word in the prompt (or a caller passing the
  * same task twice) shouldn't count as multiple independent keyword
  * occurrences downstream (e.g. in adf suggest's telemetry analysis).
+ * With a manifest, the triggers of several words that the task names come
+ * after the words, each as one keyword (`dependency graph`, #551).
  */
-export function tokenizeTask(task: string): string[] {
+export function tokenizeTask(task: string, manifest?: Manifest): string[] {
   const tokens = task
     .split(/[\s,;:()[\]{}]+/)
     .filter(w => w.length > 1)
     .map(w => w.replace(/[^a-zA-Z0-9]/g, ''));
-  return [...new Set(tokens)];
+  return [...new Set([...tokens, ...(manifest ? matchTriggerPhrases(manifest, task) : [])])];
 }

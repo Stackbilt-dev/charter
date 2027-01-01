@@ -137,14 +137,16 @@ Patch operations throw `AdfPatchError` with context on invalid ops (missing sect
 ### Manifest-based module bundling
 
 ```ts
-import { parseAdf, parseManifest, resolveModules, bundleModules } from '@stackbilt/adf';
+import { parseAdf, parseManifest, matchTriggerPhrases, resolveModules, bundleModules } from '@stackbilt/adf';
 import * as fs from 'node:fs';
 
 const manifestDoc = parseAdf(fs.readFileSync('.ai/manifest.adf', 'utf-8'));
 const manifest = parseManifest(manifestDoc);
 
-// Resolve modules for a given task
-const keywords = ['React', 'component', 'fix'];
+// Resolve modules for a given task. resolveModules compares whole keywords, so add the
+// triggers of several words that the task names, such as `dependency graph`.
+const task = 'fix React component';
+const keywords = [...task.split(/\s+/), ...matchTriggerPhrases(manifest, task)];
 const modules = resolveModules(manifest, keywords);
 // => ['core.adf', 'state.adf', 'frontend.adf']
 
