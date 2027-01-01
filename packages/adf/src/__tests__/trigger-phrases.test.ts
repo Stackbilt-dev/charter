@@ -24,6 +24,7 @@ describe('matchTriggerPhrases', () => {
     ['ci/cd', 'the CI/CD job'],
     ['c++', 'port it to C++'],
     ['données', 'vérifier les Données'],
+    ['ci/cd', 'the ci+cd job'],
   ])('%j is named by %j', (trigger, task) => {
     expect(match(trigger, task)).toBe(true);
   });
@@ -69,5 +70,33 @@ describe('triggerWords and isPhrasePart', () => {
   it('knows the words of a phrase, also joined, and no others', () => {
     expect(['data', 'authority', 'dataauthority', 'lookup'].map(w => isPhrasePart(w, ['data_authority']))).toEqual([true, true, true, false]);
     expect(isPhrasePart('password', ['password'])).toBe(false);
+  });
+
+  // [trigger, what the tokenizer makes of its text in a task]
+  it.each([
+    ['c++', 'c'],
+    ['C#', 'C'],
+    ['.net', 'NET'],
+    ['données', 'donnes'],
+    ['données', 'donnees'],
+    ['node.js', 'nodejs'],
+    ['café menu', 'caf'],
+    ['raw data registry', 'rawdata'],
+    ['raw data registry', 'dataregistry'],
+    ['dependency graph', 'dependencygraphs'],
+    ['dependency graph', 'dependencygraphts'],
+  ])('%j gives %j', (trigger, word) => {
+    expect(isPhrasePart(word, [trigger.toLowerCase()])).toBe(true);
+  });
+
+  it.each([
+    ['c++', 'cat'],
+    ['c++', 'port'],
+    ['e.g', 'regular'],
+    ['日本', ''],
+    ['日本', 'japan'],
+    ['dependency graph', 'graphite'],
+  ])('%j does not give %j', (trigger, word) => {
+    expect(isPhrasePart(word, [trigger])).toBe(false);
   });
 });

@@ -34,13 +34,32 @@ export function matchTriggerPhrases(manifest: Manifest, task: string): string[] 
   return [...phrases].filter(([, words]) => words.length > 0 && clauses.some(c => hasRun(c, words))).map(([phrase]) => phrase);
 }
 
-/** Whether `word` is a part of one of `phrases`, or one of them written as one word, as `tokenizeTask` gives `DATA_AUTHORITY`. */
+/**
+ * Whether `word`, a keyword of a task, comes from the text of one of `phrases`. The tokenizer keeps only a-z and 0-9
+ * and joins what no space separates, so the text of a trigger can come back as `c` (`c++`), `donnes` (`données`),
+ * `dataauthority` or, with what stood next to it, `dependencygraphts`. A trigger of one plain word is not a phrase.
+ */
 export function isPhrasePart(word: string, phrases: Iterable<string>): boolean {
+  const w = word.toLowerCase();
   for (const phrase of phrases) {
+    if (PLAIN_TRIGGER_RE.test(phrase)) continue;
     const words = triggerWords(phrase);
-    if (words.length > 1 && [...words, words.join('')].some(w => isKeywordMatch(w, word))) return true;
+    for (let from = 0; from < words.length; from++) {
+      for (let to = words.length; to > from; to--) {
+        const run = words.slice(from, to).join('');
+        // An accent written as a character of its own (NFD) leaves its letter
+        const forms = [run, asKeyword(run), asKeyword(run.normalize('NFD'))].filter(form => form !== '');
+        if (forms.some(form => isKeywordMatch(form, w))) return true;
+        if (words.length > 1 && to - from === words.length && forms.some(form => form.length >= 4 && w.includes(form))) return true;
+      }
+    }
   }
   return false;
+}
+
+/** What the tokenizer leaves of a word. */
+function asKeyword(word: string): string {
+  return word.replace(/[^a-z0-9]/g, '');
 }
 
 function hasRun(clause: string[], words: string[]): boolean {
@@ -60,7 +79,7 @@ function splitClauses(task: string): string[][] {
   return clauses;
 }
 
-/** Whether the text between two words separates them. `.` and `:` do only before or after a space: not in `node.js`. */
+/** Whether the text between two words separates them. Other than `,` and `;`, a mark does only next to a space: not in `node.js`. */
 function endsClause(gap: string): boolean {
   return /[,;]/.test(gap)
     || (/\s/.test(gap) && /[.:!?()[\]{}]/.test(gap))

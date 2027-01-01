@@ -84,12 +84,33 @@ describe('the local log', () => {
     expect(event()).toMatchObject({ keywords: ['dependency graph', 'data_authority'], unmatchedKeywordsOmitted: 1 });
   });
 
-  it('adf suggest does not propose a word of a trigger that matched', async () => {
+  // Each trigger as a task writes it, next to one word that no trigger matches
+  const named = [
+    ['dependency graph', 'dependency graph'],
+    ['DATA_AUTHORITY', 'DATA_AUTHORITY'],
+    ['node.js', 'Node.js'],
+    ['c++', 'C++'],
+    ['c#', 'C#'],
+    ['.net', '.NET'],
+    ['données', 'Données'],
+    ['données', 'Données'.normalize('NFD')],
+    ['dependency graph', 'dependency-graph.ts'],
+  ];
+
+  it.each(named)('counts no word of %j as unmatched when the task says %j', async (trigger, text) => {
+    setTriggers(trigger);
+    await run(['adf', 'bundle', '--task', `widget ${text}`]);
+    expect(event()).toMatchObject({ keywords: [trigger.toLowerCase()], unmatchedKeywordsOmitted: 1 });
+  });
+
+  it.each(named)('adf suggest proposes no word of %j when the task says %j', async (trigger, text) => {
+    setTriggers(trigger);
     fs.mkdirSync('.charter');
     fs.writeFileSync('.charter/config.json', JSON.stringify({ telemetry: { keepUnmatchedKeywords: true } }));
-    for (let i = 0; i < 3; i++) await run(['adf', 'bundle', '--task', 'dependency graph widget']);
-    const report = await json(['adf', 'suggest', '--min-occurrences', '3']) as { nearMissKeywords: Array<{ keyword: string }> };
+    for (let i = 0; i < 3; i++) await run(['adf', 'bundle', '--task', `widget ${text}`]);
+    const report = await json(['adf', 'suggest', '--min-occurrences', '3', '--emit-ops', 'ops.json']) as { nearMissKeywords: Array<{ keyword: string }> };
     expect(report.nearMissKeywords.map(k => k.keyword)).toEqual(['widget']);
+    expect(JSON.parse(fs.readFileSync('ops.json', 'utf-8'))).toMatchObject([{ value: `graph.adf (Triggers on: ${trigger}, widget)` }]);
   });
 });
 
