@@ -53,13 +53,36 @@ export function readFlagFile(filePath: string, flagName: string): string {
  * Deduplicated — a repeated word in the prompt (or a caller passing the
  * same task twice) shouldn't count as multiple independent keyword
  * occurrences downstream (e.g. in adf suggest's telemetry analysis).
- * With a manifest, the triggers of several words that the task names come
- * after the words, each as one keyword (`dependency graph`, #551).
  */
-export function tokenizeTask(task: string, manifest?: Manifest): string[] {
-  const tokens = task
-    .split(/[\s,;:()[\]{}]+/)
-    .filter(w => w.length > 1)
-    .map(w => w.replace(/[^a-zA-Z0-9]/g, ''));
-  return [...new Set([...tokens, ...(manifest ? matchTriggerPhrases(manifest, task) : [])])];
+export function tokenizeTask(task: string): string[] {
+  return [...new Set(taskTokens(task).map(token => token.word))];
+}
+
+/** A trigger that the task names as a whole, lowercased, and the words of `tokenizeTask` that stand there. */
+export interface TaskPhrase {
+  trigger: string;
+  words: string[];
+}
+
+/**
+ * The triggers that are not one plain word and that the task names (`dependency graph`, #551). They go to
+ * `resolveModules` apart from the words. Their own words are kept for the log: no trigger matches `dependency`,
+ * but it is not a word that a trigger is missing for either.
+ */
+export function taskPhrases(task: string, manifest: Manifest): TaskPhrase[] {
+  const tokens = taskTokens(task);
+  return matchTriggerPhrases(manifest, task).map(({ trigger, ranges }) => {
+    let next = 0; // both lists are in the order of the task, so one pass is enough
+    const inPhrase = tokens.filter(t => {
+      while (next < ranges.length && ranges[next][1] <= t.start) next++;
+      return next < ranges.length && ranges[next][0] < t.end;
+    });
+    return { trigger, words: [...new Set(inPhrase.map(t => t.word))] };
+  });
+}
+
+function taskTokens(task: string): Array<{ word: string; start: number; end: number }> {
+  return [...task.matchAll(/[^\s,;:()[\]{}]+/g)]
+    .filter(m => m[0].length > 1)
+    .map(m => ({ word: m[0].replace(/[^a-zA-Z0-9]/g, ''), start: m.index!, end: m.index! + m[0].length }));
 }

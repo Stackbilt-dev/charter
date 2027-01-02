@@ -16,7 +16,7 @@ import {
 import type { EvidenceReport } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
-import { getFlag, readFlagFile, tokenizeTask } from '../flags';
+import { getFlag, readFlagFile, taskPhrases, tokenizeTask } from '../flags';
 import { hashContent, loadLockFile } from './adf-sync';
 import { recordAdfConstraintEvents } from '../telemetry';
 import { measureGateSources } from './adf-ceilings';
@@ -44,9 +44,11 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
   // Resolve modules
   let modulePaths: string[];
   let keywords: string[] = [];
+  let phrases: string[] = [];
   if (task) {
-    keywords = tokenizeTask(task, manifest);
-    modulePaths = resolveModules(manifest, keywords);
+    keywords = tokenizeTask(task);
+    phrases = taskPhrases(task, manifest).map(p => p.trigger);
+    modulePaths = resolveModules(manifest, keywords, phrases);
   } else {
     modulePaths = [...manifest.defaultLoad];
   }
@@ -90,7 +92,7 @@ export function adfEvidence(options: CLIOptions, args: string[]): number {
   }
 
   try {
-    const bundle = bundleModules(aiDir, modulePaths, readFile, keywords, manifest);
+    const bundle = bundleModules(aiDir, modulePaths, readFile, keywords, manifest, phrases);
     const report: EvidenceReport = evaluateEvidence(bundle, context, staleThreshold);
     recordAdfConstraintEvents(options.configPath, { results: report.constraints });
     // A CI gate must not pass on a number it could not measure: a checked metric whose source was not read

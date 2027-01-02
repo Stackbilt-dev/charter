@@ -17,7 +17,7 @@ import {
 } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
-import { getFlag, tokenizeTask } from '../flags';
+import { getFlag, taskPhrases, tokenizeTask } from '../flags';
 import { recordAdfResolutionEvent, setTelemetryFlagOptOut } from '../telemetry';
 import { noSetupAnswer } from './adf-context-nosetup';
 import { fileRoutingKeywords, resolvePathTokenRoot } from './adf-path-tokens';
@@ -68,16 +68,20 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
     // route -- see adf-path-tokens.ts. MCP getProjectContext uses the same helper.
     allKeywords.push(...fileRoutingKeywords(files, aiDir, cwd, root));
   }
+  if (keywordsFlag) {
+    allKeywords.push(...tokenizeTask(keywordsFlag));
+  }
+
+  const dedupKeywords = [...new Set(allKeywords)];
+
   const manifestContent = fs.readFileSync(manifestPath, 'utf-8');
   const manifestDoc = parseAdf(manifestContent);
   const manifest = parseManifest(manifestDoc);
+  const named = keywordsFlag ? taskPhrases(keywordsFlag, manifest) : [];
+  const phrases = named.map(p => p.trigger);
+  const phrasesField = phrases.length > 0 ? { phrases } : {};
 
-  if (keywordsFlag) {
-    allKeywords.push(...tokenizeTask(keywordsFlag, manifest));
-  }
-  const dedupKeywords = [...new Set(allKeywords)];
-
-  const resolvedModules = resolveModules(manifest, dedupKeywords);
+  const resolvedModules = resolveModules(manifest, dedupKeywords, phrases);
   const candidateModules = manifest.onDemand.map(m => m.path);
   // Text the answer leaves out, or gives without its section (#552); absent when there is none
   const unreadText = unreadWarnings(aiDir, resolvedModules);
@@ -88,11 +92,12 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
     // path before calling readFile, so read the path as given (#439).
     const readFile = (resolvedPath: string): string => fs.readFileSync(resolvedPath, 'utf-8');
 
-    const result = bundleModules(aiDir, resolvedModules, readFile, dedupKeywords, manifest);
+    const result = bundleModules(aiDir, resolvedModules, readFile, dedupKeywords, manifest, phrases);
 
     recordAdfResolutionEvent(options.configPath, {
       source: 'context',
       keywords: dedupKeywords,
+      phrases: named,
       candidateModules,
       resolvedModules: result.resolvedModules,
       triggerMatches: result.triggerMatches,
@@ -102,6 +107,7 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
     if (options.format === 'json') {
       console.log(JSON.stringify({
         keywords: dedupKeywords,
+        ...phrasesField,
         resolvedModules: result.resolvedModules,
         tokenEstimate: result.tokenEstimate,
         triggerMatches: result.triggerMatches,
@@ -120,10 +126,11 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
     }
   } else {
     // Module list only
-    const triggerMatches = buildTriggerReport(manifest, resolvedModules, dedupKeywords);
+    const triggerMatches = buildTriggerReport(manifest, resolvedModules, dedupKeywords, phrases);
     recordAdfResolutionEvent(options.configPath, {
       source: 'context',
       keywords: dedupKeywords,
+      phrases: named,
       candidateModules,
       resolvedModules,
       triggerMatches,
@@ -132,6 +139,7 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
     if (options.format === 'json') {
       console.log(JSON.stringify({
         keywords: dedupKeywords,
+        ...phrasesField,
         resolvedModules,
         triggerMatches,
         ...filesFields(aiDir, manifest, resolvedModules, files, cwd, root),
@@ -150,6 +158,7 @@ export function adfContextCommand(options: CLIOptions, args: string[]): number {
         for (const line of warnings) console.log(line);
       }
       console.log(`  Keywords: ${dedupKeywords.join(', ')}`);
+      if (phrases.length > 0) console.log(`  Phrases: ${phrases.join(', ')}`);
       console.log(`  Resolved modules:`);
       for (const mod of resolvedModules) {
         const isDefault = manifest.defaultLoad.includes(mod);

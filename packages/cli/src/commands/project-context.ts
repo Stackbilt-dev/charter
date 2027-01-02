@@ -16,7 +16,8 @@ import {
   resolveModules,
 } from '@stackbilt/adf';
 import type { BundleResult, Manifest } from '@stackbilt/adf';
-import { tokenizeTask } from '../flags';
+import { taskPhrases, tokenizeTask } from '../flags';
+import type { TaskPhrase } from '../flags';
 // Leaf module, not adf-context.ts: avoids an import cycle through ../index.
 import { fileRoutingKeywords, resolvePathTokenRoot } from './adf-path-tokens';
 import { preflightAnswer } from './adf-preflight';
@@ -25,6 +26,8 @@ import { unreadWarnings, warnLines } from './adf-unread-warnings';
 
 export interface ProjectContextResult {
   keywords: string[];
+  /** The triggers of several words that the task names (#551). */
+  phrases: TaskPhrase[];
   manifest: Manifest;
   bundle: BundleResult;
   /** Present only when files were given (#447). */
@@ -49,21 +52,25 @@ export function resolveProjectContext(aiDir: string, task?: string, files?: stri
   // Same keywords, in the same order, as `charter adf context --files ... --keywords ...`.
   const keywords = [...new Set([
     ...(fileList.length > 0 ? fileRoutingKeywords(fileList, aiDir, cwd, root) : []),
-    ...(task ? tokenizeTask(task, manifest) : []),
+    ...(task ? tokenizeTask(task) : []),
   ])];
-  const modulePaths = resolveModules(manifest, keywords);
+  const phrases = task ? taskPhrases(task, manifest) : [];
+  const named = phrases.map(p => p.trigger);
+  const modulePaths = resolveModules(manifest, keywords, named);
   const bundle = bundleModules(
     aiDir,
     modulePaths,
     (p) => fs.readFileSync(p, 'utf-8'),
     keywords,
     manifest,
+    named,
   );
   const unreadText = unreadWarnings(aiDir, bundle.resolvedModules);
-  if (fileList.length === 0) return { keywords, manifest, bundle, unreadText };
+  if (fileList.length === 0) return { keywords, phrases, manifest, bundle, unreadText };
   const answer = preflightAnswer(aiDir, manifest, bundle.resolvedModules, fileList, cwd, root);
   return {
     keywords,
+    phrases,
     manifest,
     bundle,
     unreadText,

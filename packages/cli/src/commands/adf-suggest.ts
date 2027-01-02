@@ -35,7 +35,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { parseAdf, parseManifest, buildTriggerReport, formatTriggerEntry, isKeywordMatch, isPhrasePart } from '@stackbilt/adf';
+import { parseAdf, parseManifest, buildTriggerReport, formatTriggerEntry, isKeywordMatch } from '@stackbilt/adf';
 import type { AdfDocument, Manifest, PatchOperation } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { EXIT_CODE } from '../index';
@@ -338,8 +338,10 @@ function unmatchedThen(res: AdfResolutionEvent): string[] {
   // matchedKeywords (buildTriggerReport) are always lowercased; normalize the words too, so a capitalized
   // keyword that DID match isn't falsely reported as a miss. Each word counts once, so one invocation with a
   // repeated word can't alone cross --min-occurrences.
-  const matched = new Set(res.triggerMatches.flatMap((tm) => tm.matchedKeywords));
-  return [...new Set(res.keywords.map((kw) => kw.toLowerCase()))].filter((kw) => !STOPWORDS.has(kw) && !matched.has(kw) && !isPhrasePart(kw, matched));
+  // The words of a phrase that matched are no misses either: the log says which they were (#551).
+  const phraseWords = (res.phrases ?? []).flatMap((p) => p.words ?? []).map((w) => w.toLowerCase());
+  const matched = new Set([...res.triggerMatches.flatMap((tm) => tm.matchedKeywords), ...phraseWords]);
+  return [...new Set(res.keywords.map((kw) => kw.toLowerCase()))].filter((kw) => !STOPWORDS.has(kw) && !matched.has(kw));
 }
 
 interface LoadedModuleStats {
@@ -425,7 +427,7 @@ export function buildSuggestReport(
     const failed = hasCorrelatedFailure(res, failedCommandEvents, windowMinutes);
 
     // What the triggers in the manifest now match in this event.
-    const matchesNow = currentManifest && buildTriggerReport(currentManifest, [], res.keywords);
+    const matchesNow = currentManifest && buildTriggerReport(currentManifest, [], res.keywords, (res.phrases ?? []).map((p) => p.trigger));
     const matchedNow = matchesNow && new Set(matchesNow.flatMap((tm) => tm.matchedKeywords));
     const coveredNow = (kw: string): boolean => matchedNow ? matchedNow.has(kw) : firedTriggerMatches(kw);
 

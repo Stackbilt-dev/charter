@@ -29,6 +29,7 @@ export { parseManifest, resolveModules, isKeywordMatch, buildTriggerReport, form
  * @param basePath - Base directory for resolving module paths
  * @param modulePaths - List of module file paths (relative to basePath)
  * @param readFile - File reader function (allows DI for testing)
+ * @param phrases - Triggers that the task names as a whole (see `matchTriggerPhrases`), for the trigger report
  */
 export function bundleModules(
   basePath: string,
@@ -36,9 +37,10 @@ export function bundleModules(
   readFile: (p: string) => string,
   taskKeywords: string[] = [],
   preloadedManifest?: Manifest,
+  phrases: string[] = [],
 ): BundleResult {
   const manifest = preloadedManifest ?? loadAndParseManifest(basePath, readFile);
-  const triggerMatches = buildTriggerReport(manifest, modulePaths, taskKeywords);
+  const triggerMatches = buildTriggerReport(manifest, modulePaths, taskKeywords, phrases);
 
   const documentsByPath: Record<string, AdfDocument> = {};
   const perModuleTokens: Record<string, number> = {};

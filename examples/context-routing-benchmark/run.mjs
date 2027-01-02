@@ -14,7 +14,7 @@ if (!existsSync(adfEntry) || !existsSync(flagsEntry)) {
 }
 const require = createRequire(import.meta.url);
 const { bundleModules, parseAdf, parseManifest, resolveModules } = require(adfEntry);
-const { tokenizeTask } = require(flagsEntry);
+const { taskPhrases, tokenizeTask } = require(flagsEntry);
 const tasks = JSON.parse(readFileSync(join(benchmarkDir, 'tasks.json'), 'utf8'));
 const jsonMode = process.argv.includes('--json');
 const checkMode = process.argv.includes('--check');
@@ -71,14 +71,16 @@ if (jsonMode) {
 function bundle(relativeAiDir, task) {
   const aiDir = join(benchmarkDir, relativeAiDir);
   const manifest = parseManifest(parseAdf(readFileSync(join(aiDir, 'manifest.adf'), 'utf8')));
-  const keywords = tokenizeTask(task, manifest);
-  const modulePaths = resolveModules(manifest, keywords);
+  const keywords = tokenizeTask(task);
+  const phrases = taskPhrases(task, manifest).map((phrase) => phrase.trigger);
+  const modulePaths = resolveModules(manifest, keywords, phrases);
   return bundleModules(
     aiDir,
     modulePaths,
     (path) => readFileSync(path, 'utf8'),
     keywords,
     manifest,
+    phrases,
   );
 }
 

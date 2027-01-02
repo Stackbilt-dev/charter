@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseAdf, parseManifest, resolveModules } from '@stackbilt/adf';
 import { doctorCommand } from '../commands/doctor';
 import { resolveProjectContext } from '../commands/project-context';
-import { tokenizeTask } from '../flags';
+import { taskPhrases, tokenizeTask } from '../flags';
 import { run } from '../index';
 
 const REPO_MANIFEST = path.resolve(__dirname, '../../../../.ai/manifest.adf');
@@ -48,7 +48,10 @@ afterEach(() => {
 it("every trigger in Charter's own manifest loads its module from a task that names it", () => {
   const manifest = parseManifest(parseAdf(fs.readFileSync(REPO_MANIFEST, 'utf-8')));
   const dead = manifest.onDemand.flatMap(m => m.triggers
-    .filter(t => !resolveModules(manifest, tokenizeTask(`look at the ${t} now`, manifest)).includes(m.path)));
+    .filter(t => {
+      const task = `look at the ${t} now`;
+      return !resolveModules(manifest, tokenizeTask(task), taskPhrases(task, manifest).map(p => p.trigger)).includes(m.path);
+    }));
   expect(dead).toEqual([]);
 });
 
@@ -58,7 +61,10 @@ describe('the commands', () => {
     [['adf', 'context', '--keywords', 'dependency graph']],
     [['adf', 'context', '--bundle', '--keywords', 'fix DATA_AUTHORITY lookup']],
   ])('%j loads the module', async (args) => {
-    expect((await json(args)).resolvedModules).toContain('graph.adf');
+    const answer = await json(args);
+    expect(answer.resolvedModules).toContain('graph.adf');
+    expect(answer.phrases).toHaveLength(1);
+    expect(answer.keywords).not.toContain((answer.phrases as string[])[0]);
   });
 
   it('adf evidence --task checks the limits of the module', async () => {
@@ -67,12 +73,52 @@ describe('the commands', () => {
     expect(await run(['adf', 'evidence', '--ci', '--task', 'the dependency graph'])).toBe(1);
   });
 
+  it('a task that names no phrase has no phrases in its answer', async () => {
+    expect(await json(['adf', 'bundle', '--task', 'the graph'])).not.toHaveProperty('phrases');
+    expect(await json(['adf', 'context', '--keywords', 'the graph'])).not.toHaveProperty('phrases');
+  });
+
+  it('a module with a longer trigger that the task does not name stays out, in every command', async () => {
+    fs.writeFileSync('.ai/web.adf', `${MODULE}\nMETRICS:\n  web_loc: 9 / 5 [lines]\n`);
+    fs.appendFileSync('.ai/manifest.adf', '  - web.adf (Triggers on: dependency graph web)\n');
+    const task = 'the dependency graph';
+    for (const args of [['adf', 'bundle', '--task', task], ['adf', 'context', '--keywords', task], ['adf', 'context', '--bundle', '--keywords', task]]) {
+      const answer = await json(args);
+      expect(answer.resolvedModules).toEqual(['core.adf', 'state.adf', 'graph.adf']);
+      expect((answer.triggerMatches as Array<{ trigger: string; matched: boolean }>).filter(t => t.matched).map(t => t.trigger)).toEqual(['dependency graph']);
+    }
+    expect(resolveProjectContext(path.resolve('.ai'), task).bundle.resolvedModules).not.toContain('web.adf');
+    expect(await run(['adf', 'evidence', '--ci', '--task', task])).toBe(0);
+    expect(await run(['adf', 'evidence', '--ci', '--task', `${task} web`])).toBe(1);
+  });
+
   it('getProjectContext resolves the same keywords', async () => {
     const task = 'the dependency graph';
     const mcp = resolveProjectContext(path.resolve('.ai'), task);
-    expect(mcp.keywords).toEqual(['the', 'dependency', 'graph', 'dependency graph']);
-    expect(mcp.keywords).toEqual((await json(['adf', 'context', '--keywords', task])).keywords);
+    const cli = await json(['adf', 'context', '--keywords', task]);
+    expect(mcp.keywords).toEqual(['the', 'dependency', 'graph']);
+    expect(mcp.keywords).toEqual(cli.keywords);
+    expect(mcp.phrases.map(p => p.trigger)).toEqual(cli.phrases);
     expect(mcp.bundle.resolvedModules).toContain('graph.adf');
+  });
+});
+
+describe('taskPhrases', () => {
+  const words = (triggers: string, task: string): string[][] => {
+    setTriggers(triggers);
+    return taskPhrases(task, parseManifest(parseAdf(fs.readFileSync('.ai/manifest.adf', 'utf-8')))).map(p => p.words);
+  };
+
+  it('gives the words of every place that names the trigger, and no others', () => {
+    expect(words('dependency graph', 'a dependency graph, b (pre-dependency-graph) c dependency graphs d')).toEqual([['dependency', 'graph', 'predependencygraph', 'graphs']]);
+    expect(words('run to run', 'x run to run to run y')).toEqual([['run', 'to']]); // places that overlap
+    expect(words('dependency graph, graph api', 'the dependency graph api')).toEqual([['dependency', 'graph'], ['graph', 'api']]);
+  });
+
+  it('reads a long task in time in proportion to its length', () => {
+    const start = performance.now();
+    expect(words('dependency graph', 'dependency graph '.repeat(60_000))).toEqual([['dependency', 'graph']]);
+    expect(performance.now() - start).toBeLessThan(3000);
   });
 });
 
@@ -81,7 +127,17 @@ describe('the local log', () => {
 
   it('stores the trigger, and counts only the other words as unmatched', async () => {
     await run(['adf', 'bundle', '--task', 'hunter2 for DATA_AUTHORITY and dependency graphs']);
-    expect(event()).toMatchObject({ keywords: ['dependency graph', 'data_authority'], unmatchedKeywordsOmitted: 1 });
+    expect(event()).toMatchObject({ keywords: [], phrases: [{ trigger: 'dependency graph' }, { trigger: 'data_authority' }], unmatchedKeywordsOmitted: 1 });
+  });
+
+  it('stores no word that only stands next to a phrase, unless asked to', async () => {
+    const task = 'use DATA_AUTHORITY=hunter2 and dependency-graph/s3cret';
+    await run(['adf', 'bundle', '--task', task]);
+    expect(fs.readFileSync(LOG, 'utf-8')).not.toMatch(/hunter2|s3cret/);
+    fs.rmSync(LOG);
+    fs.writeFileSync('.charter/config.json', JSON.stringify({ telemetry: { keepUnmatchedKeywords: true } }));
+    await run(['adf', 'bundle', '--task', task]);
+    expect(event()).toMatchObject({ phrases: [{ trigger: 'dependency graph', words: ['dependencygraphs3cret'] }, { trigger: 'data_authority', words: ['DATAAUTHORITYhunter2'] }] });
   });
 
   // Each trigger as a task writes it, next to one word that no trigger matches
@@ -95,12 +151,16 @@ describe('the local log', () => {
     ['données', 'Données'],
     ['données', 'Données'.normalize('NFD')],
     ['dependency graph', 'dependency-graph.ts'],
+    ['dependency graph', 'pre-dependency-graph'],
+    ['c++', 'C++/CLI'],
+    ['.net', 'ASP.NET'],
+    ['St. Louis', 'St. Louis'],
   ];
 
   it.each(named)('counts no word of %j as unmatched when the task says %j', async (trigger, text) => {
     setTriggers(trigger);
     await run(['adf', 'bundle', '--task', `widget ${text}`]);
-    expect(event()).toMatchObject({ keywords: [trigger.toLowerCase()], unmatchedKeywordsOmitted: 1 });
+    expect(event()).toMatchObject({ keywords: [], phrases: [{ trigger: trigger.toLowerCase() }], unmatchedKeywordsOmitted: 1 });
   });
 
   it.each(named)('adf suggest proposes no word of %j when the task says %j', async (trigger, text) => {
@@ -111,6 +171,15 @@ describe('the local log', () => {
     const report = await json(['adf', 'suggest', '--min-occurrences', '3', '--emit-ops', 'ops.json']) as { nearMissKeywords: Array<{ keyword: string }> };
     expect(report.nearMissKeywords.map(k => k.keyword)).toEqual(['widget']);
     expect(JSON.parse(fs.readFileSync('ops.json', 'utf-8'))).toMatchObject([{ value: `graph.adf (Triggers on: ${trigger}, widget)` }]);
+  });
+
+  it('adf suggest proposes a word only for the module that the phrase names', async () => {
+    fs.appendFileSync('.ai/manifest.adf', '  - state.adf (Triggers on: dependency graph web)\n');
+    fs.mkdirSync('.charter');
+    fs.writeFileSync('.charter/config.json', JSON.stringify({ telemetry: { keepUnmatchedKeywords: true } }));
+    for (let i = 0; i < 3; i++) await run(['adf', 'bundle', '--task', 'widget dependency graph']);
+    const report = await json(['adf', 'suggest', '--min-occurrences', '3']) as { coOccurrenceCandidates: unknown[] };
+    expect(report.coOccurrenceCandidates).toMatchObject([{ keyword: 'widget', module: 'graph.adf', ambiguous: false }]);
   });
 });
 

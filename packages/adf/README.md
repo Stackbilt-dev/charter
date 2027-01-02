@@ -143,15 +143,16 @@ import * as fs from 'node:fs';
 const manifestDoc = parseAdf(fs.readFileSync('.ai/manifest.adf', 'utf-8'));
 const manifest = parseManifest(manifestDoc);
 
-// Resolve modules for a given task. resolveModules compares whole keywords, so add the
-// triggers of several words that the task names, such as `dependency graph`.
+// Resolve modules for a given task. Keywords are single words; the triggers of several words
+// that the task names, such as `dependency graph`, go in apart from them.
 const task = 'fix React component';
-const keywords = [...task.split(/\s+/), ...matchTriggerPhrases(manifest, task)];
-const modules = resolveModules(manifest, keywords);
+const keywords = task.split(/\s+/);
+const phrases = matchTriggerPhrases(manifest, task).map((p) => p.trigger);
+const modules = resolveModules(manifest, keywords, phrases);
 // => ['core.adf', 'state.adf', 'frontend.adf']
 
-// Bundle into single merged document (pass keywords for trigger observability)
-const result = bundleModules('.ai', modules, (p) => fs.readFileSync(p, 'utf-8'), keywords);
+// Bundle into single merged document (pass keywords and phrases for trigger observability)
+const result = bundleModules('.ai', modules, (p) => fs.readFileSync(p, 'utf-8'), keywords, manifest, phrases);
 console.log(result.tokenEstimate);        // rough token count
 console.log(result.tokenBudget);          // from manifest BUDGET section (or null)
 console.log(result.tokenUtilization);     // estimate / budget (or null)
@@ -203,13 +204,21 @@ Immutable patcher. Returns a new document; the original is never mutated. Suppor
 
 Extract routing manifest from a parsed ADF document. Reads `DEFAULT_LOAD`, `ON_DEMAND` (with trigger parsing and optional `[budget: N]` suffix), `BUDGET` (global `MAX_TOKENS`), `SYNC`, `CADENCE`, `METRICS` (source file mappings), `ROLE`, and `RULES` sections. `METRICS` entries whose path is a network path (`\\host\share` or `//host/share`) are returned in `networkMetrics` instead of `metrics`, so that reading every `metrics` path cannot contact a host.
 
-### `resolveModules(manifest: Manifest, taskKeywords: string[]): string[]`
+### `matchTriggerPhrases(manifest: Manifest, task: string): PhraseMatch[]`
 
-Resolve which modules to load. Always includes `defaultLoad`; adds `ON_DEMAND` modules whose triggers match any keyword (case-insensitive).
+Find the on-demand triggers that are not one plain word (`dependency graph`, `auto-route`, `c++`) and that the text of a task names as a whole. Each match has the `trigger`, lowercased, and its `ranges`: the start and end offset of every place in `task` that names it.
 
-### `bundleModules(basePath: string, modulePaths: string[], readFile: (p: string) => string, taskKeywords?: string[]): BundleResult`
+### `triggerWords(trigger: string): string[]`
 
-Parse, merge, and bundle resolved modules into a single ADF document. Sections with the same name are merged (lists concatenated, texts joined, maps concatenated, metrics concatenated). When their forms or the text on their header lines differ, each stays a section of its own, one after the other, so `mergedDocument` can hold a name more than once. Returns token estimate, budget utilization, per-module token counts, trigger match report with keyword-level detail, unmatched modules, and advisory-only module warnings. Optional `taskKeywords` enables richer trigger observability in the report.
+The words of a trigger, lowercased. Empty when it has no letter or digit, so that no task can match it.
+
+### `resolveModules(manifest: Manifest, taskKeywords: string[], phrases?: string[]): string[]`
+
+Resolve which modules to load. Always includes `defaultLoad`; adds `ON_DEMAND` modules whose triggers match any keyword (case-insensitive; equal, or a prefix stem). `phrases` are triggers from `matchTriggerPhrases`; they match only a trigger that is equal.
+
+### `bundleModules(basePath: string, modulePaths: string[], readFile: (p: string) => string, taskKeywords?: string[], preloadedManifest?: Manifest, phrases?: string[]): BundleResult`
+
+Parse, merge, and bundle resolved modules into a single ADF document. Sections with the same name are merged (lists concatenated, texts joined, maps concatenated, metrics concatenated). When their forms or the text on their header lines differ, each stays a section of its own, one after the other, so `mergedDocument` can hold a name more than once. Returns token estimate, budget utilization, per-module token counts, trigger match report with keyword-level detail, unmatched modules, and advisory-only module warnings. Optional `taskKeywords` and `phrases` enable richer trigger observability in the report. Without `preloadedManifest`, `manifest.adf` is read from `basePath`.
 
 ### `validateConstraints(doc: AdfDocument, context?: Record<string, number>): EvidenceResult`
 
