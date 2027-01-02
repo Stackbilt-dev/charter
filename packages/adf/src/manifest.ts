@@ -226,14 +226,18 @@ export function formatTriggerEntry(mod: ManifestModule): string {
  * Resolve which modules to load given a manifest and task keywords.
  * Always includes defaultLoad modules; adds ON_DEMAND modules whose
  * triggers match any keyword (case-insensitive).
+ *
+ * `phrases` are triggers that the task names as a whole (`matchTriggerPhrases`): each matches by equality
+ * only, without the prefix stem that single words have.
  */
-export function resolveModules(manifest: Manifest, taskKeywords: string[]): string[] {
+export function resolveModules(manifest: Manifest, taskKeywords: string[], phrases: string[] = []): string[] {
   const resolved = new Set<string>(manifest.defaultLoad);
   const lowerKeywords = taskKeywords.map(k => k.toLowerCase());
+  const named = new Set(phrases.map(p => p.toLowerCase()));
 
   for (const mod of manifest.onDemand) {
     for (const trigger of mod.triggers) {
-      if (matchesTrigger(trigger, lowerKeywords)) {
+      if (named.has(trigger.toLowerCase()) || matchesTrigger(trigger, lowerKeywords)) {
         resolved.add(mod.path);
         break;
       }
@@ -274,20 +278,24 @@ function isPrefixStem(prefix: string, full: string): boolean {
 /**
  * Build a trigger match report for observability.
  * Shows which triggers matched which keywords and why each module was loaded.
+ * A trigger in `phrases` (see `resolveModules`) has itself, lowercased, as the last matched keyword.
  */
 export function buildTriggerReport(
   manifest: Manifest,
   resolvedPaths: string[],
   taskKeywords: string[],
+  phrases: string[] = [],
 ): BundleResult['triggerMatches'] {
   const matches: BundleResult['triggerMatches'] = [];
   const lowerKeywords = taskKeywords.map(k => k.toLowerCase());
+  const named = new Set(phrases.map(p => p.toLowerCase()));
   const defaultLoadSet = new Set(manifest.defaultLoad);
 
   for (const mod of manifest.onDemand) {
     for (const trigger of mod.triggers) {
       const t = trigger.toLowerCase();
       const matchedKeywords = lowerKeywords.filter(k => isKeywordMatch(t, k));
+      if (named.has(t) && !matchedKeywords.includes(t)) matchedKeywords.push(t);
       const isDefault = defaultLoadSet.has(mod.path);
       matches.push({
         module: mod.path,

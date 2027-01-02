@@ -15,7 +15,7 @@ import {
 } from '@stackbilt/adf';
 import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
-import { getFlag, tokenizeTask } from '../flags';
+import { getFlag, taskPhrases, tokenizeTask } from '../flags';
 import { recordAdfResolutionEvent } from '../telemetry';
 import { unreadWarnings, warnLines } from './adf-unread-warnings';
 
@@ -37,8 +37,10 @@ export function adfBundle(options: CLIOptions, args: string[]): number {
   const manifest = parseManifest(manifestDoc);
 
   const keywords = tokenizeTask(task);
+  const named = taskPhrases(task, manifest);
+  const phrases = named.map(p => p.trigger);
 
-  const modulePaths = resolveModules(manifest, keywords);
+  const modulePaths = resolveModules(manifest, keywords, phrases);
   const defaultLoad = new Set(manifest.defaultLoad);
   const missingModules: Array<{ module: string; loadPolicy: 'DEFAULT' | 'ON_DEMAND'; reason: string }> = [];
   const loadableModulePaths: string[] = [];
@@ -63,11 +65,12 @@ export function adfBundle(options: CLIOptions, args: string[]): number {
   const readFile = (p: string): string => fs.readFileSync(p, 'utf-8');
 
   try {
-    const result = bundleModules(aiDir, loadableModulePaths, readFile, keywords, manifest);
+    const result = bundleModules(aiDir, loadableModulePaths, readFile, keywords, manifest, phrases);
 
     recordAdfResolutionEvent(options.configPath, {
       source: 'bundle',
       keywords,
+      phrases: named,
       candidateModules: manifest.onDemand.map(m => m.path),
       resolvedModules: result.resolvedModules,
       triggerMatches: result.triggerMatches,
@@ -80,6 +83,7 @@ export function adfBundle(options: CLIOptions, args: string[]): number {
       const jsonOut: Record<string, unknown> = {
         task,
         keywords,
+        ...(phrases.length > 0 ? { phrases } : {}),
         attemptedModules: modulePaths,
         resolvedModules: result.resolvedModules,
         tokenEstimate: result.tokenEstimate,
@@ -110,6 +114,7 @@ export function adfBundle(options: CLIOptions, args: string[]): number {
     } else {
       console.log(`  Task: "${task}"`);
       console.log(`  Keywords: ${keywords.join(', ')}`);
+      if (phrases.length > 0) console.log(`  Phrases: ${phrases.join(', ')}`);
       console.log(`  Resolved modules: ${result.resolvedModules.join(', ')}`);
       if (missingModules.length > 0) {
         console.log('  Missing on-demand modules:');

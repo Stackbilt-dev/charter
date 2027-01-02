@@ -208,6 +208,7 @@ npx charter doctor --ci --format json # CI mode: exit 1 on warnings
 
 - `--adf-only` — run only ADF readiness checks, skip Charter config validation
 - `--ci` — non-interactive, exits with policy violation code on warnings
+- The `adf triggers` row ([#551](https://github.com/Stackbilt-dev/charter/issues/551)) is INFO and appears only when `manifest.adf` has a trigger that no task can match, because it has no letter or digit.
 - The `adf unread text` row ([#552](https://github.com/Stackbilt-dev/charter/issues/552)) looks at the manifest and every module it names. Text above a file's first section is a warning, since agents never see it, so it fails `--ci`. The generated pre-commit hook runs this check on the same files, staged or not, so it blocks every commit until the text is fixed. A line that looks like a section header but is read as text of the section above, such as `constraints:` or `CONSTRAINTS (core):`, is INFO.
 - `--format json` — print the result (`status`, `checks`) as JSON instead of text
 - `--staged` — the pre-commit hook's gate ([#357](https://github.com/Stackbilt-dev/charter/issues/357)): the `adf vendor bloat` check counts only vendor files staged in the git index (staged deletions excluded). It selects files by name and still reads their working-tree content, not the staged blob. Bloat in other vendor files moves to an INFO row, `adf vendor bloat (not blocking)`, so it does not fail `--ci`. No other check is scoped. If the index cannot be read, every vendor file counts, as without the flag.
@@ -408,7 +409,7 @@ names:
 - `adf bundle`, `adf context` and the `charter serve` tool `getProjectContext` also record which triggers the task or
   keywords, and the file names, matched, and how many words matched none (`unmatchedKeywordsOmitted`: distinct words,
   without words like "the" and "for"). The trigger is stored, not the word that matched it, because `Password123` matches
-  the trigger `password`. To record every word as typed, set `"telemetry": { "keepUnmatchedKeywords": true }` in
+  the trigger `password`. A trigger that the task names as a whole, such as `dependency graph`, is in `phrases`. To record every word as typed, set `"telemetry": { "keepUnmatchedKeywords": true }` in
   `.charter/config.json`. `charter adf suggest` needs the words to find missing triggers; they can include a password or a
   name. These events also store, from `.ai/manifest.adf`, the file names of the on-demand modules with all their triggers,
   and the file names of the modules that were loaded;
@@ -606,6 +607,8 @@ For bullet ops, `before` is the original item text (or `null` for `ADD_BULLET`);
 ### charter adf bundle
 
 Resolves manifest modules for a given task and outputs merged context with token estimate. Only loads modules whose trigger keywords match the task.
+
+**How a trigger matches.** A word of the task matches a trigger that is equal to it, or that is its prefix stem or the reverse (`component` and `components`), in any case. Here, what only a `-`, `_`, `/` or `.` joins is one word: `pre-audit` does not match `audit`. A trigger that is not one plain word, such as `dependency graph`, `auto-route`, `DATA_AUTHORITY`, `node.js` or a single letter, also matches when the task names it as a whole ([#551](https://github.com/Stackbilt-dev/charter/issues/551)): its words, compared as above, follow each other in the task. Spaces, `-`, `_`, `/` and `.` between them are alike, so `data authority` in a task matches `DATA_AUTHORITY`. Words on two sides of a comma, a semicolon, a blank line or a new line that starts with `-`, `*`, `+` or `>` and a space do not follow each other, nor do words on two sides of `.`, `:`, `!`, `?` or a bracket with a space or line break next to it, unless the trigger has such a mark there too (`St. Louis`; any of these marks will do). Other marks, such as quotes or `|`, separate nothing. A mark before the first word of a trigger does not count, so `.net` also matches `net`. A `+` or `#` at the end of a word is part of it, so `c++` matches neither `c` nor `c++17`. Naming `react native` does not match the trigger `react native web`. The triggers that the task names as a whole are in `phrases` in the JSON, which is absent when there are none, and in the text output on the line `Phrases:`; `keywords` has the single words. Triggers match in the same way in `adf context --keywords`, `adf evidence --task` and the MCP tool `getProjectContext`; the last two load the modules but do not list the phrases in their answer; file names given with `--files` are compared only as single words.
 
 Sections with the same name are merged into one. When their forms differ (a list in one module, `KEY: value` rows or text in another), or the text on their header lines does, the output has one after the other.
 
@@ -896,7 +899,7 @@ npx charter adf context --files "src/ui/Button.tsx" --bundle
 - `--bundle` — emit the merged ADF document instead of the resolution summary
 - `--ai-dir <dir>` — custom `.ai/` directory (default: `.ai`)
 
-Reports the derived keywords and each resolved module as `DEFAULT` or `ON_DEMAND`. With `--format json`, the output has `keywords` and `resolvedModules`, plus `triggerMatches`: one row per on-demand trigger (`module`, `trigger`, `matched`, `matchedKeywords`, ...), the same shape `--bundle` emits, so you can see which keyword or path token loaded which module. `triggerMatches` is additive; existing keys and exit codes are unchanged.
+Reports the derived keywords and each resolved module as `DEFAULT` or `ON_DEMAND`. With `--format json`, the output has `keywords`, `phrases` when the keywords name a trigger of several words (see [`charter adf bundle`](#charter-adf-bundle)), and `resolvedModules`, plus `triggerMatches`: one row per on-demand trigger (`module`, `trigger`, `matched`, `matchedKeywords`, ...), the same shape `--bundle` emits, so you can see which keyword or path token loaded which module. `triggerMatches` is additive; existing keys and exit codes are unchanged.
 
 **Preflight answer (`--files`).** Before the module detail, text output starts with what binds the files:
 
@@ -955,7 +958,7 @@ Diagnostics over `.charter/telemetry/events.ndjson`: dead modules, recurring unm
 
 Recurring unmatched keywords and `--emit-ops` candidates need the words that matched no trigger, which are recorded only when `.charter/config.json` sets `"telemetry": { "keepUnmatchedKeywords": true }` (see [charter telemetry](#charter-telemetry)). Without it, the report says how many were left out (`unmatchedKeywordsOmitted` in JSON), counting a word once for each task it was in.
 
-A use of a word counts as unmatched if no trigger matched it when it was recorded and no on-demand trigger in `manifest.adf` would match it now. So a word that a trigger added since covers is not reported, and removing a trigger does not turn its earlier matches into unmatched words. Likewise, a word is proposed only for a module with a current trigger that matches another word of the same tasks. If the manifest is missing or cannot be parsed, a warning on stderr says so, the triggers that matched something in the log are used instead, and no ops are proposed. There is also a warning if the manifest has no on-demand triggers but the log was recorded with some, because a damaged `ON_DEMAND` section reads as empty.
+A use of a word counts as unmatched if no trigger matched it when it was recorded and no on-demand trigger in `manifest.adf` would match it now. So a word that a trigger added since covers is not reported (a trigger that is not one plain word covers only tasks recorded after it was added), and removing a trigger does not turn its earlier matches into unmatched words. Likewise, a word is proposed only for a module with a current trigger that matches another word of the same tasks. If the manifest is missing or cannot be parsed, a warning on stderr says so, the triggers that matched something in the log are used instead, and no ops are proposed. There is also a warning if the manifest has no on-demand triggers but the log was recorded with some, because a damaged `ON_DEMAND` section reads as empty.
 
 ```bash
 npx charter adf suggest

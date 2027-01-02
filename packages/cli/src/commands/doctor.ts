@@ -13,7 +13,7 @@ import type { CLIOptions } from '../index';
 import { CLIError, EXIT_CODE } from '../index';
 import { getFlag } from '../flags';
 import { loadPatterns, loadConfig } from '../config';
-import { parseAdf, parseManifest, stripCharterSentinels, evaluateLocBudgets, matchPath } from '@stackbilt/adf';
+import { parseAdf, parseManifest, stripCharterSentinels, evaluateLocBudgets, matchPath, triggerWords } from '@stackbilt/adf';
 import type { LocBudgetRule } from '@stackbilt/adf';
 import { isGitRepo, runGit } from '../git-helpers';
 import { CHARTER_OWNED_MARKERS } from './adf';
@@ -843,6 +843,16 @@ export async function doctorCommand(options: CLIOptions, args: string[] = []): P
       });
 
       checks.push(checkUnreadText([manifestPath, ...[...manifest.defaultLoad, ...onDemandPaths].map(m => path.join(aiDir, m))]));
+
+      // Triggers that no task can match (#551): a task is compared by its words
+      const deadTriggers = manifest.onDemand.flatMap(m => m.triggers.filter(t => triggerWords(t).length === 0).map(t => `"${t}" (${m.path})`));
+      if (deadTriggers.length > 0) {
+        checks.push({
+          name: 'adf triggers',
+          status: 'INFO',
+          details: `No task can match these triggers, since they have no letter or digit: ${deadTriggers.join(', ')}. Change or remove them in ${manifestPath}.`,
+        });
+      }
 
       // Vendor file modes: the VENDORS record against the markers on disk (#318).
       const vendorModeCheck = checkVendorModes(aiDir, manifestPath);

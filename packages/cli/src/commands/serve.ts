@@ -171,10 +171,11 @@ export function registerTools(server: McpServer, aiDir: string, options: CLIOpti
       try {
         // Shared with the CLI (tokenizeTask) so "ADF." and "ADF" resolve the same modules (#438).
         const result = resolveProjectContext(aiDir, task, files);
-        const { keywords, manifest, bundle } = result;
+        const { keywords, phrases, manifest, bundle } = result;
         recordAdfResolutionEvent(options.configPath, {
           source: 'mcp.getProjectContext',
           keywords,
+          phrases,
           candidateModules: manifest.onDemand.map(m => m.path),
           resolvedModules: bundle.resolvedModules,
           triggerMatches: bundle.triggerMatches,

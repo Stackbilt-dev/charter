@@ -17,6 +17,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { BundleResult, ConstraintStatus } from '@stackbilt/adf';
+import type { TaskPhrase } from './flags';
 import { STOPWORDS } from './commands/adf-manifest-register';
 import { KNOWN_COMMANDS, KNOWN_FLAGS, KNOWN_FORMATS, KNOWN_SUBCOMMANDS } from './known-args';
 
@@ -49,8 +50,13 @@ export interface AdfResolutionEvent {
   sessionId: string | null;
   resolutionId: string;
   source: 'bundle' | 'context' | 'mcp.getProjectContext';
-  /** The triggers that were matched, lowercased; with `telemetry.keepUnmatchedKeywords`, every word as typed. */
+  /** The triggers that a single word matched, lowercased; with `telemetry.keepUnmatchedKeywords`, every word as typed. */
   keywords: string[];
+  /**
+   * The triggers of several words that the task named, lowercased (#551; absent when there were none). `words` are
+   * the entries of `keywords` that stood there, only with `telemetry.keepUnmatchedKeywords`.
+   */
+  phrases?: Array<{ trigger: string; words?: string[] }>;
   /** How many distinct words, not counting stopwords, matched no trigger and were left out (absent when none were). */
   unmatchedKeywordsOmitted?: number;
   candidateModules: string[];
@@ -130,6 +136,7 @@ export function recordAdfConstraintEvents(configPath: string, input: RecordAdfCo
 export interface RecordAdfResolutionInput {
   source: AdfResolutionEvent['source'];
   keywords: string[];
+  phrases?: TaskPhrase[];
   candidateModules: string[];
   resolvedModules: string[];
   triggerMatches: BundleResult['triggerMatches'];
@@ -246,7 +253,7 @@ export function recordAdfResolutionEvent(configPath: string, input: RecordAdfRes
       sessionId: input.sessionId ?? getSessionId() ?? null,
       resolutionId: randomUUID(),
       source: input.source,
-      ...recordedWords(configPath, input.keywords, input.triggerMatches),
+      ...recordedWords(configPath, input.keywords, input.triggerMatches, input.phrases),
       candidateModules: input.candidateModules,
       resolvedModules: input.resolvedModules,
       tokenEstimate: input.tokenEstimate,
@@ -280,16 +287,19 @@ export function recordedWords(
   configPath: string,
   keywords: string[],
   triggerMatches: BundleResult['triggerMatches'],
-): Pick<AdfResolutionEvent, 'keywords' | 'unmatchedKeywordsOmitted' | 'triggerMatches'> {
-  if (keepsUnmatchedKeywords(configPath)) return { keywords, triggerMatches };
-  const matchedWords = new Set(triggerMatches.flatMap((tm) => tm.matchedKeywords.map((k) => k.toLowerCase())));
+  phrases: TaskPhrase[] = [],
+): Pick<AdfResolutionEvent, 'keywords' | 'phrases' | 'unmatchedKeywordsOmitted' | 'triggerMatches'> {
+  if (keepsUnmatchedKeywords(configPath)) return { keywords, ...(phrases.length > 0 ? { phrases } : {}), triggerMatches };
+  const named = new Set(phrases.map((p) => p.trigger));
+  const matchedWords = new Set([...triggerMatches.flatMap((tm) => tm.matchedKeywords), ...phrases.flatMap((p) => p.words)].map((k) => k.toLowerCase()));
   const omitted = new Set(keywords.map((k) => k.toLowerCase()).filter((k) => k !== '' && !matchedWords.has(k) && !STOPWORDS.has(k)));
   const byTrigger = triggerMatches.map((tm) => ({
     ...tm,
     matchedKeywords: tm.matchedKeywords.length > 0 ? [tm.trigger.toLowerCase()] : [],
   }));
   return {
-    keywords: [...new Set(byTrigger.flatMap((tm) => tm.matchedKeywords))],
+    keywords: [...new Set(byTrigger.flatMap((tm) => tm.matchedKeywords).filter((trigger) => !named.has(trigger)))],
+    ...(named.size > 0 ? { phrases: [...named].map((trigger) => ({ trigger })) } : {}),
     ...(omitted.size > 0 ? { unmatchedKeywordsOmitted: omitted.size } : {}),
     triggerMatches: byTrigger,
   };
