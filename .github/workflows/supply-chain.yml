@@ -14,8 +14,9 @@ name: Supply Chain
 # dependency that `npm ci --omit=optional` doesn't install but dependency
 # review still checks, to 2.4.0: cdxgen pins 2.3.0 (GHSA-27r3-jxmh-p828, high).
 # tar, domutils, css-what, parse5, glob, minimatch and semver are overridden for
-# the same reason: cdxgen, up to 12.9.3, pins or asks for versions with open
-# advisories. tar 8 needs Node 22, so the sbom job runs on it.
+# the same reason: cdxgen 12.8.5 pins or asks for versions with open advisories.
+# cdxgen 12.9.5 has fixed versions of undici, body-parser and semver, but still
+# needs the other six overrides. tar 8 needs Node 22, so the sbom job runs on it.
 #
 # These overrides are only safe for `--type js`: tar 8 breaks cdxgen's archive
 # and container image extraction, and domutils 4 its licence and repository

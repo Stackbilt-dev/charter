@@ -58,6 +58,10 @@ The format is based on Keep a Changelog and follows Semantic Versioning.
 
 - **`adf compile` no longer leaves out the text on a section's header line** ([#549](https://github.com/Stackbilt-dev/charter/issues/549)). With `CONSTRAINTS: Only for releases` over a list, `KEY: value` rows or metrics, that text did not reach `CLAUDE.md`, `AGENTS.md` and the other compiled files, and there was no warning. It is now a paragraph above the items. If your `.ai/` has such a line, `adf compile --check` reports the compiled files as stale until you run `adf compile --write` once. It keeps the sections it always keeps, such as `## Environment`. `adf migrate` and `adf tidy` know such text as already in `.ai/`, so they do not add it again from a compiled file that you took over.
 
+### Security
+
+- **Advisories in the SBOM generator's dependencies**: `.github/sbom` raises its overrides for `tar` (8.1.12 → 8.2.3), `glob` (14.0.9 → 15.0.20) and `minimatch` (11.0.21 → 11.0.31), which also moves `@isaacs/nonrecursive-glob-match` to 1.1.14. This clears six Dependabot alerts, four medium and two low. The SBOM of this repository does not change. This is CI tooling only; no published package uses that lockfile.
+
 ## [3.0.4] - 2026-12-24
 
 ### Added
