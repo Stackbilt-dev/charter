@@ -168,7 +168,7 @@ function loadTsconfigChain(tsconfigPath: string, seen = new Set<string>()): Mini
   const parsed = readTsconfig(abs);
   if (!parsed) return {};
 
-  const merged: MinimalTsconfig = { compilerOptions: { baseUrl: '.', paths: {} } };
+  const merged: MinimalTsconfig = { compilerOptions: { paths: {} } };
 
   // Resolve extends first, then overlay current file's options on top
   const extendsRaw = parsed.extends;
@@ -191,14 +191,19 @@ function loadTsconfigChain(tsconfigPath: string, seen = new Set<string>()): Mini
     }
   }
 
-  if (parsed.compilerOptions?.paths) {
-    Object.assign(merged.compilerOptions!.paths!, parsed.compilerOptions.paths);
-  }
   if (parsed.compilerOptions?.baseUrl) {
     merged.compilerOptions!.baseUrl = path.resolve(
       path.dirname(abs),
       parsed.compilerOptions.baseUrl
     );
+  }
+
+  if (parsed.compilerOptions?.paths) {
+    // Without baseUrl, paths are relative to the config that declares them.
+    const origin = merged.compilerOptions?.baseUrl ?? path.dirname(abs);
+    for (const [key, targets] of Object.entries(parsed.compilerOptions.paths)) {
+      merged.compilerOptions!.paths![key] = targets.map(target => path.resolve(origin, target));
+    }
   }
 
   return merged;
